@@ -17,7 +17,7 @@ def window():
     title=Gtk.Label(label='Centrum aktualizacji', xalign=0); title.get_style_context().add_class('title')
     body.pack_start(title,False,False,0)
     v=Path('/usr/share/tabletos/shell-version')
-    current=v.read_text().strip() if v.exists() else '0.5.2 (test)'
+    current=v.read_text().strip() if v.exists() else '0.5.3 (test)'
     status=Gtk.Label(label='Zainstalowany TabletOS Shell: '+current, xalign=0, wrap=True); body.pack_start(status,False,False,0)
     details=Gtk.Label(label='Aktualizacje OTA: launcher, aplikacje TabletOS i diagnostyka. Bez ponownego nagrywania karty SD i bez tokena.', xalign=0, wrap=True); body.pack_start(details,False,False,0)
     check=Gtk.Button(label='Sprawdź aktualizacje TabletOS'); apply=Gtk.Button(label='Pobierz i zainstaluj OTA'); apply.set_sensitive(False)

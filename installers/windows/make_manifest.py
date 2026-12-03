@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Bind the tested raw image, compressed payload and the exact IA32 boot kit."""
-import argparse, hashlib, json, pathlib, re, struct, uuid
+import argparse, hashlib, json, pathlib, re, struct, uuid, sys
+sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[2]/'common/system'))
+import build_info
 IMAGE = 'TabletOS-Miix300-v0.4-SD.img'
 ARTIFACT = 'TabletOS-Miix300-v0.4-SD-QEMU-TESTED'
 def digest(p):
@@ -33,11 +35,14 @@ def build(out, phase):
     slot=(out/'internal-efi-kit/slot.txt').read_text().strip()
     if not re.fullmatch(re.escape(uuid_s)+r'-[A-Za-z0-9.+~_-]{1,100}',slot): raise ValueError('Bad boot slot')
     base=f'internal-efi-kit/EFI/TabletOS/{slot}/'
+    info=build_info.load(out/'build-info.json') if (out/'build-info.json').exists() else None
     if phase=='raw':
         m={'schema':1,'device':'MIIX-300-10IBY','systemVersion':'0.4.0','rootUuid':uuid_s,'slot':slot,'raw':raw_info(out/IMAGE,uuid_s)}
+        if info is not None: m['build']=info
         (out/'.windows-raw.json').write_text(json.dumps(m)); return
     m=json.loads((out/'.windows-raw.json').read_text())
     if m['rootUuid']!=uuid_s or m['slot']!=slot: raise ValueError('Boot kit changed')
+    if m.get('build')!=info: raise ValueError('Build identity changed')
     files=[IMAGE+'.zst','root-uuid.txt','internal-efi-kit/slot.txt',base+'vmlinuz',base+'initrd.img',base+'grubia32.efi',base+'loader.sha256']
     m['files']={s:{'size':(out/s).stat().st_size,'sha256':digest(out/s)} for s in files}
     if (out/(base+'loader.sha256')).read_text().strip()!=m['files'][base+'grubia32.efi']['sha256']: raise ValueError('Loader hash mismatch')

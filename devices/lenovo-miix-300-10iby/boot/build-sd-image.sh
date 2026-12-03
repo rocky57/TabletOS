@@ -16,6 +16,9 @@ grep -q '^CONFIG_EFI_MIXED=y$' "$root/boot/config-$v"
 uuid=$(cat /proc/sys/kernel/random/uuid)
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)
 installer="$repo/devices/lenovo-miix-300-10iby/boot/Install-TabletOS-Miix.sh"
+image_version=$(cat "$root/usr/share/tabletos/image-version")
+[[ $image_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+cp "$root/usr/share/tabletos/build-info.json" "$out/build-info.json"
 kit="$root/usr/share/tabletos/miix-boot"
 bash "$installer" --build-kit "$root" "$uuid" "$kit"
 slot=$(cat "$kit/slot.txt")
@@ -33,7 +36,7 @@ set timeout=3
 set default=0
 serial --unit=0 --speed=115200
 terminal_output console serial
-menuentry 'TabletOS 0.4 (microSD)' {
+menuentry 'TabletOS $image_version (microSD)' {
   search --no-floppy --fs-uuid --set=root $uuid
   linux /boot/$k root=UUID=$uuid rw rootwait console=tty0 console=ttyS0,115200n8
   initrd /boot/initrd.img-$v

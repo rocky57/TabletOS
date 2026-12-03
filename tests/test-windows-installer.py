@@ -19,7 +19,7 @@ class ManifestTests(unittest.TestCase):
             with raw.open('r+b') as f:f.seek(start*512+1024+104);f.write(bytes(16))
             with self.assertRaisesRegex(ValueError,'UUID'): M.raw_info(raw,uid)
     def test_workflow_gates(self):
-        w=(R/'.github/workflows/build-system.yml').read_text();self.assertLess(w.index('test-split-boot.sh'),w.index('make_manifest.py" . raw'));self.assertLess(w.index('make_manifest.py" . final'),w.index('TabletOS-Miix300-v0.4-SD-QEMU-TESTED'))
+        w=(R/'.github/workflows/build-system.yml').read_text();self.assertLess(w.index('test-split-boot.sh'),w.index('make_manifest.py" . raw'));self.assertLess(w.index('make_manifest.py" . final'),w.index('name: ${{ steps.identity.outputs.miix_artifact }}'))
         w=(R/'.github/workflows/build-windows-installer.yml').read_text();self.assertIn('win-x64, win-x86',w);self.assertLess(w.index('--self-test'),w.index('actions/upload-artifact'))
     def test_destructive_boundaries(self):
         s=(R/'installers/windows/TabletOSInstaller/Storage.cs').read_text();self.assertIn('!Boot&&!System&&!ReadOnly&&!Offline&&!Protected',s);self.assertIn('Bus=="USB"||Bus=="SD"',s);self.assertLess(s.index('0x90018'),s.index('0x90020'));self.assertIn('Read-back failed',s)
@@ -33,10 +33,20 @@ class ManifestTests(unittest.TestCase):
         for case in ('GPT header aligned read window','partial physical tail bounded','native pointer page aligned','logical-sector fallback after Win32 87','persistent read failure remains fatal','aligned write buffer preserves exact data and length'):
             self.assertIn(case,program)
         self.assertLess(refind.index('card.VerifyRoot(p,log)'),refind.index('Shell.Run(mountvol'))
+    def test_hidden_esp_native_identity(self):
+        r=(R/'installers/windows/TabletOSInstaller/Refind.cs').read_text();s=(R/'installers/windows/TabletOSInstaller/Storage.cs').read_text();p=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text()
+        self.assertNotIn('$p=Get-Partition -DriveLetter',r)
+        for x in ('MountedEspExtent(letter)','Shell.EspPartitionQuery(extent)','Shell.RequireInternalEsp(extent,esp,selected.Number)','LockedDisk.MountedEspExtent(letter)==extent'):
+            self.assertIn(x,r)
+        for x in ('ParseSingleEspExtent','DeviceIoControl(h,0x560000','BitConverter.ToInt64(buf,16)','BitConverter.ToInt64(buf,24)','Get-Partition -ErrorAction Stop | Where-Object { $_.DiskNumber -eq $n -and $_.Offset -eq $offset }','esp.Number!=selectedNumber','esp.Offset==extent.Offset','esp.Size==extent.Length','esp.IsSystem&&esp.DiskSystem','c12a7328-f81f-11d2-ba4b-00a0c93ec93b'):
+            self.assertIn(x,s)
+        self.assertLess(r.index('LockedDisk.MountedEspExtent(letter)==extent'),r.index('WriteNew(saved,old)'))
+        for x in ('hidden ESP with no drive letter resolved by physical extent','truncated EFI extent rejected','spanned EFI volume rejected','selected SD cannot be used as EFI even if metadata matches'):
+            self.assertIn(x,p)
     def test_installer_version_and_publication(self):
         workflow=(R/'.github/workflows/build-windows-installer.yml').read_text();program=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text();project=(R/'installers/windows/TabletOSInstaller/TabletOSInstaller.csproj').read_text()
-        self.assertIn('<Version>0.5.2</Version>',project);self.assertIn('Installer 0.5.2',program)
-        self.assertIn('installer-v0.5.2-',workflow);self.assertIn('TabletOS-Installer-v0.5.2-win-$arch.exe',workflow)
+        self.assertIn('<Version>0.5.3</Version>',project);self.assertIn('Installer 0.5.3',program)
+        self.assertIn('installer-v0.5.3-',workflow);self.assertIn('TabletOS-Installer-v0.5.3-win-$arch.exe',workflow)
         self.assertIn('needs: windows',workflow)
     def test_csharp_name_conflicts(self):
         p=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text()

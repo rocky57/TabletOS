@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace TabletOS;
@@ -14,9 +13,13 @@ static class Refind {
         var existing=DriveInfo.GetDrives().Select(d=>d.Name[0]).ToHashSet();char letter=Enumerable.Range('D',23).Select(i=>(char)i).Reverse().FirstOrDefault(c=>!existing.Contains(c));Checks.Require(letter!='\0',"No free drive letter");
         string mount=letter+@":\", mountvol=Shell.SystemExe("mountvol.exe");bool mounted=false;try{
             Shell.Run(mountvol,new[]{letter+":","/s"});mounted=true;
-            string ps=$"$p=Get-Partition -DriveLetter '{letter}'; $d=Get-Disk -Number $p.DiskNumber; [pscustomobject]@{{Number=[int]$d.Number;IsSystem=[bool]$p.IsSystem;Type=[string]$p.GptType;Bus=[string]$d.BusType;DiskSystem=[bool]$d.IsSystem;Size=[long]$p.Size}} | ConvertTo-Json -Compress";
-            using var j=JsonDocument.Parse(Shell.PS(ps));var e=j.RootElement;
-            Checks.Require(e.GetProperty("Number").GetInt32()!=selected.Number&&e.GetProperty("IsSystem").GetBoolean()&&e.GetProperty("DiskSystem").GetBoolean()&&e.GetProperty("Type").GetString()!.Trim('{','}').Equals("c12a7328-f81f-11d2-ba4b-00a0c93ec93b",StringComparison.OrdinalIgnoreCase)&&e.GetProperty("Bus").GetString() is not ("USB" or "SD")&&e.GetProperty("Size").GetInt64()>=200L*1024*1024&&e.GetProperty("Size").GetInt64()<=1024L*1024*1024,"Unexpected internal ESP. No changes.");
+            // The EFI mount may be invisible to Get-Partition -DriveLetter on older Windows.
+            // Resolve the actual volume through Win32, then cross-check the GPT partition.
+            var extent=LockedDisk.MountedEspExtent(letter);
+            log($"EFI mount {letter}: physical disk {extent.DiskNumber}, offset {extent.Offset}, length {extent.Length}");
+            var esp=Shell.ParseEspIdentity(Shell.PS(Shell.EspPartitionQuery(extent)));
+            Shell.RequireInternalEsp(extent,esp,selected.Number);
+            log($"Internal system EFI verified: disk {esp.Number}, {esp.Bus}, {esp.Size/1048576} MiB");
             var efi=Path.Combine(mount,"EFI");var dir=Path.Combine(efi,"refind");var conf=Path.Combine(dir,"refind.conf");Checks.Require(File.Exists(conf)&&File.Exists(Path.Combine(dir,"refind_ia32.efi"))&&Directory.Exists(Path.Combine(efi,"ubuntu"))&&Directory.Exists(Path.Combine(efi,"Microsoft")),"Expected rEFInd/Ubuntu/Windows not found");
             var old=File.ReadAllBytes(conf);Checks.Require(old.Length<1024*1024,"Unexpected config size");var next=new UTF8Encoding(false).GetBytes(Checks.RenderRefind(Checks.ReadUtf8(old),p.M.Slot));
             string target=Path.Combine(efi,"TabletOS",p.M.Slot);string[] names=["vmlinuz","initrd.img","grubia32.efi","loader.sha256"];
@@ -25,6 +28,10 @@ static class Refind {
             long free=new DriveInfo(mount).AvailableFreeSpace;Checks.Require(free>=bytes+12L*1024*1024,"Not enough free ESP space. No files deleted.");
             if(!confirm($"Miix internal EFI: {letter}:\nRoot UUID: {p.M.RootUuid}\nFree: {free/1048576} MiB; needed: {bytes/1048576+12} MiB with reserve.\nAdd TabletOS only; preserve Windows and Ubuntu?")){log("Cancelled; no EFI changes.");return;}
             Shell.Recheck(selected);
+            // Revalidate the mount after the confirmation dialog, before the first write.
+            Checks.Require(LockedDisk.MountedEspExtent(letter)==extent,"EFI mount changed. No changes.");
+            Shell.RequireInternalEsp(extent,Shell.ParseEspIdentity(Shell.PS(Shell.EspPartitionQuery(extent))),selected.Number);
+            Checks.Require(File.ReadAllBytes(conf).SequenceEqual(old),"rEFInd config changed. No changes.");
             var stamp=DateTime.UtcNow.ToString("yyyyMMddTHHmmss")+"-"+Guid.NewGuid().ToString("N")[..8];var backupFolder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"TabletOS","Recovery",stamp);Directory.CreateDirectory(backupFolder);var saved=Path.Combine(backupFolder,"refind.conf");WriteNew(saved,old);Checks.Require(File.ReadAllBytes(saved).SequenceEqual(old),"Backup verification failed");
             var backup=conf+".tabletos-"+stamp+".bak";WriteNew(backup,old);Checks.Require(File.ReadAllBytes(backup).SequenceEqual(old),"EFI backup verification failed");log("Configuration backup: "+saved);
             if(!exists){var parent=Path.GetDirectoryName(target)!;Directory.CreateDirectory(parent);var stage=Path.Combine(parent,".stage-"+stamp);Directory.CreateDirectory(stage);foreach(var n in names)CopyVerified(p,n,Path.Combine(stage,n));Directory.Move(stage,target);}

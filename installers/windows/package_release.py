@@ -6,6 +6,9 @@ import json
 from pathlib import Path
 import tempfile
 import zipfile
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'common/system'))
+import build_info
 
 CHUNK_SIZE = 1024**3
 INDEX = 'TabletOS-Miix-download.json'
@@ -24,6 +27,10 @@ def package(src, out, chunk_size=CHUNK_SIZE):
     manifest = json.loads(manifest_path.read_text())
     if (manifest['schema'], manifest['device'], manifest['systemVersion']) != (1, 'MIIX-300-10IBY', '0.4.0'):
         raise ValueError('Unexpected Miix manifest')
+    info=manifest.get('build')
+    if info is not None:
+        build_info.validate(info)
+        if build_info.load(src/'build-info.json')!=info: raise ValueError('Build identity changed')
     slot = manifest['slot']
     import re
     if not re.fullmatch(r'[0-9a-f-]{36}-[A-Za-z0-9.+~_-]{1,100}', slot):
@@ -66,6 +73,7 @@ def package(src, out, chunk_size=CHUNK_SIZE):
                 parts.append({'name':name,'size':length,'sha256':h.hexdigest()})
             if source.read(1): raise IOError('ZIP changed during packaging')
         index={'schema':1,'device':'MIIX-300-10IBY','systemVersion':'0.4.0','size':size,'sha256':full.hexdigest(),'parts':parts}
+        if info is not None: index['build']=info
         (out/INDEX).write_text(json.dumps(index,indent=2)+'\n')
         print(f'Public release: {size} bytes, {count} parts, SHA256 {index["sha256"]}')
     return index

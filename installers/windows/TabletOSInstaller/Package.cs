@@ -8,7 +8,8 @@ using ZstdSharp;
 namespace TabletOS;
 record FileSpec(long Size, string Sha256);
 record RawSpec(long Size, string Sha256, long RootOffset, long RootLength, string RootSha256);
-record Manifest(int Schema, string Device, string SystemVersion, string RootUuid, string Slot, RawSpec Raw, Dictionary<string,FileSpec> Files);
+record ImageBuild(string ImageVersion,string BaseVersion,string ShellVersion,long BuildNumber,long BuildAttempt,long RunId,string Commit);
+record Manifest(int Schema, string Device, string SystemVersion, string RootUuid, string Slot, RawSpec Raw, Dictionary<string,FileSpec> Files,ImageBuild? Build=null);
 static class Checks {
     public static void Require(bool ok,string message) { if(!ok) throw new InvalidDataException(message); }
     public static string Hash(Stream stream) => Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
@@ -35,6 +36,7 @@ sealed class Package : IDisposable {
     public const string Image="TabletOS-Miix300-v0.4-SD.img.zst", Artifact="TabletOS-Miix300-v0.4-SD-QEMU-TESTED";
     readonly FileStream file; readonly ZipArchive zip; readonly Dictionary<string,ZipArchiveEntry> entries;
     public Manifest M {get;}
+    public string Description=>M.Build is ImageBuild build ? $"image {build.ImageVersion}, build #{build.BuildNumber}.{build.BuildAttempt}, shell {build.ShellVersion}" : "legacy image "+M.SystemVersion;
     public string Kit=>"internal-efi-kit/EFI/TabletOS/"+M.Slot+"/";
     public Package(string path) {
         file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read); try {
@@ -83,7 +85,7 @@ sealed class Package : IDisposable {
 }
 // Public releases are downloaded without authentication; the index binds all chunks.
 record ReleasePart(string Name,long Size,string Sha256);
-record ReleaseIndex(int Schema,string Device,string SystemVersion,long Size,string Sha256,ReleasePart[] Parts);
+record ReleaseIndex(int Schema,string Device,string SystemVersion,long Size,string Sha256,ReleasePart[] Parts,ImageBuild? Build=null);
 static class GitHub {
     const string Api="https://api.github.com/repos/rocky57/TabletOS/releases";
     const string Prefix="https://github.com/rocky57/TabletOS/releases/download/";
@@ -94,16 +96,24 @@ static class GitHub {
             var p=index.Parts[i];Checks.Require(p.Name==$"TabletOS-Miix.zip.part{i+1:D3}"&&p.Size>0&&p.Size<=1024L*1024*1024&&Checks.IsHash(p.Sha256),"Invalid release part");total=checked(total+p.Size);
         }Checks.Require(total==index.Size,"Release size mismatch");
     }
+    internal static (Version Version,long Run,long Attempt)? MiixReleaseKey(string? tag){
+        if(tag==null)return null;
+        var m=Regex.Match(tag,@"^miix-v([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})-([0-9]{1,19})-([0-9]{1,19})$");
+        if(!m.Success||!Version.TryParse(m.Groups[1].Value,out var v)||v==null||v.CompareTo(new Version(0,4,0))<0||!long.TryParse(m.Groups[2].Value,out var run)||run<=0||!long.TryParse(m.Groups[3].Value,out var attempt)||attempt<=0)return null;
+        return (v,run,attempt);
+    }
     public static async Task Download(string dest,Action<string> log){
-        using var client=new HttpClient{Timeout=TimeSpan.FromHours(2)};client.DefaultRequestHeaders.UserAgent.ParseAdd("TabletOS-Installer/0.5.2");
+        using var client=new HttpClient{Timeout=TimeSpan.FromHours(2)};client.DefaultRequestHeaders.UserAgent.ParseAdd("TabletOS-Installer/0.5.3");
         string? tag=null;
-        for(int page=1;page<=10&&tag==null;page++){
+        (Version Version,long Run,long Attempt)? best=null;
+        for(int page=1;page<=10;page++){
             using var response=await client.GetAsync(Api+$"?per_page=100&page={page}");
             if(!response.IsSuccessStatusCode)throw new IOException($"Public GitHub Releases HTTP {(int)response.StatusCode}; try later or download the ZIP manually.");
             using var list=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
             foreach(var r in list.RootElement.EnumerateArray()){
                 string? t=r.GetProperty("tag_name").GetString();
-                if(t!=null&&Regex.IsMatch(t,@"^miix-v0\.4\.0-[0-9]+-[0-9]+$")&&!r.GetProperty("draft").GetBoolean()&&r.GetProperty("assets").EnumerateArray().Any(a=>a.GetProperty("name").GetString()==IndexName)){tag=t;break;}
+                var key=MiixReleaseKey(t);
+                if(key.HasValue&&!r.GetProperty("draft").GetBoolean()&&r.GetProperty("assets").EnumerateArray().Any(a=>a.GetProperty("name").GetString()==IndexName)&&(!best.HasValue||key.Value.CompareTo(best.Value)>0)){tag=t;best=key;}
             }if(list.RootElement.GetArrayLength()<100)break;
         }
         Checks.Require(tag!=null,"No compatible public Miix release yet. Run build-system.yml on main, or select a local ZIP.");
@@ -124,7 +134,10 @@ static class GitHub {
             }
             // The release chunks and assembled ZIP were hashed during download. Only parse metadata here.
             // Full decompression is done once during writing/export (or manually via Verify package).
-            using(var package=new Package(tmp)){log("Release manifest: "+package.M.RootUuid);}
+            using(var package=new Package(tmp)){
+                Checks.Require(Equals(package.M.Build,index.Build),"Release/image build identity mismatch");
+                log("Release manifest: "+package.Description+" / "+package.M.RootUuid);
+            }
             File.Move(tmp,dest);log("Downloaded and verified: "+dest);
         }finally{if(File.Exists(tmp))File.Delete(tmp);}
     }

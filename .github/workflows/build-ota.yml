@@ -1,4 +1,5 @@
 name: Build TabletOS OTA package
+run-name: "TabletOS OTA / build #${{ github.run_number }} / ${{ github.sha }}"
 on:
   push:
     paths:

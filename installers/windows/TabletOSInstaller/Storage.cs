@@ -14,6 +14,9 @@ record Disk(int Number,string Name,string Serial,string Unique,string Path,strin
     public bool Same(Disk d)=>Number==d.Number&&Size==d.Size&&Sector==d.Sector&&Bus==d.Bus&&Path==d.Path&&Unique==d.Unique&&Serial==d.Serial&&Name==d.Name;
     public override string ToString()=>$"Disk {Number} | {Name} | {Size/1073741824.0:F1} GiB | {Bus} | {Serial}";
 }
+// Physical identity of a mounted volume; independent of Storage provider drive letters.
+readonly record struct VolumeExtent(uint DiskNumber,long Offset,long Length);
+record EspIdentity(int Number,bool IsSystem,string Type,string Bus,bool DiskSystem,long Size,long Offset);
 static class Shell {
     public static bool Admin=>new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
     public static string SystemExe(string path)=>System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),Environment.Is64BitOperatingSystem&&!Environment.Is64BitProcess?"Sysnative":"System32",path);
@@ -59,6 +62,23 @@ ConvertTo-Json -InputObject @($paths | Sort-Object -Unique) -Compress
     internal static string[] ParseVolumePaths(string json){
         var result=JsonSerializer.Deserialize<string[]>(json,Checks.Json)??throw new IOException("Cannot enumerate volumes");
         foreach(var p in result)Checks.Require(Regex.IsMatch(p,@"^\\\\\?\\Volume\{[a-fA-F0-9-]{36}\}\\$",RegexOptions.IgnoreCase),"Unexpected volume name");return result;
+    }
+    internal static string EspPartitionQuery(VolumeExtent extent){
+        const string cmd="""
+$n=[uint32]__DISK__; $offset=[long]__OFFSET__
+# mountvol /s can create a DOS mount which is NOT exposed as MSFT_Partition.DriveLetter.
+# Match the kernel-reported physical disk and byte offset instead.
+$matches=@(Get-Partition -ErrorAction Stop | Where-Object { $_.DiskNumber -eq $n -and $_.Offset -eq $offset })
+if($matches.Count -ne 1){throw ('Cannot uniquely identify mounted system ESP on physical disk '+$n+' at byte '+$offset+' (matches: '+$matches.Count+')')}
+$p=$matches[0]; $d=Get-Disk -Number $n -ErrorAction Stop
+[pscustomobject]@{Number=[int]$d.Number;IsSystem=[bool]$p.IsSystem;Type=[string]$p.GptType;Bus=[string]$d.BusType;DiskSystem=[bool]$d.IsSystem;Size=[long]$p.Size;Offset=[long]$p.Offset} | ConvertTo-Json -Compress
+""";
+        var culture=System.Globalization.CultureInfo.InvariantCulture;
+        return cmd.Replace("__DISK__",extent.DiskNumber.ToString(culture)).Replace("__OFFSET__",extent.Offset.ToString(culture));
+    }
+    internal static EspIdentity ParseEspIdentity(string json)=>JsonSerializer.Deserialize<EspIdentity>(json,Checks.Json)??throw new IOException("No EFI identity returned");
+    internal static void RequireInternalEsp(VolumeExtent extent,EspIdentity esp,int selectedNumber){
+        Checks.Require(esp.Number>=0&&(uint)esp.Number==extent.DiskNumber&&esp.Number!=selectedNumber&&esp.Offset==extent.Offset&&esp.Size==extent.Length&&esp.IsSystem&&esp.DiskSystem&&string.Equals(esp.Type?.Trim('{','}'),"c12a7328-f81f-11d2-ba4b-00a0c93ec93b",StringComparison.OrdinalIgnoreCase)&&!string.IsNullOrWhiteSpace(esp.Bus)&&!string.Equals(esp.Bus,"USB",StringComparison.OrdinalIgnoreCase)&&!string.Equals(esp.Bus,"SD",StringComparison.OrdinalIgnoreCase)&&esp.Size>=200L*1024*1024&&esp.Size<=1024L*1024*1024,"Unexpected internal ESP. No changes.");
     }
     public static string Model()=>PS("$a=Get-CimInstance Win32_ComputerSystem; $b=Get-CimInstance Win32_ComputerSystemProduct; Write-Output ($a.Manufacturer+' '+$a.Model+' '+$b.Name+' '+$b.Version)").Trim();
 }
@@ -149,6 +169,21 @@ sealed class LockedDisk : IDisposable {
         Checks.Require(received>=8&&received<=buf.Length,"Invalid volume extent response length");
         uint count=BitConverter.ToUInt32(buf,0);Checks.Require(count>=1&&count<=4096&&received>=8L+24L*count,"Invalid volume extent response");
         var result=new uint[(int)count];for(int j=0;j<result.Length;j++)result[j]=BitConverter.ToUInt32(buf,8+24*j);return result;
+    }
+    internal static VolumeExtent ParseSingleEspExtent(byte[] buf,int received){
+        var ids=ParseExtentDisks(buf,received);
+        Checks.Require(ids.Length==1,"EFI volume must occupy one physical extent. No changes.");
+        long offset=BitConverter.ToInt64(buf,16),length=BitConverter.ToInt64(buf,24);
+        Checks.Require(offset>0&&length>0&&offset<=long.MaxValue-length,"Invalid EFI volume extent. No changes.");
+        return new VolumeExtent(ids[0],offset,length);
+    }
+    internal static VolumeExtent MountedEspExtent(char letter){
+        Checks.Require(letter is >= 'D' and <= 'Z',"Invalid temporary EFI drive letter");
+        // Metadata-only open, not a read/write or locked disk handle.
+        using var h=Open(@"\\.\"+letter+":",0,0);
+        var buf=new byte[1024];
+        Ok(DeviceIoControl(h,0x560000,IntPtr.Zero,0,buf,buf.Length,out int received,IntPtr.Zero),"Cannot map mounted EFI to a physical disk");
+        return ParseSingleEspExtent(buf,received);
     }
     internal static bool IsTargetVolume(uint[] ids,int number){
         if(!ids.Contains((uint)number))return false;

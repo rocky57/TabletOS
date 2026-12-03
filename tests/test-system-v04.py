@@ -79,7 +79,7 @@ exit 1
         self.assertEqual(result.returncode,127)
         self.assertNotIn('UNREACHABLE',result.stdout)
     def test_workflow_gates_publication(self):
-        w=(R/'.github/workflows/build-system.yml').read_text();self.assertLess(w.index('test-split-boot.sh'),w.index('TabletOS-Miix300-v0.4-SD-QEMU-TESTED'));self.assertIn('test-uefi.sh',w);self.assertIn('ROOTFS-ONLY-NOT-BOOTABLE',w)
+        w=(R/'.github/workflows/build-system.yml').read_text();self.assertLess(w.index('test-split-boot.sh'),w.index('name: ${{ steps.identity.outputs.miix_artifact }}'));self.assertIn('test-uefi.sh',w);self.assertIn('${{ steps.identity.outputs.arm_artifact }}',w)
     def test_no_destructive_commands(self):
         s=S.read_text();self.assertNotIn('grub-install ',s);self.assertNotIn('efibootmgr ',s);self.assertNotIn('mkfs.',s);self.assertIn('ro,noload',s);self.assertIn('answer == INSTALL',s)
 if __name__=='__main__':unittest.main(verbosity=2)

@@ -1,4 +1,5 @@
-name: Build TabletOS system v0.4
+name: Build TabletOS System
+run-name: "TabletOS system / build #${{ github.run_number }} / ${{ github.sha }}"
 on:
   push:
     paths:
@@ -13,6 +14,8 @@ on:
       - 'tests/test-v051.py'
       - 'tests/test-ota.py'
       - 'TABLETOS_VERSION'
+      - 'TABLETOS_BASE_VERSION'
+      - 'tests/test-build-version.py'
       - 'installers/windows/make_manifest.py'
       - 'installers/windows/package_release.py'
   workflow_dispatch:
@@ -36,6 +39,7 @@ jobs:
           python3 tests/test-system-v04.py
           python3 tests/test-v051.py
           python3 tests/test-ota.py
+          python3 tests/test-build-version.py
       - name: GTK launcher smoke test
         run: |
           sudo apt-get update
@@ -44,6 +48,8 @@ jobs:
           xvfb-run -a /usr/bin/python3 common/tablet-shell/tabletos-update-ui --smoke-test
   miix-sd:
     needs: validate
+    outputs:
+      artifact: ${{ steps.identity.outputs.miix_artifact }}
     if: github.event_name == 'workflow_dispatch' && (inputs.target == 'all' || inputs.target == 'miix') || github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -51,6 +57,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Compute image version and build number
+        id: identity
+        run: python3 common/system/build_info.py --github-output "$GITHUB_OUTPUT"
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -74,7 +83,7 @@ jobs:
           rm -rf "$RUNNER_TEMP/miix-split-test"
       - uses: actions/upload-artifact@v4
         with:
-          name: TabletOS-Miix300-v0.4-SD-QEMU-TESTED
+          name: ${{ steps.identity.outputs.miix_artifact }}
           path: ${{ runner.temp }}/miix-image/
           if-no-files-found: error
           compression-level: 0
@@ -82,7 +91,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Miix-UEFI-boot-logs
+          name: ${{ steps.identity.outputs.boot_logs }}
           path: ${{ runner.temp }}/boot-logs/
           if-no-files-found: warn
   x505f-rootfs:
@@ -94,21 +103,27 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Compute image version and build number
+        id: identity
+        run: python3 common/system/build_info.py --github-output "$GITHUB_OUTPUT"
       - name: Install compression tools
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends zstd
       - name: Build ARM64 userspace (not a flashable image)
+        env:
+          ARM_FILE: ${{ steps.identity.outputs.arm_file }}
         run: |
           bash common/system/build-rootfs-ci.sh arm64 "$RUNNER_TEMP/rootfs-arm64"
           mkdir -p "$RUNNER_TEMP/arm64-out"
-          sudo tar --numeric-owner --xattrs --acls -C "$RUNNER_TEMP/rootfs-arm64" -cf - . | zstd -T2 -8 -o "$RUNNER_TEMP/arm64-out/TabletOS-X505F-v0.4-ROOTFS-ONLY.tar.zst"
+          sudo tar --numeric-owner --xattrs --acls -C "$RUNNER_TEMP/rootfs-arm64" -cf - . | zstd -T2 -8 -o "$RUNNER_TEMP/arm64-out/$ARM_FILE"
+          sudo cp "$RUNNER_TEMP/rootfs-arm64/usr/share/tabletos/build-info.json" "$RUNNER_TEMP/arm64-out/build-info.json"
           cp devices/lenovo-x505f/system/README.md "$RUNNER_TEMP/arm64-out/README.md"
           cd "$RUNNER_TEMP/arm64-out"
           sha256sum *.tar.zst > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: TabletOS-X505F-v0.4-ROOTFS-ONLY-NOT-BOOTABLE
+          name: ${{ steps.identity.outputs.arm_artifact }}
           path: ${{ runner.temp }}/arm64-out/
           if-no-files-found: error
           compression-level: 0
@@ -125,14 +140,19 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: TabletOS-Miix300-v0.4-SD-QEMU-TESTED
+          name: ${{ needs.miix-sd.outputs.artifact }}
           path: ${{ runner.temp }}/miix-image
+      - name: Prepare release from the tested image metadata
+        id: release
+        run: |
+          python3 installers/windows/package_release.py "$RUNNER_TEMP/miix-image" "$RUNNER_TEMP/miix-release"
+          python3 common/system/build_info.py --release-index "$RUNNER_TEMP/miix-release/TabletOS-Miix-download.json" --github-output "$GITHUB_OUTPUT"
       - name: Publish tested Miix image to public Releases
         env:
           GH_TOKEN: ${{ github.token }}
+          tag: ${{ steps.release.outputs.tag }}
+          release_title: ${{ steps.release.outputs.title }}
         run: |
-          python3 installers/windows/package_release.py "$RUNNER_TEMP/miix-image" "$RUNNER_TEMP/miix-release"
-          tag="miix-v0.4.0-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "TabletOS Miix v0.4.0 / UI $(cat common/tablet-shell/VERSION) ($GITHUB_RUN_ID)" --notes "Experimental build: three QEMU boot checks passed; physical Miix not validated. Use TabletOS Windows Installer 0.5.1+ to download and join the verified public parts. No token needed."
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "$release_title" --notes "Experimental build: three QEMU boot checks passed; physical Miix not validated. Use TabletOS Windows Installer 0.5.3+ to download and join the verified public parts. No token needed."
           gh release upload "$tag" "$RUNNER_TEMP/miix-release/"* --repo "$GITHUB_REPOSITORY"
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false

@@ -76,7 +76,10 @@ if [[ $arch == amd64 ]]; then
   install -m755 "$repo/devices/lenovo-miix-300-10iby/boot/Install-TabletOS-Miix.sh" "$root/usr/sbin/tabletos-sync-boot"
   mkdir -p "$root/boot/efi"
 fi
-install -D -m644 "$repo/TABLETOS_VERSION" "$root/usr/share/tabletos/version"
+# Keep the old base marker for existing OTA clients and split-boot tools.
+install -D -m644 "$repo/TABLETOS_BASE_VERSION" "$root/usr/share/tabletos/version"
+install -D -m644 "$repo/TABLETOS_VERSION" "$root/usr/share/tabletos/image-version"
+python3 "$repo/common/system/build_info.py" --output "$root/usr/share/tabletos/build-info.json"
 mkdir -p "$root/etc/greetd" "$root/etc/systemd" "$root/etc/skel/.config" "$root/home/tablet/.config"
 cat > "$root/etc/greetd/config.toml" <<'GREET'
 [terminal]

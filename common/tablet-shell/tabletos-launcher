@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 import datetime
+import json
 import os
 from pathlib import Path
 import threading
@@ -105,14 +106,21 @@ def diagnostics(window):
 
 def shell_version():
     try: return Path('/usr/share/tabletos/shell-version').read_text().strip()
-    except OSError: return '0.5.2'
+    except OSError: return '0.5.3'
 
 
 def about(window):
-    try: version=Path('/usr/share/tabletos/version').read_text().strip()
-    except OSError: version='—'
+    root=Path('/usr/share/tabletos')
+    try: version=(root/'image-version').read_text().strip()
+    except OSError:
+        try: version=(root/'version').read_text().strip()
+        except OSError: version='—'
+    try:
+        info=json.loads((root/'build-info.json').read_text())
+        build=f"build #{info['buildNumber']}.{info['buildAttempt']} • {info['commit'][:12]}" if info['buildNumber'] else 'build lokalny'
+    except (OSError,ValueError,TypeError,KeyError): build='numer buildu niedostępny (starszy obraz)'
     d=Gtk.MessageDialog(transient_for=window,flags=0,message_type=Gtk.MessageType.INFO,buttons=Gtk.ButtonsType.OK,text='TabletOS Shell '+shell_version())
-    d.format_secondary_text('System '+version+' | '+os.uname().release+'\nDebian / Phosh. Podgląd techniczny; sterowniki zależą od urządzenia.')
+    d.format_secondary_text('Obraz '+version+' | '+build+'\nKernel '+os.uname().release+'\nDebian / Phosh. Podgląd techniczny; sterowniki zależą od urządzenia.')
     d.run();d.destroy()
 
 

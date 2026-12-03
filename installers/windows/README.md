@@ -102,3 +102,22 @@ card unless verification shows it is incomplete or does not match the ZIP.
 If direct physical reads remain unsupported, try an external USB card reader or
 the Linux installer from your existing Ubuntu. No integrity or disk-identity
 checks have been removed.
+
+## Windows installer 0.5.3: hidden system EFI mount fix
+
+If `Add to Miix rEFInd` reaches `SD root verified` then fails with
+`No MSFT_Partition objects found ... DriveLetter ... Z`, do not write the SD
+again. The installer used a Storage-provider drive-letter lookup on a hidden
+ESP, which may not be visible there even after `mountvol /s`. Version 0.5.3
+queries the actual mounted volume's physical disk extent with Win32 and matches
+its disk and byte offset against the partition table, without requiring a drive
+letter in the Storage provider. It verifies the GPT EFI type, system flags,
+internal bus, size, offset, and separation from the selected SD. It repeats
+identity checks after confirmation. No safety gate has been removed. On any
+unresolved identity mismatch, no EFI files are written; use the Linux installer
+from the existing Ubuntu if the Windows driver cannot return the extent.
+
+The old 0.4.0 image/ZIP format remains supported; new image releases and OTA
+packages are 0.5.3 with explicit image build metadata. Use the same previously
+verified ZIP and SD if repairing rEFInd. The installer still verifies the root
+partition before changing EFI. See docs/TABLETOS-v0.5.3.md.
