@@ -1,6 +1,6 @@
-# TabletOS Windows Installer v0.5.0 (development preview)
+# TabletOS Windows Installer v0.5.1 (development preview)
 
-Windows installer component 0.5.0; system image remains 0.4.0 (Debian 13, Phosh,
+Windows installer component 0.5.1; system image remains 0.4.0 (Debian 13, Phosh,
 packaged kernel, split-boot). The monorepo's existing workflows and Linux installer
 remain available. No change to Android images or camera drivers. Requires a NEW
 successful `build-system.yml` run containing `WINDOWS-INSTALLER.json` after the
@@ -9,8 +9,8 @@ three QEMU tests. Older artifacts without that manifest are rejected.
 ## Windows
 
 Download the corresponding artifact from `build-windows-installer.yml`:
-`TabletOS-Installer-v0.5-win-x64` for 64-bit Windows or
-`TabletOS-Installer-v0.5-win-x86` for 32-bit Windows (check Settings > System > About,
+`TabletOS-Installer-v0.5.1-win-x64` for 64-bit Windows or
+`TabletOS-Installer-v0.5.1-win-x86` for 32-bit Windows (check Settings > System > About,
 not the UEFI bitness). Extract the ZIP. `TabletOS-Installer.exe` is a self-contained
 .NET 10 WinForms application; no WSL or Linux required. Windows 10 support for modern
 .NET depends on the Windows release (supported LTSC/Enterprise releases; other builds
@@ -19,14 +19,13 @@ Miix. Verify the SHA256 from the exact trusted Actions run; do not disable secur
 software or Secure Boot to bypass warnings. Right-click > Run as administrator for
 storage actions. Make a separate backup of important data and the whole existing ESP.
 
-1. Select the new Miix Actions ZIP or use Download latest. Automatic download selects
-   the latest successful main-branch run containing the named, unexpired Miix
-   artifact. GitHub's artifact download API requires authentication; use a
-   fine-grained PAT restricted to rocky57/TabletOS with Actions: read or download
-   the artifact in your authenticated browser. The PAT stays in process memory,
-   is not stored or forwarded to storage redirects. Prefer a short expiry; revoke
-   it when no longer needed. No secrets in screenshots or logs. A previously built
-   artifact without the manifest is rejected. The program does not publish releases.
+1. Download the EXE from public GitHub Releases (or the matching CI artifact).
+   Click Download latest in the installer. It selects a compatible public Miix
+   release, downloads the indexed parts without login or token, verifies each
+   part and the assembled ZIP, then validates the manifest, image and boot kit.
+   You can also select a compatible local Actions ZIP. Keep the ZIP on a drive
+   other than the SD you are writing. The CI publication job uses its built-in
+   GITHUB_TOKEN; end users do not need one. Older v0.5 manifests remain compatible.
 2. Insert a SPARE SD through a USB reader. Use Refresh disks and explicitly select
    the correct card. Disconnect other removable disks. Only USB/SD with 512-byte
    logical sectors are eligible, never MMC/eMMC, NVMe, system/boot/pagefile disks.
@@ -36,14 +35,19 @@ storage actions. Make a separate backup of important data and the whole existing
    phrase. This destroys all previous partitions and data on that card. The program
    locks/dismounts known volumes, checks disk identity again, writes the stream,
    flushes and hashes the entire written image. Never remove the card mid-write.
-   If volume locking fails, close Explorer or other programs; it will not force
-   dismount or bypass a lock. A failed/interrupted write leaves an incomplete card.
+   If volume locking fails, inspect the logged Win32 code and volume GUID. Close
+   Explorer or other programs; transient errors are retried up to 12 times.
+   The installer will not force dismount or bypass a lock. Check SD access is
+   read-only and does not guarantee a write lock. If the driver still rejects
+   the lock, use Export IMG for Rufus to create a checked raw image file on a
+   different drive, and use an independent writer with the spare SD. A failed/interrupted write leaves an incomplete card.
    Do not boot it. Do not accept Windows prompts to format unknown Linux partitions.
    No automatic expansion: extra capacity is left unused; GPT may need its backup
    header relocated when expanding later. This does not claim secure wiping.
 4. On the Miix itself running Windows, insert the newly written card via USB reader
    (or built-in SD if reported as eligible) and select the SAME ZIP. Click Add to
-   Miix rEFInd. The program revalidates the package and reads the actual GPT/ext4
+   Miix rEFInd. The program revalidates the package and opens the physical disk read-only without locking/dismounting its volumes,
+   then reads the actual GPT/ext4
    root UUID and root partition SHA256 from the selected SD; this requires the
    newly written card, not one already booted/modified. It restricts installation
    to the detected Lenovo Miix 300-10IBY with Secure Boot already off, checks the
@@ -60,7 +64,7 @@ storage actions. Make a separate backup of important data and the whole existing
    split-boot mechanism, not this physical tablet.
 
 The manifest hashes are integrity checks, not a publisher signature. Only use the
-artifact from the trusted repository and reviewed workflow. The installer does not
+artifact or release from the trusted repository and reviewed workflow. The installer does not
 handle Windows Secure Boot signing or firmware changes. The first Windows version
 has no OTA, SD resize, automated firmware changes or Android flashing.
 

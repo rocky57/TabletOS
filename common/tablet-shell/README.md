@@ -1,3 +1,8 @@
-# TabletOS Launcher v0.2
+# TabletOS Launcher 0.5.1
 
-Small GTK3 touch launcher shared by x86-64 and ARM64. Large responsive tiles and fullscreen mode. This is a desktop application, not a compositor, keyboard, gesture engine or OS. YouTube/Netflix/Spotify open in the configured browser; no DRM bypass, no guarantee of Widevine or hardware decoding. Install the .deb on an existing Debian/Ubuntu desktop with `sudo apt install ./TabletOS-Shell_0.2.0_all.deb` (not Termux). Start from the application menu or `tabletos-launcher`. No automatic startup or replacement of desktop settings.
+GTK3 application for Phosh with large touch tiles, clock, RAM and battery status,
+settings shortcuts and local read-only diagnostics. The OS image installs an XDG
+autostart entry (`--home`), which can be disabled in the launcher. The standalone
+DEB does not change autostart settings. Phosh remains the compositor and session;
+this is not a custom shell replacement. Autostart and real touch are subject to
+physical device validation. Web media shortcuts depend on browser support.

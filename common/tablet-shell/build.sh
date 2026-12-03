@@ -13,7 +13,7 @@ install -m 755 "$ROOT/tabletos-launcher" "$STAGE/usr/bin/tabletos-launcher"
 install -m 644 "$ROOT/tabletos.desktop" "$STAGE/usr/share/applications/tabletos.desktop"
 cat > "$STAGE/DEBIAN/control" <<'CONTROL'
 Package: tabletos-shell
-Version: 0.2.0
+Version: 0.5.1
 Architecture: all
 Maintainer: TabletOS Project <tabletos@localhost>
 Depends: python3, python3-gi, gir1.2-gtk-3.0, xdg-utils
@@ -21,6 +21,6 @@ Description: Experimental touch-friendly GTK application launcher
  Large touch tiles for web services and existing desktop applications.
  Requires an existing desktop session and browser for streaming services.
 CONTROL
-dpkg-deb --root-owner-group --build "$STAGE" "$ROOT/artifacts/TabletOS-Shell_0.2.0_all.deb"
-dpkg-deb --info "$ROOT/artifacts/TabletOS-Shell_0.2.0_all.deb"
-(cd "$ROOT/artifacts" && sha256sum TabletOS-Shell_0.2.0_all.deb > SHA256SUMS)
+dpkg-deb --root-owner-group --build "$STAGE" "$ROOT/artifacts/TabletOS-Shell_0.5.1_all.deb"
+dpkg-deb --info "$ROOT/artifacts/TabletOS-Shell_0.5.1_all.deb"
+(cd "$ROOT/artifacts" && sha256sum TabletOS-Shell_0.5.1_all.deb > SHA256SUMS)

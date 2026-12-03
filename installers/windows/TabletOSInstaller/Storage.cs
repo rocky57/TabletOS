@@ -57,7 +57,7 @@ ConvertTo-Json -InputObject @($paths | Sort-Object -Unique) -Compress
 }
 sealed class LockedDisk : IDisposable {
     const uint Read=0x80000000,Write=0x40000000,Share=3,OpenExisting=3,WriteThrough=0x80000000;
-    readonly List<SafeFileHandle> locks=new(); readonly SafeFileHandle disk;
+    readonly List<SafeFileHandle> locks=new(); readonly SafeFileHandle disk; readonly bool writable;
     public long Size {get;}
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,EntryPoint="CreateFileW")]
     static extern SafeFileHandle CreateFile(string path,uint access,uint share,IntPtr security,uint creation,uint flags,IntPtr template);
@@ -71,28 +71,43 @@ sealed class LockedDisk : IDisposable {
     static extern bool SetFilePointerEx(SafeFileHandle h,long distance,out long pos,uint move);
     [DllImport("kernel32.dll",SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)]
     static extern bool FlushFileBuffers(SafeFileHandle h);
-    static void Ok(bool ok,string message){if(!ok)throw new Win32Exception(Marshal.GetLastWin32Error(),message+" (Win32 "+Marshal.GetLastWin32Error()+")");}
+    static void Ok(bool ok,string message){if(!ok){int e=Marshal.GetLastWin32Error();throw new Win32Exception(e,message+" (Win32 "+e+"): "+new Win32Exception(e).Message);}}
+    internal static bool RetryableLockError(int error)=>error is 5 or 21 or 32 or 33 or 170;
+    static void LockVolume(SafeFileHandle h,string path,Action<string> log){
+        const int attempts=12;
+        for(int i=1;i<=attempts;i++){
+            if(DeviceIoControl(h,0x90018,IntPtr.Zero,0,null,0,out _,IntPtr.Zero)){log("Locked "+path);return;}
+            int error=Marshal.GetLastWin32Error();
+            log($"Volume lock {i}/{attempts}: {path} | Win32 {error}: {new Win32Exception(error).Message}");
+            if(i==attempts||!RetryableLockError(error))throw new Win32Exception(error,$"Volume lock failed: {path} (Win32 {error}). No image write started. Close programs using this card, keep the ZIP on a different drive, or use a USB reader. Unsupported/RAW volumes may require a separate image writer; never bypass the lock.");
+            Thread.Sleep(1000);
+        }
+        throw new IOException("Volume lock failed; no write");
+    }
     static SafeFileHandle Open(string path,uint access,uint flags){var h=CreateFile(path,access,Share,IntPtr.Zero,OpenExisting,flags,IntPtr.Zero);if(h.IsInvalid){var e=Marshal.GetLastWin32Error();h.Dispose();throw new Win32Exception(e,"Cannot open "+path+" (Win32 "+e+")");}return h;}
     static void Io(SafeFileHandle h,uint code,byte[]? buf,int min,string message){Ok(DeviceIoControl(h,code,IntPtr.Zero,0,buf,buf?.Length??0,out int n,IntPtr.Zero),message);Checks.Require(n>=min,"Short device reply");}
     public LockedDisk(Disk selected,bool write,Action<string> log){
         Checks.Require(Shell.Admin,"Run TabletOS Installer as Administrator");Checks.Require(selected.Eligible,"Protected or unsupported disk");Shell.Recheck(selected);
+        writable=write;
         disk=Open(@"\\.\PhysicalDrive"+selected.Number,Read|(write?Write:0),write?WriteThrough:0);
         try{
             var dn=new byte[12];Io(disk,0x2d1080,dn,12,"Disk identity");Checks.Require(BitConverter.ToUInt32(dn,0)==7&&BitConverter.ToUInt32(dn,4)==(uint)selected.Number,"Physical disk identity mismatch");
             var len=new byte[8];Io(disk,0x7405c,len,8,"Disk length");Size=BitConverter.ToInt64(len);Checks.Require(Size==selected.Size&&Size%512==0,"Disk length changed");
+            // The rEFInd verification path reads immutable GPT/ext4 bytes; no lock/dismount or write.
+            if(!write){Shell.Recheck(selected);log("Read-only physical disk access: "+selected);return;}
             var paths=Shell.Volumes(selected.Number);Shell.Recheck(selected);
             foreach(var path in paths){var h=Open(path.TrimEnd('\\'),Read|Write,0);locks.Add(h);var extents=new byte[1024];Io(h,0x560000,extents,32,"Volume extent check");Checks.Require(BitConverter.ToUInt32(extents,0)==1&&BitConverter.ToUInt32(extents,8)==(uint)selected.Number,"Volume spans another disk");
-                Io(h,0x90018,null,0,"Volume lock failed; close Explorer and other programs");Io(h,0x90020,null,0,"Volume dismount failed");}
+                LockVolume(h,path,log);Io(h,0x90020,null,0,"Volume dismount failed: "+path);}
             // Do not write unless every discovered volume is locked and the disk still matches.
             Shell.Recheck(selected);var finalPaths=Shell.Volumes(selected.Number);Checks.Require(new HashSet<string>(paths,StringComparer.OrdinalIgnoreCase).SetEquals(finalPaths),"Volume list changed during lock; no write");log("Disk identity and volume locks OK: "+selected);
         }catch{Dispose();throw;}
     }
     void Seek(long position){Ok(SetFilePointerEx(disk,position,out long actual,0),"Seek failed");Checks.Require(actual==position,"Incorrect seek");}
-    void WriteBlock(byte[] b,int n){Ok(WriteFile(disk,b,n,out int w,IntPtr.Zero),"Disk write failed");Checks.Require(w==n,"Short disk write");}
+    void WriteBlock(byte[] b,int n){Checks.Require(writable,"Read-only disk handle");Ok(WriteFile(disk,b,n,out int w,IntPtr.Zero),"Disk write failed");Checks.Require(w==n,"Short disk write");}
     void ReadBlock(byte[] b,int n){Ok(ReadFile(disk,b,n,out int r,IntPtr.Zero),"Disk read failed");Checks.Require(r==n,"Short disk read");}
     public string HashRange(long start,long count,Action<string> log,string name){Checks.Require(start>=0&&count>0&&start<=Size-count&&start%512==0&&count%512==0,"Invalid read range");Seek(start);using var h=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);var b=new byte[1024*1024];long pos=0;int last=-1;while(pos<count){int n=(int)Math.Min(b.Length,count-pos);ReadBlock(b,n);h.AppendData(b,0,n);pos+=n;int pct=(int)(pos*100/count);if(pct/5!=last){last=pct/5;log($"{name}: {pct}%");}}return Convert.ToHexString(h.GetHashAndReset()).ToLowerInvariant();}
     public void WriteImage(Package package,Action<string> log){
-        var spec=package.M.Raw;Checks.Require(Size>=spec.Size,"Card is too small");
+        Checks.Require(writable,"Read-only disk handle");var spec=package.M.Raw;Checks.Require(Size>=spec.Size,"Card is too small");
         // Clear any old trailing GPT backup outside the new image. Do not claim secure erasure.
         long tail=Math.Min(1024*1024,Size-spec.Size);if(tail>0){Seek(Size-tail);WriteBlock(new byte[(int)tail],(int)tail);}
         Seek(0);using var image=package.Raw();using var h=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);var b=new byte[1024*1024];long pos=0;int last=-1;

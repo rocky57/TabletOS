@@ -64,6 +64,7 @@ ln -snf /usr/share/zoneinfo/Europe/Warsaw "$root/etc/localtime"
 printf 'Europe/Warsaw\n' > "$root/etc/timezone"
 install -m755 "$repo/common/tablet-shell/tabletos-launcher" "$root/usr/bin/tabletos-launcher"
 install -m644 "$repo/common/tablet-shell/tabletos.desktop" "$root/usr/share/applications/tabletos.desktop"
+install -D -m644 "$repo/common/tablet-shell/tabletos-home.desktop" "$root/etc/xdg/autostart/tabletos-home.desktop"
 install -m755 "$repo/common/system/tabletos-web" "$root/usr/bin/tabletos-web"
 install -m755 "$repo/common/system/hardware-report.sh" "$root/usr/bin/tabletos-hardware-report"
 for f in "$repo"/common/system/apps/*.desktop; do install -m644 "$f" "$root/usr/share/applications/"; done

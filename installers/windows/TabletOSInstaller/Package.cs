@@ -1,5 +1,4 @@
 using System.IO.Compression;
-using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -71,24 +70,50 @@ sealed class Package : IDisposable {
     static void Skip(Stream s,int count){var b=new byte[4096];while(count>0){int k=Math.Min(count,b.Length);s.ReadExactly(b.AsSpan(0,k));count-=k;}}
     public void Dispose(){zip.Dispose();file.Dispose();}
 }
+// Public releases are downloaded without authentication; the index binds all chunks.
+record ReleasePart(string Name,long Size,string Sha256);
+record ReleaseIndex(int Schema,string Device,string SystemVersion,long Size,string Sha256,ReleasePart[] Parts);
 static class GitHub {
-    const string Api="https://api.github.com/repos/rocky57/TabletOS/";
-    public static async Task Download(string dest,string token,Action<string> log){
-        using var handler=new HttpClientHandler{AllowAutoRedirect=false};using var client=new HttpClient(handler){Timeout=TimeSpan.FromHours(2)};client.DefaultRequestHeaders.UserAgent.ParseAdd("TabletOS-Installer/0.5");
-        async Task<HttpResponseMessage> Send(string url){using var req=new HttpRequestMessage(HttpMethod.Get,url);req.Headers.Accept.ParseAdd("application/vnd.github+json");req.Headers.Add("X-GitHub-Api-Version","2022-11-28");if(token.Length>0)req.Headers.Authorization=new AuthenticationHeaderValue("Bearer",token);return await client.SendAsync(req,HttpCompletionOption.ResponseHeadersRead);}
-        async Task<JsonDocument> Json(string suffix){using var r=await Send(Api+suffix);if(!r.IsSuccessStatusCode)throw new IOException($"GitHub HTTP {(int)r.StatusCode}; check Actions: read token or use local ZIP.");return JsonDocument.Parse(await r.Content.ReadAsStringAsync());}
-        using var runs=await Json("actions/workflows/build-system.yml/runs?branch=main&status=success&per_page=20");long id=0;string? digest=null;long runId=0;
-        foreach(var run in runs.RootElement.GetProperty("workflow_runs").EnumerateArray()){
-            var rid=run.GetProperty("id").GetInt64();using var ar=await Json($"actions/runs/{rid}/artifacts?per_page=100");
-            foreach(var a in ar.RootElement.GetProperty("artifacts").EnumerateArray())if(a.GetProperty("name").GetString()==Package.Artifact&&!a.GetProperty("expired").GetBoolean()){id=a.GetProperty("id").GetInt64();runId=rid;digest=a.TryGetProperty("digest",out var d)?d.GetString():null;break;}if(id!=0)break;
+    const string Api="https://api.github.com/repos/rocky57/TabletOS/releases";
+    const string Prefix="https://github.com/rocky57/TabletOS/releases/download/";
+    const string IndexName="TabletOS-Miix-download.json";
+    internal static void ValidateIndex(ReleaseIndex index){
+        Checks.Require(index.Schema==1&&index.Device=="MIIX-300-10IBY"&&index.SystemVersion=="0.4.0"&&index.Size>0&&index.Size<=64L*1024*1024*1024&&Checks.IsHash(index.Sha256)&&index.Parts!=null&&index.Parts.Length is >=1 and <=64,"Invalid release index");
+        long total=0;for(int i=0;i<index.Parts!.Length;i++){
+            var p=index.Parts[i];Checks.Require(p.Name==$"TabletOS-Miix.zip.part{i+1:D3}"&&p.Size>0&&p.Size<=1024L*1024*1024&&Checks.IsHash(p.Sha256),"Invalid release part");total=checked(total+p.Size);
+        }Checks.Require(total==index.Size,"Release size mismatch");
+    }
+    public static async Task Download(string dest,Action<string> log){
+        using var client=new HttpClient{Timeout=TimeSpan.FromHours(2)};client.DefaultRequestHeaders.UserAgent.ParseAdd("TabletOS-Installer/0.5.1");
+        string? tag=null;
+        for(int page=1;page<=10&&tag==null;page++){
+            using var response=await client.GetAsync(Api+$"?per_page=100&page={page}");
+            if(!response.IsSuccessStatusCode)throw new IOException($"Public GitHub Releases HTTP {(int)response.StatusCode}; try later or download the ZIP manually.");
+            using var list=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            foreach(var r in list.RootElement.EnumerateArray()){
+                string? t=r.GetProperty("tag_name").GetString();
+                if(t!=null&&Regex.IsMatch(t,@"^miix-v0\.4\.0-[0-9]+-[0-9]+$")&&!r.GetProperty("draft").GetBoolean()&&r.GetProperty("assets").EnumerateArray().Any(a=>a.GetProperty("name").GetString()==IndexName)){tag=t;break;}
+            }if(list.RootElement.GetArrayLength()<100)break;
         }
-        Checks.Require(id!=0,"No successful, non-expired Miix build. Run build-system.yml first.");log($"GitHub run {runId}, artifact {id}");
-        using var response=await Send(Api+$"actions/artifacts/{id}/zip");var loc=response.Headers.Location;Checks.Require((int)response.StatusCode==302&&loc!=null&&loc.IsAbsoluteUri&&loc.Scheme=="https","Download requires Actions: read token or local ZIP");
-        // Signed storage redirect: no GitHub credentials forwarded.
-        using var storage=new HttpClient{Timeout=TimeSpan.FromHours(2)};using var payload=await storage.GetAsync(loc!,HttpCompletionOption.ResponseHeadersRead);payload.EnsureSuccessStatusCode();
-        string tmp=dest+".partial-"+Guid.NewGuid().ToString("N");try{using(var input=await payload.Content.ReadAsStreamAsync())using(var output=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){await input.CopyToAsync(output);output.Flush(true);}
-            if(!string.IsNullOrEmpty(digest)){Checks.Require(digest.StartsWith("sha256:",StringComparison.Ordinal)&&Checks.IsHash(digest[7..]),"Unknown artifact digest");using var f=File.OpenRead(tmp);Checks.Require(Checks.Hash(f)==digest[7..],"GitHub archive digest mismatch");}
-            else log("GitHub API did not return archive digest; package checks still required.");File.Move(tmp,dest);log("Downloaded: "+dest);
+        Checks.Require(tag!=null,"No compatible public Miix release yet. Run build-system.yml on main, or select a local ZIP.");
+        string baseUrl=Prefix+tag+"/";log("Public release: "+tag);
+        using var idx=await client.GetAsync(baseUrl+IndexName,HttpCompletionOption.ResponseHeadersRead);idx.EnsureSuccessStatusCode();
+        using var stream=await idx.Content.ReadAsStreamAsync();using var ms=new MemoryStream();var buf=new byte[1024*1024];int n;
+        while((n=await stream.ReadAsync(buf.AsMemory(0,4096)))>0){Checks.Require(ms.Length+n<=32768,"Release index too large");ms.Write(buf,0,n);}
+        var index=JsonSerializer.Deserialize<ReleaseIndex>(ms.ToArray(),Checks.Json)??throw new InvalidDataException("Invalid release index");ValidateIndex(index);
+        string tmp=dest+".partial-"+Guid.NewGuid().ToString("N");
+        try{
+            using(var output=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None))using(var full=IncrementalHash.CreateHash(HashAlgorithmName.SHA256)){
+                long total=0;foreach(var part in index.Parts){
+                    using var response=await client.GetAsync(baseUrl+part.Name,HttpCompletionOption.ResponseHeadersRead);response.EnsureSuccessStatusCode();using var input=await response.Content.ReadAsStreamAsync();using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);long size=0;int last=-1;
+                    while((n=await input.ReadAsync(buf))>0){size+=n;Checks.Require(size<=part.Size,"Release part exceeds expected size");await output.WriteAsync(buf.AsMemory(0,n));hash.AppendData(buf,0,n);full.AppendData(buf,0,n);total+=n;int pct=(int)(100*total/index.Size);if(pct/5!=last){last=pct/5;log($"Download {pct}% ({part.Name})");}}
+                    Checks.Require(size==part.Size&&Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant()==part.Sha256,"Release part checksum mismatch: "+part.Name);
+                }
+                Checks.Require(total==index.Size&&Convert.ToHexString(full.GetHashAndReset()).ToLowerInvariant()==index.Sha256,"Release ZIP checksum mismatch");output.Flush(true);
+            }
+            // Validate before exposing the final filename. Package.Validate checks the image and boot kit.
+            using(var package=new Package(tmp)){package.Validate(log);}
+            File.Move(tmp,dest);log("Downloaded and verified: "+dest);
         }finally{if(File.Exists(tmp))File.Delete(tmp);}
     }
 }

@@ -90,7 +90,7 @@ jobs:
           xvfb-run -a /usr/bin/python3 common/tablet-shell/tabletos-launcher --smoke-test
       - uses: actions/upload-artifact@v4
         with:
-          name: TabletOS-Shell-v0.2
+          name: TabletOS-Shell-v0.5.1
           path: common/tablet-shell/artifacts/
           if-no-files-found: error
           retention-days: 7

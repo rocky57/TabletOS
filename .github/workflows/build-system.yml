@@ -10,8 +10,10 @@ on:
       - '.github/workflows/build-system.yml'
       - 'tests/test-system-v03.py'
       - 'tests/test-system-v04.py'
+      - 'tests/test-v051.py'
       - 'TABLETOS_VERSION'
       - 'installers/windows/make_manifest.py'
+      - 'installers/windows/package_release.py'
   workflow_dispatch:
     inputs:
       target:
@@ -31,6 +33,12 @@ jobs:
       - run: |
           python3 tests/test-system-v03.py
           python3 tests/test-system-v04.py
+          python3 tests/test-v051.py
+      - name: GTK launcher smoke test
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-gi gir1.2-gtk-3.0 xvfb xauth
+          xvfb-run -a /usr/bin/python3 common/tablet-shell/tabletos-launcher --smoke-test
   miix-sd:
     needs: validate
     if: github.event_name == 'workflow_dispatch' && (inputs.target == 'all' || inputs.target == 'miix') || github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
@@ -102,3 +110,26 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+  publish-miix-release:
+    needs: miix-sd
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: TabletOS-Miix300-v0.4-SD-QEMU-TESTED
+          path: ${{ runner.temp }}/miix-image
+      - name: Publish tested Miix image to public Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 installers/windows/package_release.py "$RUNNER_TEMP/miix-image" "$RUNNER_TEMP/miix-release"
+          tag="miix-v0.4.0-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "TabletOS Miix v0.4.0 / UI 0.5.1 ($GITHUB_RUN_ID)" --notes "Experimental build: three QEMU boot checks passed; physical Miix not validated. Use TabletOS Windows Installer 0.5.1+ to download and join the verified public parts. No token needed."
+          gh release upload "$tag" "$RUNNER_TEMP/miix-release/"* --repo "$GITHUB_REPOSITORY"
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
