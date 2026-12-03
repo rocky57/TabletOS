@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=YouTube
+Exec=tabletos-web youtube
+Icon=video-x-generic
+Terminal=false
+Categories=AudioVideo;

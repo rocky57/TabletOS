@@ -1,0 +1,18 @@
+[Unit]
+Description=TabletOS local first-boot password setup (Ctrl+Alt+F2)
+ConditionPathExists=!/var/lib/tabletos/admin-configured
+After=local-fs.target systemd-user-sessions.service
+Conflicts=getty@tty2.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/tabletos-admin-setup
+StandardInput=tty
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/tty2
+TTYReset=yes
+TTYVHangup=yes
+
+[Install]
+WantedBy=multi-user.target

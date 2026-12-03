@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Netflix
+Exec=tabletos-web netflix
+Icon=applications-multimedia
+Terminal=false
+Categories=AudioVideo;

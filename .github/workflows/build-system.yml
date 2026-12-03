@@ -1,0 +1,94 @@
+name: Build TabletOS system v0.3
+on:
+  push:
+    paths:
+      - 'common/system/**'
+      - 'common/tablet-shell/**'
+      - 'devices/lenovo-miix-300-10iby/boot/**'
+      - 'devices/lenovo-miix-300-10iby/system/**'
+      - 'devices/lenovo-x505f/system/**'
+      - '.github/workflows/build-system.yml'
+      - 'tests/test-system-v03.py'
+  workflow_dispatch:
+    inputs:
+      target:
+        description: System image target
+        type: choice
+        options: [all, miix, x505f]
+        default: all
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 tests/test-system-v03.py
+  miix-sd:
+    needs: validate
+    if: github.event_name == 'workflow_dispatch' && (inputs.target == 'all' || inputs.target == 'miix') || github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends grub-efi-ia32-bin grub-efi-amd64-bin grub-common dosfstools mtools fdisk e2fsprogs qemu-system-x86 ovmf ovmf-ia32 zstd
+      - name: Build Debian amd64 rootfs and dual-EFI SD image
+        run: |
+          bash common/system/build-rootfs-ci.sh amd64 "$RUNNER_TEMP/rootfs-miix"
+          sudo bash devices/lenovo-miix-300-10iby/boot/build-sd-image.sh "$RUNNER_TEMP/rootfs-miix" "$RUNNER_TEMP/miix-image"
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/miix-image"
+      - name: Boot the SD image under IA32 and x64 UEFI
+        run: bash devices/lenovo-miix-300-10iby/boot/test-uefi.sh "$RUNNER_TEMP/miix-image/TabletOS-Miix300-v0.3-SD.img" "$RUNNER_TEMP/boot-logs"
+      - name: Compress image after boot tests pass
+        run: |
+          cd "$RUNNER_TEMP/miix-image"
+          zstd -T2 -8 --rm TabletOS-Miix300-v0.3-SD.img
+          sha256sum TabletOS-Miix300-v0.3-SD.img.zst > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TabletOS-Miix300-v0.3-SD-QEMU-TESTED
+          path: ${{ runner.temp }}/miix-image/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Miix-UEFI-boot-logs
+          path: ${{ runner.temp }}/boot-logs/
+          if-no-files-found: warn
+  x505f-rootfs:
+    needs: validate
+    if: github.event_name == 'workflow_dispatch' && (inputs.target == 'all' || inputs.target == 'x505f') || github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install compression tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends zstd
+      - name: Build ARM64 userspace (not a flashable image)
+        run: |
+          bash common/system/build-rootfs-ci.sh arm64 "$RUNNER_TEMP/rootfs-arm64"
+          mkdir -p "$RUNNER_TEMP/arm64-out"
+          sudo tar --numeric-owner --xattrs --acls -C "$RUNNER_TEMP/rootfs-arm64" -cf - . | zstd -T2 -8 -o "$RUNNER_TEMP/arm64-out/TabletOS-X505F-v0.3-ROOTFS-ONLY.tar.zst"
+          cp devices/lenovo-x505f/system/README.md "$RUNNER_TEMP/arm64-out/README.md"
+          cd "$RUNNER_TEMP/arm64-out"
+          sha256sum *.tar.zst > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TabletOS-X505F-v0.3-ROOTFS-ONLY-NOT-BOOTABLE
+          path: ${{ runner.temp }}/arm64-out/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

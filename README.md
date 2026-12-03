@@ -1,27 +1,28 @@
-# TabletOS v0.2 - multi-device monorepo
+# TabletOS v0.3 - multi-device monorepo
 
-Experimental project for Lenovo tablets. Builds run on GitHub Actions, not on the tablet.
+Development preview for Lenovo tablets. Builds run on GitHub Actions, not on the tablet.
 
 | Target | Output | Status |
 |---|---|---|
-| Tab M10 TB-X505F (ARM64) | Two reference kernels (7.1.3, 7.2.8), DTBs and audit | Not flashable; no Lenovo port yet |
-| Miix 300-10IBY (x86-64) | Linux 6.12.120 LTS reference kernel, modules and hardware config audit | Not a bootable installer; hardware unverified |
-| Shared launcher | Architecture-independent GTK .deb | Prototype for existing Debian/Ubuntu desktop |
+| Miix 300-10IBY (x86-64) | Debian 13/Phosh microSD image with IA32 and x64 EFI, EFI kit and logs | Published only after both QEMU boots pass; physical hardware unverified |
+| Tab M10 TB-X505F (ARM64) | Debian 13/Phosh rootfs tarball | Userspace only, NOT bootable or flashable |
+| Tab M10 reference kernels | Existing 7.1.3 and 7.2.8 builds | No Lenovo device tree/boot port yet |
+| Miix reference kernel | Existing 6.12.120 LTS build | Separate from the SD preview's Debian kernel |
+| Shared launcher | Existing GTK .deb and preinstalled launcher | Touch-oriented prototype |
 
 ## Build
 
-Actions -> **Build TabletOS** -> Run workflow -> all / x505f / miix / shell. Pushes to the default branch touching device or common code trigger the matching jobs. Workflow and test changes trigger all jobs. The old ARM64 workflow remains manually runnable and is reused by the new workflow. Modules are optional for ARM64; Miix always builds modules.
+- **Build TabletOS system v0.3**: select `all`, `miix` or `x505f` in workflow_dispatch. Default-branch changes to system files automatically trigger both images. Native x86-64 and ARM64 runners are used; private repository minute limits may apply.
+- **Build TabletOS**: unchanged v0.2 reference kernels and GTK package pipeline.
 
 ## Tree
 
-- `devices/lenovo-x505f/`: original reference sources, diagnostics and roadmap, preserved from v0.1.
-- `devices/lenovo-miix-300-10iby/`: x86 reference profile, build and diagnostics.
+- `devices/lenovo-x505f/`: reference kernel, device port research, ARM64 rootfs limitations.
+- `devices/lenovo-miix-300-10iby/`: reference kernel, hardware diagnostics, microSD/EFI generation, Wi-Fi settings.
 - `common/tablet-shell/`: GTK launcher package for both architectures.
-- `common/optimization/`: shared performance roadmap.
-- `.github/workflows/`: main dispatcher and reusable original ARM build.
+- `common/system/`: Debian rootfs, Phosh session, web app entries, hardware diagnostics and local first-boot setup.
+- `.github/workflows/`: system images and existing reference builds.
 
 ## Safety and next steps
 
-No flashing, partition modification, EFI installation or complete system image. Reference binaries do not establish that the camera, VPU, graphics, touch or suspend work on either tablet. See the device documentation for hardware diagnostics. Do not commit proprietary firmware, dumps, keys or private diagnostic output. Kernel source provenance and configuration are included in build artifacts; when distributing Linux binaries, comply with GPLv2 corresponding-source requirements.
-
-Next: test launcher on existing Miix Linux, confirm exact hardware and EFI mode, produce a bootable live image, port Lenovo X505F device tree and boot chain, and test performance/video/cameras on hardware.
+Read [the v0.3 preview notes](docs/TABLETOS-v0.3.md) before writing an image. Use a spare microSD, preserve your original card and graphical EFI loader, and never write to internal eMMC. The M10 artifact is not flashable. No physical device testing is implied by QEMU. Camera patches are not applied blindly; use the read-only Miix hardware report. Do not commit proprietary firmware, dumps, keys or private diagnostic output. Kernel source provenance and configuration are included in reference build artifacts; when distributing Linux binaries, comply with GPLv2 corresponding-source requirements.

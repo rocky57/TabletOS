@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+case "${1:-}" in
+  youtube) exec chromium --app=https://www.youtube.com/ ;;
+  spotify) exec chromium --app=https://open.spotify.com/ ;;
+  netflix) exec firefox-esr https://www.netflix.com/ ;;
+  browser) exec chromium ;;
+  *) echo 'Usage: tabletos-web youtube|spotify|netflix|browser' >&2; exit 2 ;;
+esac

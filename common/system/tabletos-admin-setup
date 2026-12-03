@@ -1,0 +1,9 @@
+#!/bin/sh
+# First boot: physical keyboard/console only. No passwords in the image.
+set -eu
+umask 077
+printf '\nTabletOS preview: choose your own password for the tablet user.\nUse Ctrl+Alt+F7 to return to the graphical session after setup.\n'
+while ! passwd tablet; do echo 'Try again.'; done
+mkdir -p /var/lib/tabletos
+touch /var/lib/tabletos/admin-configured
+printf 'Password set. You can now use sudo as tablet.\n'
