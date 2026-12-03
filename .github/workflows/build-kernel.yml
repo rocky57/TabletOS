@@ -1,0 +1,77 @@
+name: Build reference ARM64 kernels (not flashable)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-kernel.yml'
+      - 'scripts/**'
+      - 'tests/**'
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Reference kernel to compile
+        type: choice
+        options:
+          - both
+          - mainline-7.1.3
+          - samsung-7.2.8
+        default: both
+      build_modules:
+        description: Also compile and package kernel modules (larger build)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.target }} (reference only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(inputs.target == 'mainline-7.1.3' && '["mainline-7.1.3"]' || inputs.target == 'samsung-7.2.8' && '["samsung-7.2.8"]' || '["mainline-7.1.3","samsung-7.2.8"]') }}
+    env:
+      BUILD_MODULES: ${{ inputs.build_modules && '1' || '0' }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate project scripts
+        run: |
+          bash -n scripts/build-kernel.sh
+          bash -n scripts/collect-device-info.sh
+          python3 -m unittest discover -s tests -v
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu make gcc g++ \
+            bc bison flex libssl-dev libelf-dev dwarves zstd lz4 cpio rsync \
+            python3 git pkg-config xz-utils device-tree-compiler
+          df -h
+      - name: Compile reference kernel
+        run: bash scripts/build-kernel.sh "$TARGET"
+      - name: Upload validated reference artifacts
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reference-${{ matrix.target }}-NOT-FLASHABLE
+          path: artifacts/${{ matrix.target }}/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostics-${{ matrix.target }}
+          path: |
+            logs/${{ matrix.target }}/
+            work/${{ matrix.target }}/out/.config
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7

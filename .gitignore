@@ -1,0 +1,11 @@
+/work/
+/artifacts/
+/logs/
+/device-info-local/
+*.img
+*.img.*
+*.dtb
+*.dtbo
+*.pem
+*.key
+__pycache__/
