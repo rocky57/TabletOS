@@ -95,7 +95,7 @@ static class GitHub {
         }Checks.Require(total==index.Size,"Release size mismatch");
     }
     public static async Task Download(string dest,Action<string> log){
-        using var client=new HttpClient{Timeout=TimeSpan.FromHours(2)};client.DefaultRequestHeaders.UserAgent.ParseAdd("TabletOS-Installer/0.5.1");
+        using var client=new HttpClient{Timeout=TimeSpan.FromHours(2)};client.DefaultRequestHeaders.UserAgent.ParseAdd("TabletOS-Installer/0.5.2");
         string? tag=null;
         for(int page=1;page<=10&&tag==null;page++){
             using var response=await client.GetAsync(Api+$"?per_page=100&page={page}");

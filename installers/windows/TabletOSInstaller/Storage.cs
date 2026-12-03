@@ -62,9 +62,53 @@ ConvertTo-Json -InputObject @($paths | Sort-Object -Unique) -Compress
     }
     public static string Model()=>PS("$a=Get-CimInstance Win32_ComputerSystem; $b=Get-CimInstance Win32_ComputerSystemProduct; Write-Output ($a.Manufacturer+' '+$a.Model+' '+$b.Name+' '+$b.Version)").Trim();
 }
+// Physical disk handles can require sector-aligned memory even without NO_BUFFERING.
+// A single VirtualAlloc buffer is reused. Read windows may include extra bytes, but
+// only the exact requested bytes reach the verifier; writes are never rounded up.
+sealed class AlignedDiskIO : IDisposable {
+    internal const int LogicalSector=512, ReadAlignment=4096, Chunk=1024*1024, Capacity=Chunk+2*ReadAlignment;
+    IntPtr buffer;
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern IntPtr VirtualAlloc(IntPtr address,UIntPtr size,uint allocation,uint protect);
+    [DllImport("kernel32.dll",SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)]
+    static extern bool VirtualFree(IntPtr address,UIntPtr size,uint freeType);
+    public AlignedDiskIO(){
+        buffer=VirtualAlloc(IntPtr.Zero,(UIntPtr)(uint)Capacity,0x3000,0x04); // MEM_COMMIT|MEM_RESERVE, PAGE_READWRITE
+        if(buffer==IntPtr.Zero)throw new Win32Exception(Marshal.GetLastWin32Error(),"Cannot allocate aligned disk buffer");
+        if(buffer.ToInt64()%ReadAlignment!=0){Dispose();throw new IOException("Native disk buffer is not page-aligned");}
+    }
+    internal static (long Start,int Count,int Skip) PlanRead(long size,long start,int count){
+        Checks.Require(size>0&&size%LogicalSector==0&&start>=0&&count>0&&count<=Chunk&&start%LogicalSector==0&&count%LogicalSector==0&&start<=size-count,"Invalid sector read request");
+        long first=start-start%ReadAlignment;
+        long end=start+count;
+        // Bound the final request to the actual physical disk, including a partial 4 KiB tail.
+        long last=end+((ReadAlignment-end%ReadAlignment)%ReadAlignment);
+        last=Math.Min(size,last);
+        int span=checked((int)(last-first)),skip=checked((int)(start-first));
+        Checks.Require(span<=Capacity&&span%LogicalSector==0&&skip+count<=span,"Invalid aligned read window");
+        return (first,span,skip);
+    }
+    public void ReadInto(long size,long start,byte[] dest,int count,Action<long,IntPtr,int> read,Action<string> log){
+        Checks.Require(buffer!=IntPtr.Zero&&count<=dest.Length,"Invalid disk read buffer");
+        var w=PlanRead(size,start,count);int skip=w.Skip;
+        try{read(w.Start,buffer,w.Count);}
+        catch(Win32Exception e) when(e.NativeErrorCode==87&&(w.Start!=start||w.Count!=count)){
+            // Some older SD drivers accept logical-sector I/O only. Retry with the
+            // exact logical-sector range, using the same page-aligned native memory.
+            log($"4 KiB read window rejected (87); retry exact logical sectors at {start}, {count} bytes");
+            read(start,buffer,count);skip=0;
+        }
+        Marshal.Copy(IntPtr.Add(buffer,skip),dest,0,count);
+    }
+    public void WriteFrom(byte[] source,int count,Action<IntPtr,int> write){
+        Checks.Require(buffer!=IntPtr.Zero&&count>0&&count<=Chunk&&count<=source.Length&&count%LogicalSector==0,"Invalid sector write request");
+        Marshal.Copy(source,0,buffer,count);write(buffer,count);
+    }
+    public void Dispose(){if(buffer!=IntPtr.Zero){VirtualFree(buffer,UIntPtr.Zero,0x8000);buffer=IntPtr.Zero;}}
+}
 sealed class LockedDisk : IDisposable {
     const uint Read=0x80000000,Write=0x40000000,Share=3,OpenExisting=3,WriteThrough=0x80000000;
-    readonly Dictionary<string,SafeFileHandle> locks=new(StringComparer.OrdinalIgnoreCase); readonly SafeFileHandle disk; readonly bool writable;
+    readonly Dictionary<string,SafeFileHandle> locks=new(StringComparer.OrdinalIgnoreCase); readonly SafeFileHandle disk; readonly bool writable; readonly Action<string> diskLog; AlignedDiskIO? io; bool smallReads;
     public long Size {get;}
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,EntryPoint="CreateFileW")]
     static extern SafeFileHandle CreateFile(string path,uint access,uint share,IntPtr security,uint creation,uint flags,IntPtr template);
@@ -79,9 +123,9 @@ sealed class LockedDisk : IDisposable {
     [DllImport("kernel32.dll",SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)]
     static extern bool DeviceIoControl(SafeFileHandle h,uint control,IntPtr input,int inSize,[Out] byte[]? output,int outSize,out int returned,IntPtr ov);
     [DllImport("kernel32.dll",SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)]
-    static extern bool WriteFile(SafeFileHandle h,byte[] buffer,int count,out int written,IntPtr ov);
+    static extern bool WriteFile(SafeFileHandle h,IntPtr buffer,int count,out int written,IntPtr ov);
     [DllImport("kernel32.dll",SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)]
-    static extern bool ReadFile(SafeFileHandle h,[Out] byte[] buffer,int count,out int read,IntPtr ov);
+    static extern bool ReadFile(SafeFileHandle h,IntPtr buffer,int count,out int read,IntPtr ov);
     [DllImport("kernel32.dll",SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)]
     static extern bool SetFilePointerEx(SafeFileHandle h,long distance,out long pos,uint move);
     [DllImport("kernel32.dll",SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)]
@@ -154,11 +198,12 @@ sealed class LockedDisk : IDisposable {
     }
     public LockedDisk(Disk selected,bool write,Action<string> log){
         Checks.Require(Shell.Admin,"Run TabletOS Installer as Administrator");Checks.Require(selected.Eligible,"Protected or unsupported disk");Shell.Recheck(selected);
-        writable=write;
+        writable=write;diskLog=log;
         disk=Open(@"\\.\PhysicalDrive"+selected.Number,Read|(write?Write:0),write?WriteThrough:0);
         try{
             var dn=new byte[12];Io(disk,0x2d1080,dn,12,"Disk identity");Checks.Require(BitConverter.ToUInt32(dn,0)==7&&BitConverter.ToUInt32(dn,4)==(uint)selected.Number,"Physical disk identity mismatch");
             var len=new byte[8];Io(disk,0x7405c,len,8,"Disk length");Size=BitConverter.ToInt64(len);Checks.Require(Size==selected.Size&&Size%512==0,"Disk length changed");
+            io=new AlignedDiskIO();log("Native aligned I/O buffer: logical sector 512 B, read window 4096 B");
             // The rEFInd verification path reads immutable GPT/ext4 bytes; no lock/dismount or write.
             if(!write){Shell.Recheck(selected);log("Read-only physical disk access: "+selected);return;}
             var paths=TargetVolumes(selected.Number,log);Shell.Recheck(selected);
@@ -168,10 +213,31 @@ sealed class LockedDisk : IDisposable {
             Shell.Recheck(selected);var finalPaths=TargetVolumes(selected.Number,log,locks);Checks.Require(new HashSet<string>(paths,StringComparer.OrdinalIgnoreCase).SetEquals(finalPaths),"Volume list changed during lock; no write");log("Disk identity and volume locks OK: "+selected);
         }catch{Dispose();throw;}
     }
-    void Seek(long position){Ok(SetFilePointerEx(disk,position,out long actual,0),"Seek failed");Checks.Require(actual==position,"Incorrect seek");}
-    void WriteBlock(byte[] b,int n){Checks.Require(writable,"Read-only disk handle");Ok(WriteFile(disk,b,n,out int w,IntPtr.Zero),"Disk write failed");Checks.Require(w==n,"Short disk write");}
-    void ReadBlock(byte[] b,int n){Ok(ReadFile(disk,b,n,out int r,IntPtr.Zero),"Disk read failed");Checks.Require(r==n,"Short disk read");}
-    public string HashRange(long start,long count,Action<string> log,string name){Checks.Require(start>=0&&count>0&&start<=Size-count&&start%512==0&&count%512==0,"Invalid read range");Seek(start);using var h=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);var b=new byte[1024*1024];long pos=0;int last=-1;while(pos<count){int n=(int)Math.Min(b.Length,count-pos);ReadBlock(b,n);h.AppendData(b,0,n);pos+=n;int pct=(int)(pos*100/count);if(pct/5!=last){last=pct/5;log($"{name}: {pct}%");}}return Convert.ToHexString(h.GetHashAndReset()).ToLowerInvariant();}
+    void Seek(long position){Ok(SetFilePointerEx(disk,position,out long actual,0),$"Seek failed at byte {position}");Checks.Require(actual==position,"Incorrect seek");}
+    void WriteBlock(byte[] b,int n){
+        Checks.Require(writable,"Read-only disk handle");
+        io!.WriteFrom(b,n,(ptr,count)=>{Ok(WriteFile(disk,ptr,count,out int w,IntPtr.Zero),$"Disk write failed ({count} bytes)");Checks.Require(w==count,"Short disk write");});
+    }
+    void ReadNativeOnce(long start,IntPtr ptr,int count){
+        Seek(start);string message=$"Disk read failed at offset {start} ({count} bytes)";
+        Ok(ReadFile(disk,ptr,count,out int r,IntPtr.Zero),message);
+        Checks.Require(r==count,$"Short disk read at offset {start}: {r}/{count}");
+    }
+    void ReadNative(long start,IntPtr ptr,int count){
+        // Once a controller rejects a large transfer, keep smaller 64 KiB reads.
+        // No fallback ever converts a failed read into a successful verification.
+        const int small=64*1024;
+        if(!smallReads||count<=small){
+            try{ReadNativeOnce(start,ptr,count);return;}
+            catch(Win32Exception e) when(e.NativeErrorCode==87&&count>small){
+                smallReads=true;diskLog("Large physical read rejected (87); retrying in 64 KiB blocks");
+            }
+        }
+        for(int p=0;p<count;p+=small)ReadNativeOnce(start+p,IntPtr.Add(ptr,p),Math.Min(small,count-p));
+    }
+    void ReadAt(long start,byte[] b,int n)=>io!.ReadInto(Size,start,b,n,ReadNative,diskLog);
+    public void ProbeRead(){var b=new byte[4096];ReadAt(0,b,b.Length);diskLog("Physical read of first 4096 bytes OK (no writes)");}
+    public string HashRange(long start,long count,Action<string> log,string name){Checks.Require(start>=0&&count>0&&start<=Size-count&&start%512==0&&count%512==0,"Invalid read range");using var h=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);var b=new byte[AlignedDiskIO.Chunk];long pos=0;int last=-1;while(pos<count){int n=(int)Math.Min(b.Length,count-pos);ReadAt(start+pos,b,n);h.AppendData(b,0,n);pos+=n;int pct=(int)(pos*100/count);if(pct/5!=last){last=pct/5;log($"{name}: {pct}%");}}return Convert.ToHexString(h.GetHashAndReset()).ToLowerInvariant();}
     public void WriteImage(Package package,Action<string> log){
         Checks.Require(writable,"Read-only disk handle");var spec=package.M.Raw;Checks.Require(Size>=spec.Size,"Card is too small");
         // Clear any old trailing GPT backup outside the new image. Do not claim secure erasure.
@@ -182,10 +248,10 @@ sealed class LockedDisk : IDisposable {
     public void VerifyRoot(Package package,Action<string> log){
         var r=package.M.Raw;Checks.Require(Size>=r.Size,"Card too small");
         // Read actual GPT entry and verify the root partition location, length, filesystem type and UUID.
-        Seek(512);var g=new byte[512];ReadBlock(g,g.Length);Checks.Require(Encoding.ASCII.GetString(g,0,8)=="EFI PART"&&BitConverter.ToUInt64(g,72)==2&&BitConverter.ToUInt32(g,84)==128,"Unexpected GPT layout");
-        Seek(1024);var entries=new byte[512];ReadBlock(entries,entries.Length);var type=new Guid(entries.AsSpan(128,16));var a=BitConverter.ToUInt64(entries,160);var z=BitConverter.ToUInt64(entries,168);Checks.Require(type==Guid.Parse("0fc63daf-8483-4772-8e79-3d69d8477de4")&&a==(ulong)(r.RootOffset/512)&&z>=a&&z-a+1==(ulong)(r.RootLength/512),"Root GPT entry mismatch");
-        Seek(r.RootOffset+1024);var sb=new byte[1024];ReadBlock(sb,sb.Length);Checks.Require(sb[56]==0x53&&sb[57]==0xef&&Convert.ToHexString(sb.AsSpan(104,16)).Equals(package.M.RootUuid.Replace("-",""),StringComparison.OrdinalIgnoreCase),"Selected card root UUID mismatch");
+        log("Checking GPT header and root partition entry");var g=new byte[512];ReadAt(512,g,g.Length);Checks.Require(Encoding.ASCII.GetString(g,0,8)=="EFI PART"&&BitConverter.ToUInt64(g,72)==2&&BitConverter.ToUInt32(g,84)==128,"Unexpected GPT layout");
+        var entries=new byte[512];ReadAt(1024,entries,entries.Length);var type=new Guid(entries.AsSpan(128,16));var a=BitConverter.ToUInt64(entries,160);var z=BitConverter.ToUInt64(entries,168);Checks.Require(type==Guid.Parse("0fc63daf-8483-4772-8e79-3d69d8477de4")&&a==(ulong)(r.RootOffset/512)&&z>=a&&z-a+1==(ulong)(r.RootLength/512),"Root GPT entry mismatch");
+        log("Checking EXT4 superblock at byte "+(r.RootOffset+1024));var sb=new byte[1024];ReadAt(r.RootOffset+1024,sb,sb.Length);Checks.Require(sb[56]==0x53&&sb[57]==0xef&&Convert.ToHexString(sb.AsSpan(104,16)).Equals(package.M.RootUuid.Replace("-",""),StringComparison.OrdinalIgnoreCase),"Selected card root UUID mismatch");
         Checks.Require(HashRange(r.RootOffset,r.RootLength,log,"EXT4 verification")==r.RootSha256,"Card root is not the original verified build. For an already booted/updated card, use the Linux installer.");log("SD root verified");
     }
-    public void Dispose(){foreach(var h in locks.Values)h.Dispose();disk?.Dispose();}
+    public void Dispose(){foreach(var h in locks.Values)h.Dispose();locks.Clear();disk?.Dispose();io?.Dispose();io=null;}
 }

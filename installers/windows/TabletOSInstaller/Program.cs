@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using Win32Exception = System.ComponentModel.Win32Exception;
 using System.IO.Compression;
 using System.Text;
 using ZstdSharp;
@@ -19,7 +21,7 @@ sealed class Installer : Form {
     readonly TabControl tabs=new(){Dock=DockStyle.Fill};readonly Label state=new(){AutoSize=true,Text="Ready"};
     bool busy;
     public Installer(){
-        Text="TabletOS Installer 0.5.1 - development preview";Width=900;Height=690;MinimumSize=new Size(700,570);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;Font=new Font("Segoe UI",10);
+        Text="TabletOS Installer 0.5.2 - development preview";Width=900;Height=690;MinimumSize=new Size(700,570);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;Font=new Font("Segoe UI",10);
         var root=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(12),ColumnCount=1,RowCount=4};root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.Percent,60));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.Percent,40));Controls.Add(root);
         var head=new Label{AutoSize=true,Text="TabletOS  /  Windows installer",Font=new Font("Segoe UI",18,FontStyle.Bold),Margin=new Padding(0,0,0,8)};root.Controls.Add(head,0,0);root.Controls.Add(tabs,0,1);root.Controls.Add(state,0,2);root.Controls.Add(log,0,3);
         var miix=new TabPage("Miix 300-10IBY");tabs.TabPages.Add(miix);var m=PanelFor(miix);
@@ -36,7 +38,7 @@ sealed class Installer : Form {
         var ab=new FlowLayoutPanel{AutoSize=true,Dock=DockStyle.Fill};ab.Controls.Add(Btn("Open official download page",()=>Process.Start(new ProcessStartInfo("https://developer.android.com/tools/releases/platform-tools"){UseShellExecute=true})));ab.Controls.Add(Btn("Detect Android / Fastboot",Diagnose));Add(a,ab);
         Add(a,new Label{AutoSize=true,Text="ARM64 userspace/reference kernels are NOT flashable. Enable USB debugging and accept the device prompt for ADB."});
         FormClosing+=(_,e)=>{if(busy){e.Cancel=true;MessageBox.Show(this,"Operation in progress. Do not disconnect the card or power off.");}};
-        Append("Installer 0.5.1 | OS image 0.4.0 | "+(Environment.Is64BitProcess?"x64":"x86"));Append(Shell.Admin?"Administrator: yes":"Administrator: no. Restart with Run as administrator for disk/EFI operations.");Append("No physical device tests yet. Use a spare SD and back up your EFI first.");
+        Append("Installer 0.5.2 | OS image 0.4.0 | "+(Environment.Is64BitProcess?"x64":"x86"));Append(Shell.Admin?"Administrator: yes":"Administrator: no. Restart with Run as administrator for disk/EFI operations.");Append("No physical device tests yet. Use a spare SD and back up your EFI first.");
     }
     static TableLayoutPanel PanelFor(TabPage tab){var panel=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(10),ColumnCount=1,AutoScroll=true,AutoSize=true};panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));tab.Controls.Add(panel);return panel;}
     static Button Btn(string label,Action action){var b=new Button{Text=label,AutoSize=true,Margin=new Padding(3),Padding=new Padding(5,2,5,2)};b.Click+=(_,_)=>{try{action();}catch(Exception e){MessageBox.Show(e.Message,"TabletOS",MessageBoxButtons.OK,MessageBoxIcon.Error);}};return b;}
@@ -54,7 +56,7 @@ sealed class Installer : Form {
     Disk Selected(){Checks.Require(disks.SelectedItem is Disk,"Refresh and explicitly select the spare microSD");return (Disk)disks.SelectedItem!;}
     void ValidatePackage(){string path=ZipPath();Work("Validating package (no device writes)",()=>{using var p=new Package(path);p.Validate(Append);});}
     void ExportImage(){string path=ZipPath();using var dialog=new SaveFileDialog{Filter="Raw disk image (*.img)|*.img",FileName="TabletOS-Miix300-v0.4-SD.img",OverwritePrompt=true};if(dialog.ShowDialog(this)!=DialogResult.OK)return;string dest=dialog.FileName;Checks.Require(!File.Exists(dest),"Choose a new file on a different drive than the target SD");Work("Exporting raw image with streaming verification (no physical disk write)",()=>{using var p=new Package(path);string tmp=dest+".partial-"+Guid.NewGuid().ToString("N");try{using(var output=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){p.CopyRawTo((b,n)=>output.Write(b,0,n),Append,"Export");output.Flush(true);}File.Move(tmp,dest);Append("Export ready: "+dest+". Use a separate image writer on the spare SD, then Add to Miix rEFInd with the SAME original ZIP. Do not boot or format the card before rEFInd verification.");}finally{if(File.Exists(tmp))File.Delete(tmp);}});}
-    void CheckAccess(){Disk d=Selected();Work("Read-only SD diagnostics",()=>{Shell.Recheck(d);Append("Disk: "+d);foreach(var path in LockedDisk.TargetVolumes(d.Number,Append))Append("Volume: "+path);using var handle=new LockedDisk(d,false,Append);Append("Physical read handle OK. Write lock is checked separately before any write.");});}
+    void CheckAccess(){Disk d=Selected();Work("Read-only SD diagnostics",()=>{Shell.Recheck(d);Append("Disk: "+d);foreach(var path in LockedDisk.TargetVolumes(d.Number,Append))Append("Volume: "+path);using var handle=new LockedDisk(d,false,Append);handle.ProbeRead();Append("Physical read handle OK. Write lock is checked separately before any write.");});}
     void Write(){string path=ZipPath();Disk d=Selected();Checks.Require(Shell.Admin,"Restart as Administrator");Work("Preparing SD write (no full image prescan)",()=>{using var p=new Package(path);Shell.Recheck(d);Checks.Require(d.Size>=p.M.Raw.Size,"Card is too small");if(!TypedConfirm(d)){Append("Cancelled; no disk write");return;}using var disk=new LockedDisk(d,true,Append);try{disk.WriteImage(p,Append);}catch(Exception e){throw new IOException("SD write/verification failed. The spare card may be incomplete; do NOT boot it or add its rEFInd entry. "+e.Message,e);}Append("SD complete. Safely remove it. Next use Add to Miix rEFInd on the Miix itself.");});}
     void InstallRefind(){string path=ZipPath();Disk d=Selected();Checks.Require(Shell.Admin,"Restart as Administrator");Work("Checking exact new SD and internal Miix EFI",()=>{using var p=new Package(path);p.ValidateBootKit(Append);Refind.Install(p,d,Append,Confirm);});}
     void PickTools(){using var f=new FolderBrowserDialog{Description="Select official Android platform-tools folder"};if(f.ShowDialog(this)==DialogResult.OK)tools.Text=f.SelectedPath;}
@@ -84,6 +86,26 @@ $script:guid='\\?\Volume{12345678-1234-1234-1234-123456789abc}\'
         var mockedPaths=Shell.ParseVolumePaths(Shell.PS(mockedStorage+"\n$script:style='GPT'; $script:targetPartition=$true\n"+Shell.VolumeQuery(9)));
         Test(mockedPaths.Length==1&&mockedPaths[0].StartsWith(@"\\?\Volume{"),"mounted target GUID returned once");
         bool storageRejected=false;try{Shell.PS(mockedStorage+"\n$script:style='RAW'; function Get-Partition { [CmdletBinding()]param() throw 'Provider failed' }\n"+Shell.VolumeQuery(9));}catch(IOException e){storageRejected=e.Message.Contains("Provider failed");}Test(storageRejected,"storage provider failures remain fatal");
+        // Exercise the real alignment planner and native buffer without any device handles.
+        Test(AlignedDiskIO.PlanRead(8192,512,512)==(0L,4096,512),"GPT header aligned read window");
+        Test(AlignedDiskIO.PlanRead(8192,1024,512)==(0L,4096,1024),"GPT entries aligned read window");
+        Test(AlignedDiskIO.PlanRead(8192,5120,1024)==(4096L,4096,1024),"EXT4 superblock aligned read window");
+        Test(AlignedDiskIO.PlanRead(8704,8192,512)==(8192L,512,0),"partial physical tail bounded");
+        Test(AlignedDiskIO.PlanRead(2L<<20,512,1<<20)==(0L,(1<<20)+4096,512),"unaligned large read fits buffer");
+        bool invalidRange=false;try{AlignedDiskIO.PlanRead(8192,8192,512);}catch(InvalidDataException){invalidRange=true;}Test(invalidRange,"out-of-bounds raw read rejected");
+        invalidRange=false;try{AlignedDiskIO.PlanRead(8192,1,512);}catch(InvalidDataException){invalidRange=true;}Test(invalidRange,"unaligned logical request rejected");
+        using(var nativeIo=new AlignedDiskIO()){
+            var fixture=Enumerable.Range(0,8704).Select(i=>(byte)((i*17+i/512)%251)).ToArray();
+            void MockRead(long offset,IntPtr ptr,int count){Test(ptr.ToInt64()%4096==0,"native pointer page aligned");Marshal.Copy(fixture,(int)offset,ptr,count);}
+            foreach(var request in new[]{(Offset:512L,Count:512),(Offset:1024L,Count:512),(Offset:5120L,Count:1024),(Offset:8192L,Count:512)}){
+                var readback=new byte[request.Count];nativeIo.ReadInto(fixture.Length,request.Offset,readback,readback.Length,MockRead,_=>{});
+                Test(readback.SequenceEqual(fixture.AsSpan((int)request.Offset,request.Count).ToArray()),"exact requested bytes from aligned read");
+            }
+            int calls=0;var exact=new byte[512];nativeIo.ReadInto(fixture.Length,512,exact,exact.Length,(offset,ptr,count)=>{calls++;if(count!=512)throw new Win32Exception(87);MockRead(offset,ptr,count);},_=>{});
+            Test(calls==2&&exact.SequenceEqual(fixture.AsSpan(512,512).ToArray()),"logical-sector fallback after Win32 87");
+            bool failedRead=false;try{nativeIo.ReadInto(fixture.Length,512,exact,exact.Length,(_,_,_)=>throw new Win32Exception(87),_=>{});}catch(Win32Exception e){failedRead=e.NativeErrorCode==87;}Test(failedRead,"persistent read failure remains fatal");
+            var writeBytes=fixture.AsSpan(0,512).ToArray();nativeIo.WriteFrom(writeBytes,512,(ptr,count)=>{var received=new byte[count];Marshal.Copy(ptr,received,0,count);Test(ptr.ToInt64()%4096==0&&count==512&&received.SequenceEqual(writeBytes),"aligned write buffer preserves exact data and length");});
+        }
         var emptyMap=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         Test(LockedDisk.CheckNativeMap(Array.Empty<string>(),emptyMap).Length==0,"blank card no native volumes");
         var mapped=new HashSet<string>(mockedPaths,StringComparer.OrdinalIgnoreCase);

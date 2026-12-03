@@ -25,6 +25,19 @@ class ManifestTests(unittest.TestCase):
         s=(R/'installers/windows/TabletOSInstaller/Storage.cs').read_text();self.assertIn('!Boot&&!System&&!ReadOnly&&!Offline&&!Protected',s);self.assertIn('Bus=="USB"||Bus=="SD"',s);self.assertLess(s.index('0x90018'),s.index('0x90020'));self.assertIn('Read-back failed',s)
         p=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text();write=p[p.index('void Write(){'):p.index('void InstallRefind(){')];self.assertNotIn('.Validate(',write);self.assertLess(write.index('Shell.Recheck(d)'),write.index('TypedConfirm(d)){Append'));self.assertLess(write.index('TypedConfirm(d)'),write.index('new LockedDisk(d,true'));self.assertNotIn('"flash",',p);self.assertNotIn('"unlock",',p)
         r=(R/'installers/windows/TabletOSInstaller/Refind.cs').read_text();self.assertLess(r.index('card.VerifyRoot(p,log)'),r.index('Shell.Run(mountvol'));self.assertLess(r.index('if(!confirm('),r.index('WriteNew(saved,old)'))
+    def test_native_disk_io_regression(self):
+        storage=(R/'installers/windows/TabletOSInstaller/Storage.cs').read_text();program=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text();refind=(R/'installers/windows/TabletOSInstaller/Refind.cs').read_text()
+        for x in ('VirtualAlloc(IntPtr.Zero','VirtualFree(buffer','ReadFile(SafeFileHandle h,IntPtr buffer','WriteFile(SafeFileHandle h,IntPtr buffer','Math.Min(size,last)','Marshal.Copy(IntPtr.Add(buffer,skip),dest,0,count)','ReadAt(start+pos,b,n)','ReadAt(512,g,g.Length)','ReadAt(1024,entries,entries.Length)','ReadAt(r.RootOffset+1024,sb,sb.Length)','e.NativeErrorCode==87','const int small=64*1024','Disk read failed at offset','HashRange(r.RootOffset,r.RootLength,log,"EXT4 verification")==r.RootSha256'):
+            self.assertIn(x,storage)
+        self.assertIn('handle.ProbeRead()',program)
+        for case in ('GPT header aligned read window','partial physical tail bounded','native pointer page aligned','logical-sector fallback after Win32 87','persistent read failure remains fatal','aligned write buffer preserves exact data and length'):
+            self.assertIn(case,program)
+        self.assertLess(refind.index('card.VerifyRoot(p,log)'),refind.index('Shell.Run(mountvol'))
+    def test_installer_version_and_publication(self):
+        workflow=(R/'.github/workflows/build-windows-installer.yml').read_text();program=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text();project=(R/'installers/windows/TabletOSInstaller/TabletOSInstaller.csproj').read_text()
+        self.assertIn('<Version>0.5.2</Version>',project);self.assertIn('Installer 0.5.2',program)
+        self.assertIn('installer-v0.5.2-',workflow);self.assertIn('TabletOS-Installer-v0.5.2-win-$arch.exe',workflow)
+        self.assertIn('needs: windows',workflow)
     def test_csharp_name_conflicts(self):
         p=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text()
         self.assertIn('void ValidatePackage(){',p)

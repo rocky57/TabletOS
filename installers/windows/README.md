@@ -1,6 +1,6 @@
-# TabletOS Windows Installer v0.5.1 (development preview)
+# TabletOS Windows Installer v0.5.2 (development preview)
 
-Windows installer component 0.5.1; system image remains 0.4.0 (Debian 13, Phosh,
+Windows installer component 0.5.2; system image remains 0.4.0 (Debian 13, Phosh,
 packaged kernel, split-boot). The monorepo's existing workflows and Linux installer
 remain available. No change to Android images or camera drivers. Requires a NEW
 successful `build-system.yml` run containing `WINDOWS-INSTALLER.json` after the
@@ -9,8 +9,8 @@ three QEMU tests. Older artifacts without that manifest are rejected.
 ## Windows
 
 Download the corresponding artifact from `build-windows-installer.yml`:
-`TabletOS-Installer-v0.5.1-win-x64` for 64-bit Windows or
-`TabletOS-Installer-v0.5.1-win-x86` for 32-bit Windows (check Settings > System > About,
+`TabletOS-Installer-v0.5.2-win-x64` for 64-bit Windows or
+`TabletOS-Installer-v0.5.2-win-x86` for 32-bit Windows (check Settings > System > About,
 not the UEFI bitness). Extract the ZIP. `TabletOS-Installer.exe` is a self-contained
 .NET 10 WinForms application; no WSL or Linux required. Windows 10 support for modern
 .NET depends on the Windows release (supported LTSC/Enterprise releases; other builds
@@ -87,3 +87,18 @@ CI builds both win-x64 and win-x86 and executes the packaged EXE's `--self-test`
 branch (no physical device access) before publication. Python tests check manifest
 creation, root UUID binding, and workflow wiring. The Windows raw-write and EFI
 paths require manual integration testing on spare hardware. No production guarantee.
+
+## Windows 0.5.2: Win32 87 raw-read fix
+
+The installer now uses a reusable page-aligned native buffer for raw disk reads
+and writes. Small GPT/EXT4 reads use bounded 4 KiB windows; the verifier hashes
+only the requested bytes. Win32 87 may trigger smaller 64 KiB reads or an exact
+logical-sector retry. Persistent errors still stop installation before any EFI
+changes. Check SD access now performs an actual read of the first 4096 bytes.
+The log shows failed offsets and transfer lengths. This is a Windows installer
+update only: the existing 0.4.0 manifest-compatible ZIP and previously correctly
+written spare SD can be reused. Try Add to Miix rEFInd first; do not rewrite the
+card unless verification shows it is incomplete or does not match the ZIP.
+If direct physical reads remain unsupported, try an external USB card reader or
+the Linux installer from your existing Ubuntu. No integrity or disk-identity
+checks have been removed.
