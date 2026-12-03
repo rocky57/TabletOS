@@ -43,7 +43,7 @@ run apt-get update
 # Use the packaged mobile session instead of inventing a compositor.
 packages=(systemd-sysv dbus-user-session ca-certificates sudo locales network-manager wpasupplicant bluez rfkill iproute2 phosh phoc greetd squeekboard phosh-mobile-settings gnome-session-bin gnome-settings-daemon gnome-keyring gnome-control-center iio-sensor-proxy pipewire pipewire-pulse wireplumber libgl1-mesa-dri mesa-vulkan-drivers mesa-utils libinput-tools xwayland xdg-utils xdg-desktop-portal-gtk python3-gi gir1.2-gtk-3.0 adwaita-icon-theme fonts-dejavu-core fonts-liberation chromium firefox-esr mpv thunar gnome-console v4l-utils vainfo systemd-zram-generator zstd alsa-utils upower polkitd kmod pciutils usbutils iw libcamera-tools xdg-user-dirs)
 if [[ $arch == amd64 ]]; then
-  packages+=(linux-image-amd64 initramfs-tools firmware-intel-graphics firmware-intel-sound firmware-intel-misc firmware-misc-nonfree firmware-brcm80211 firmware-realtek firmware-iwlwifi i965-va-driver intel-microcode)
+  packages+=(linux-image-amd64 initramfs-tools firmware-intel-graphics firmware-intel-sound firmware-intel-misc firmware-misc-nonfree firmware-brcm80211 firmware-realtek firmware-iwlwifi i965-va-driver intel-microcode grub-common grub-efi-ia32-bin)
 fi
 run apt-get install -y --no-install-recommends "${packages[@]}"
 # No default password. Local first-boot console permits the physical owner to set one.
@@ -67,7 +67,10 @@ if [[ $arch == amd64 ]]; then
   miix="$repo/devices/lenovo-miix-300-10iby/system"
   install -D -m644 "$miix/90-miix-wifi.conf" "$root/etc/NetworkManager/conf.d/90-miix-wifi.conf"
   install -m755 "$miix/miix-hardware-report.sh" "$root/usr/bin/tabletos-miix-hardware-report"
+  install -m755 "$repo/devices/lenovo-miix-300-10iby/boot/Install-TabletOS-Miix.sh" "$root/usr/sbin/tabletos-sync-boot"
+  mkdir -p "$root/boot/efi"
 fi
+install -D -m644 "$repo/TABLETOS_VERSION" "$root/usr/share/tabletos/version"
 mkdir -p "$root/etc/greetd" "$root/etc/systemd" "$root/etc/skel/.config" "$root/home/tablet/.config"
 cat > "$root/etc/greetd/config.toml" <<'GREET'
 [terminal]
@@ -122,8 +125,8 @@ systemctl --root="$root" enable tabletos-boot-marker.service
 if [[ $arch == amd64 ]]; then
   printf 'MODULES=most\n' > "$root/etc/initramfs-tools/conf.d/tabletos"
   # Include MMC/SD controller modules if this packaged kernel exposes them.
-  for m in mmc_block sdhci sdhci_acpi sdhci_pci; do
-    if find "$root/lib/modules" -type f -name "$m.ko*" -print -quit | grep -q .; then echo "$m" >> "$root/etc/initramfs-tools/modules"; fi
+  for m in mmc_core mmc_block sdhci sdhci_acpi sdhci_pci ext4 virtio_blk; do
+    if find "$root/lib/modules" -type f \( -name "$m.ko*" -o -name "${m//_/-}.ko*" \) -print -quit | grep -q .; then echo "$m" >> "$root/etc/initramfs-tools/modules"; fi
   done
   run update-initramfs -u -k all
 else

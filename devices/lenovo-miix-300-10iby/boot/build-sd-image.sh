@@ -2,7 +2,9 @@
 # CI image generator: writes ONLY regular files in a new output directory.
 set -Eeuo pipefail
 [[ $EUID == 0 ]] || exit 2
-root=$(realpath "${1:?rootfs}"); out=${2:?new output directory}
+root=$(realpath "${1:?rootfs}"); out=${2:?new output directory}; split=${3:?new split boot test directory}
+[[ ! -e $split ]] || exit 2
+mkdir -p "$split"; split=$(realpath "$split")
 [[ -f $root/etc/os-release && $root != / && ! -e $out ]] || exit 2
 mkdir -p "$out"; out=$(realpath "$out")
 work=$(mktemp -d); trap 'rm -rf -- "$work"' EXIT
@@ -12,6 +14,16 @@ mapfile -t kernels < <(find "$root/boot" -maxdepth 1 -type f -name 'vmlinuz-*' -
 k=${kernels[-1]}; v=${k#vmlinuz-}; [[ -f $root/boot/initrd.img-$v ]]
 grep -q '^CONFIG_EFI_MIXED=y$' "$root/boot/config-$v"
 uuid=$(cat /proc/sys/kernel/random/uuid)
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)
+installer="$repo/devices/lenovo-miix-300-10iby/boot/Install-TabletOS-Miix.sh"
+kit="$root/usr/share/tabletos/miix-boot"
+bash "$installer" --build-kit "$root" "$uuid" "$kit"
+slot=$(cat "$kit/slot.txt")
+# Stage exact files that the Miix installer will place on the internal EFI.
+bash "$installer" --stage-kit "$root" "$uuid" "$kit" "$out/internal-efi-kit/EFI/TabletOS/$slot"
+cp "$kit/grub.cfg" "$out/internal-efi-kit/grub.cfg"
+cp "$installer" "$out/Install-TabletOS-Miix.sh"
+printf '%s\n' "$slot" > "$out/internal-efi-kit/slot.txt"
 cat > "$root/etc/fstab" <<FSTAB
 UUID=$uuid / ext4 defaults,noatime 0 1
 FSTAB
@@ -21,7 +33,7 @@ set timeout=3
 set default=0
 serial --unit=0 --speed=115200
 terminal_output console serial
-menuentry 'TabletOS 0.3 (microSD)' {
+menuentry 'TabletOS 0.4 (microSD)' {
   search --no-floppy --fs-uuid --set=root $uuid
   linux /boot/$k root=UUID=$uuid rw rootwait console=tty0 console=ttyS0,115200n8
   initrd /boot/initrd.img-$v
@@ -41,8 +53,8 @@ truncate -s "${esp_mib}M" "$work/esp.fat"
 mkfs.vfat -F 32 -n TABLETBOOT "$work/esp.fat"
 mcopy -i "$work/esp.fat" -s "$out/efi-kit/EFI" ::/
 truncate -s "${root_mib}M" "$work/root.ext4"
-mke2fs -q -t ext4 -F -L TABLETOS03 -U "$uuid" -d "$root" "$work/root.ext4"
-img="$out/TabletOS-Miix300-v0.3-SD.img"
+mke2fs -q -t ext4 -F -L TABLETOS04 -U "$uuid" -d "$root" "$work/root.ext4"
+img="$out/TabletOS-Miix300-v0.4-SD.img"
 truncate -s "${total_mib}M" "$img"
 sfdisk "$img" <<PARTITIONS
 label: gpt
@@ -54,16 +66,33 @@ PARTITIONS
 dd if="$work/esp.fat" of="$img" bs=1M seek=1 conv=notrunc,sparse status=none
 dd if="$work/root.ext4" of="$img" bs=1M seek=$((1+esp_mib)) conv=notrunc,sparse status=none
 sfdisk --verify "$img"
+# Emulate the actual split topology: boot files on an independent internal ESP,
+# and a bare ext4 data disk WITHOUT an EFI partition. No physical devices touched.
+mkdir -p "$work/internal/EFI/BOOT"
+cp -r "$out/internal-efi-kit/EFI/TabletOS" "$work/internal/EFI/"
+cp "$out/internal-efi-kit/EFI/TabletOS/$slot/grubia32.efi" "$work/internal/EFI/BOOT/BOOTIA32.EFI"
+truncate -s 260M "$work/internal.fat"
+mkfs.vfat -F 32 -n SYSTEM_DRV "$work/internal.fat"
+mcopy -i "$work/internal.fat" -s "$work/internal/EFI" ::/
+truncate -s 262M "$split/internal.img"
+sfdisk "$split/internal.img" <<PARTITIONS
+label: gpt
+unit: sectors
+
+start=2048, size=$((260*2048)), type=U
+PARTITIONS
+dd if="$work/internal.fat" of="$split/internal.img" bs=1M seek=1 conv=notrunc,sparse status=none
+sfdisk --verify "$split/internal.img"
+mv "$work/root.ext4" "$split/root-only.ext4"
 sfdisk --json "$img" > "$out/partition-layout.json"
-repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)
-cp "$repo/docs/TABLETOS-v0.3.md" "$out/README.md"
+cp "$repo/docs/TABLETOS-v0.4.md" "$out/README.md"
 cp "$repo/devices/lenovo-miix-300-10iby/system/miix-hardware-report.sh" "$out/miix-hardware-report.sh"
 cp "$root/usr/share/tabletos-packages.tsv" "$out/packages.tsv"
 cp "$root/boot/config-$v" "$out/kernel-config.txt"
 printf '%s\n' "$uuid" > "$out/root-uuid.txt"
 cp "$work/grub.cfg" "$out/efi-kit/grub.cfg"
 cat > "$out/efi-kit/refind-entry-example.txt" <<REFIND
-# Only an example; confirm loader name, firmware bitness and SD visibility first.
+# Only for devices whose UEFI sees the SD. Miix internal-ESP installer is preferred.
 # For 32-bit UEFI (use BOOTX64.EFI instead for 64-bit):
 menuentry "TabletOS microSD" {
     volume TABLETBOOT

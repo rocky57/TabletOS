@@ -14,7 +14,7 @@ class SystemChecks(unittest.TestCase):
         self.assertNotIn('of=/dev/',s)
     def test_gate(self):
         s=self.read('.github/workflows/build-system.yml')
-        self.assertLess(s.index('test-uefi.sh'),s.index('TabletOS-Miix300-v0.3-SD-QEMU-TESTED'))
+        self.assertLess(s.index('test-uefi.sh'),s.index('TabletOS-Miix300-v0.4-SD-QEMU-TESTED'))
         self.assertIn('ROOTFS-ONLY-NOT-BOOTABLE',s)
         self.assertIn('permissions:\n  contents: read',s)
     def test_preview_security(self):
