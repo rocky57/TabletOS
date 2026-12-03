@@ -1,0 +1,81 @@
+# TabletOS Windows Installer v0.5.0 (development preview)
+
+Windows installer component 0.5.0; system image remains 0.4.0 (Debian 13, Phosh,
+packaged kernel, split-boot). The monorepo's existing workflows and Linux installer
+remain available. No change to Android images or camera drivers. Requires a NEW
+successful `build-system.yml` run containing `WINDOWS-INSTALLER.json` after the
+three QEMU tests. Older artifacts without that manifest are rejected.
+
+## Windows
+
+Download the corresponding artifact from `build-windows-installer.yml`:
+`TabletOS-Installer-v0.5-win-x64` for 64-bit Windows or
+`TabletOS-Installer-v0.5-win-x86` for 32-bit Windows (check Settings > System > About,
+not the UEFI bitness). Extract the ZIP. `TabletOS-Installer.exe` is a self-contained
+.NET 10 WinForms application; no WSL or Linux required. Windows 10 support for modern
+.NET depends on the Windows release (supported LTSC/Enterprise releases; other builds
+may run but are not supported). The EXE is unsigned, not yet tested on the physical
+Miix. Verify the SHA256 from the exact trusted Actions run; do not disable security
+software or Secure Boot to bypass warnings. Right-click > Run as administrator for
+storage actions. Make a separate backup of important data and the whole existing ESP.
+
+1. Select the new Miix Actions ZIP or use Download latest. Automatic download selects
+   the latest successful main-branch run containing the named, unexpired Miix
+   artifact. GitHub's artifact download API requires authentication; use a
+   fine-grained PAT restricted to rocky57/TabletOS with Actions: read or download
+   the artifact in your authenticated browser. The PAT stays in process memory,
+   is not stored or forwarded to storage redirects. Prefer a short expiry; revoke
+   it when no longer needed. No secrets in screenshots or logs. A previously built
+   artifact without the manifest is rejected. The program does not publish releases.
+2. Insert a SPARE SD through a USB reader. Use Refresh disks and explicitly select
+   the correct card. Disconnect other removable disks. Only USB/SD with 512-byte
+   logical sectors are eligible, never MMC/eMMC, NVMe, system/boot/pagefile disks.
+   If the reader is not exposed by Windows Storage cmdlets, use a supported USB reader.
+3. Click Verify package (optional; repeated automatically before writes), then Write
+   + verify SD. Inspect the disk number, name, size and serial. Type the exact erase
+   phrase. This destroys all previous partitions and data on that card. The program
+   locks/dismounts known volumes, checks disk identity again, writes the stream,
+   flushes and hashes the entire written image. Never remove the card mid-write.
+   If volume locking fails, close Explorer or other programs; it will not force
+   dismount or bypass a lock. A failed/interrupted write leaves an incomplete card.
+   Do not boot it. Do not accept Windows prompts to format unknown Linux partitions.
+   No automatic expansion: extra capacity is left unused; GPT may need its backup
+   header relocated when expanding later. This does not claim secure wiping.
+4. On the Miix itself running Windows, insert the newly written card via USB reader
+   (or built-in SD if reported as eligible) and select the SAME ZIP. Click Add to
+   Miix rEFInd. The program revalidates the package and reads the actual GPT/ext4
+   root UUID and root partition SHA256 from the selected SD; this requires the
+   newly written card, not one already booted/modified. It restricts installation
+   to the detected Lenovo Miix 300-10IBY with Secure Boot already off, checks the
+   system ESP, existing rEFInd IA32, Ubuntu and Microsoft folders and free space.
+   After confirmation it adds only a versioned EFI/TabletOS slot and manual
+   rEFInd stanza, preserving old entries, backup on ESP and under
+   %LOCALAPPDATA%/TabletOS/Recovery. No NVRAM/BootOrder changes. It never deletes
+   old slots. Copy the backup outside the device. If the Windows DMI/ESP/SD checks
+   cannot pass, use the existing Linux `Install-TabletOS-Miix.sh` instead; don't
+   bypass the safeguards. If Windows sees no SD until a USB reader is used, use one.
+5. Shut down completely, move the new SD to the Miix card slot, start rEFInd and
+   choose TabletOS. Preserve the old Ubuntu SD. Restore the saved rEFInd config if
+   the new entry fails; do not remove Windows/Ubuntu files. QEMU verifies the
+   split-boot mechanism, not this physical tablet.
+
+The manifest hashes are integrity checks, not a publisher signature. Only use the
+artifact from the trusted repository and reviewed workflow. The installer does not
+handle Windows Secure Boot signing or firmware changes. The first Windows version
+has no OTA, SD resize, automated firmware changes or Android flashing.
+
+## M10 / TB-X505F
+
+Use the M10 tab. Download official Android SDK platform-tools from the linked
+Google page; extract and select the folder. ADB/Fastboot detection, build props,
+bootloader state and version diagnostics only. ADB needs USB debugging and explicit
+approval on the tablet. Drivers may be required on Windows. The rootfs remains
+NOT BOOTABLE and the reference kernels NOT FLASHABLE. No unlock/reboot/flash commands.
+Do not share serials or other identifiers from diagnostics publicly.
+
+## Testing
+
+CI builds both win-x64 and win-x86 and executes the packaged EXE's `--self-test`
+branch (no physical device access) before publication. Python tests check manifest
+creation, root UUID binding, and workflow wiring. The Windows raw-write and EFI
+paths require manual integration testing on spare hardware. No production guarantee.

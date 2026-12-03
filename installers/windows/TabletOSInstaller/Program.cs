@@ -1,0 +1,79 @@
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Text;
+using ZstdSharp;
+
+namespace TabletOS;
+static class Program {
+    [STAThread]
+    static int Main(string[] args){
+        if(args.Length==2&&args[0]=="--self-test")return SelfTest.Run(args[1]);
+        ApplicationConfiguration.Initialize();Application.Run(new Installer());return 0;
+    }
+}
+sealed class Installer : Form {
+    readonly TextBox source=new(){ReadOnly=true,Dock=DockStyle.Fill};
+    readonly TextBox token=new(){UseSystemPasswordChar=true,Dock=DockStyle.Fill,PlaceholderText="Optional GitHub Actions: read token (not saved)"};
+    readonly ComboBox disks=new(){DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Fill};
+    readonly TextBox tools=new(){ReadOnly=true,Dock=DockStyle.Fill};
+    readonly TextBox log=new(){Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,Dock=DockStyle.Fill,Font=new Font("Consolas",10),WordWrap=true};
+    readonly TabControl tabs=new(){Dock=DockStyle.Fill};readonly Label state=new(){AutoSize=true,Text="Ready"};
+    bool busy;
+    public Installer(){
+        Text="TabletOS Installer 0.5.0 - development preview";Width=900;Height=690;MinimumSize=new Size(700,570);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;Font=new Font("Segoe UI",10);
+        var root=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(12),ColumnCount=1,RowCount=4};root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.Percent,60));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.Percent,40));Controls.Add(root);
+        var head=new Label{AutoSize=true,Text="TabletOS  /  Windows installer",Font=new Font("Segoe UI",18,FontStyle.Bold),Margin=new Padding(0,0,0,8)};root.Controls.Add(head,0,0);root.Controls.Add(tabs,0,1);root.Controls.Add(state,0,2);root.Controls.Add(log,0,3);
+        var miix=new TabPage("Miix 300-10IBY");tabs.TabPages.Add(miix);var m=PanelFor(miix);
+        Add(m,new Label{AutoSize=true,Text="1. Select the QEMU-tested Miix ZIP or download it from rocky57/TabletOS."});
+        Row(m,source,Btn("Open ZIP...",PickZip));
+        Row(m,token,Btn("Download latest",Download));
+        Add(m,new Label{AutoSize=true,Text="2. Connect a SPARE microSD through a USB reader. Only eligible USB/SD disks appear."});
+        Row(m,disks,Btn("Refresh disks",RefreshDisks));
+        var buttons=new FlowLayoutPanel{AutoSize=true,Dock=DockStyle.Fill,WrapContents=true};buttons.Controls.Add(Btn("Verify package",Validate));buttons.Controls.Add(Btn("Write + verify SD",Write));buttons.Controls.Add(Btn("Add to Miix rEFInd",InstallRefind));Add(m,buttons);
+        Add(m,new Label{AutoSize=true,MaximumSize=new Size(760,0),Text="WARNING: writing destroys data on the selected card. Never select your Ubuntu card. Prepare SD on any PC; add the rEFInd entry only in Windows on your Miix, with the freshly written SD inserted. Do not format Linux partitions when Windows prompts."});
+        var m10=new TabPage("M10 TB-X505F (diagnostics)");tabs.TabPages.Add(m10);var a=PanelFor(m10);
+        Add(a,new Label{AutoSize=true,Text="Read-only diagnostics via official Android platform-tools. No unlock, flash or reboot."});
+        Row(a,tools,Btn("Platform-tools folder...",PickTools));
+        var ab=new FlowLayoutPanel{AutoSize=true,Dock=DockStyle.Fill};ab.Controls.Add(Btn("Open official download page",()=>Process.Start(new ProcessStartInfo("https://developer.android.com/tools/releases/platform-tools"){UseShellExecute=true})));ab.Controls.Add(Btn("Detect Android / Fastboot",Diagnose));Add(a,ab);
+        Add(a,new Label{AutoSize=true,Text="ARM64 userspace/reference kernels are NOT flashable. Enable USB debugging and accept the device prompt for ADB."});
+        FormClosing+=(_,e)=>{if(busy){e.Cancel=true;MessageBox.Show(this,"Operation in progress. Do not disconnect the card or power off.");}};
+        Append("Installer 0.5.0 | OS image 0.4.0 | "+(Environment.Is64BitProcess?"x64":"x86"));Append(Shell.Admin?"Administrator: yes":"Administrator: no. Restart with Run as administrator for disk/EFI operations.");Append("No physical device tests yet. Use a spare SD and back up your EFI first.");
+    }
+    static TableLayoutPanel PanelFor(TabPage tab){var panel=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(10),ColumnCount=1,AutoScroll=true,AutoSize=true};panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));tab.Controls.Add(panel);return panel;}
+    static Button Btn(string label,Action action){var b=new Button{Text=label,AutoSize=true,Margin=new Padding(3),Padding=new Padding(5,2,5,2)};b.Click+=(_,_)=>{try{action();}catch(Exception e){MessageBox.Show(e.Message,"TabletOS",MessageBoxButtons.OK,MessageBoxIcon.Error);}};return b;}
+    static void Add(TableLayoutPanel p,Control c){int r=p.RowCount++;p.RowStyles.Add(new RowStyle(SizeType.AutoSize));c.Margin=new Padding(2,4,2,4);p.Controls.Add(c,0,r);}
+    static void Row(TableLayoutPanel p,Control first,Control second){var r=new TableLayoutPanel{ColumnCount=2,RowCount=1,Dock=DockStyle.Fill,AutoSize=true};r.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));r.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));r.Controls.Add(first,0,0);r.Controls.Add(second,1,0);Add(p,r);}
+    void Append(string text){if(InvokeRequired){Invoke(new Action<string>(Append),text);return;}log.AppendText($"{DateTime.Now:HH:mm:ss} {text}\r\n");}
+    bool Confirm(string message)=>InvokeRequired?(bool)Invoke(new Func<bool>(()=>Confirm(message))):MessageBox.Show(this,message,"Confirm TabletOS",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)==DialogResult.Yes;
+    bool TypedConfirm(Disk d){if(InvokeRequired)return (bool)Invoke(new Func<bool>(()=>TypedConfirm(d)));using var f=new Form{Text="Erase selected disk?",Width=570,Height=245,StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false};var p=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,Padding=new Padding(12)};f.Controls.Add(p);var expected="ERASE DISK "+d.Number;var label=new Label{Text=$"ALL DATA ON THIS CARD WILL BE LOST.\n{d}\nDisconnect other external drives. Do NOT unplug or swap the selected card.\nType {expected} to continue:",AutoSize=true,MaximumSize=new Size(520,0)};var input=new TextBox{Width=400};var ok=new Button{Text="Erase and write",DialogResult=DialogResult.OK,Enabled=false,AutoSize=true};var cancel=new Button{Text="Cancel",DialogResult=DialogResult.Cancel,AutoSize=true};input.TextChanged+=(_,_)=>ok.Enabled=input.Text==expected;p.Controls.Add(label);p.Controls.Add(input);p.Controls.Add(ok);p.Controls.Add(cancel);f.CancelButton=cancel;return f.ShowDialog(this)==DialogResult.OK&&input.Text==expected;}
+    async void Work(string title,Func<Task> action){if(busy)return;busy=true;tabs.Enabled=false;state.Text=title;Append(title);try{await Task.Run(action);state.Text="Ready";}catch(Exception e){Append("ERROR: "+e.Message);state.Text="Failed - inspect log";MessageBox.Show(this,e.Message,"TabletOS operation failed",MessageBoxButtons.OK,MessageBoxIcon.Error);}finally{busy=false;tabs.Enabled=true;}}
+    void Work(string title,Action action)=>Work(title,()=>{action();return Task.CompletedTask;});
+    void PickZip(){using var f=new OpenFileDialog{Filter="TabletOS Actions artifact (*.zip)|*.zip",CheckFileExists=true};if(f.ShowDialog(this)==DialogResult.OK)source.Text=f.FileName;}
+    void Download(){using var f=new SaveFileDialog{Filter="ZIP archive|*.zip",FileName="TabletOS-Miix-verified.zip",OverwritePrompt=true};if(f.ShowDialog(this)!=DialogResult.OK)return;string path=f.FileName;Checks.Require(!File.Exists(path),"Select a new filename; existing archives are never overwritten");string secret=token.Text.Trim();token.Clear();Work("Downloading verified GitHub build",async()=>{await GitHub.Download(path,secret,Append);using var package=new Package(path);package.Validate(Append);Invoke(new Action(()=>source.Text=path));});}
+    void RefreshDisks(){Work("Detecting USB / SD disks",()=>{Checks.Require(Shell.Admin,"Restart as Administrator");var all=Shell.Disks();foreach(var d in all)Append((d.Eligible?"Eligible: ":"Excluded: ")+d);Invoke(new Action(()=>{disks.Items.Clear();foreach(var d in all.Where(x=>x.Eligible))disks.Items.Add(d);disks.SelectedIndex=-1;}));});}
+    string ZipPath(){Checks.Require(File.Exists(source.Text),"Select a v0.5-compatible Miix ZIP first");return source.Text;}
+    Disk Selected(){Checks.Require(disks.SelectedItem is Disk,"Refresh and explicitly select the spare microSD");return (Disk)disks.SelectedItem!;}
+    void Validate(){string path=ZipPath();Work("Validating package (no device writes)",()=>{using var p=new Package(path);p.Validate(Append);});}
+    void Write(){string path=ZipPath();Disk d=Selected();Checks.Require(Shell.Admin,"Restart as Administrator");Work("Verifying package before SD write",()=>{using var p=new Package(path);p.Validate(Append);Shell.Recheck(d);Checks.Require(d.Size>=p.M.Raw.Size,"Card is too small");if(!TypedConfirm(d)){Append("Cancelled; no disk write");return;}using var disk=new LockedDisk(d,true,Append);disk.WriteImage(p,Append);Append("SD complete. Safely remove it. Next use Add to Miix rEFInd on the Miix itself.");});}
+    void InstallRefind(){string path=ZipPath();Disk d=Selected();Checks.Require(Shell.Admin,"Restart as Administrator");Work("Checking exact new SD and internal Miix EFI",()=>{using var p=new Package(path);p.Validate(Append);Refind.Install(p,d,Append,Confirm);});}
+    void PickTools(){using var f=new FolderBrowserDialog{Description="Select official Android platform-tools folder"};if(f.ShowDialog(this)==DialogResult.OK)tools.Text=f.SelectedPath;}
+    void Diagnose(){string folder=tools.Text;Checks.Require(File.Exists(Path.Combine(folder,"adb.exe"))&&File.Exists(Path.Combine(folder,"fastboot.exe")),"Select the official platform-tools folder first");Work("Read-only Android diagnostics",()=>{
+        string adb=Path.Combine(folder,"adb.exe"), fast=Path.Combine(folder,"fastboot.exe");string output=Shell.Run(adb,new[]{"devices","-l"},false);Append(output);string f=Shell.Run(fast,new[]{"devices"},false);Append(f);
+        var ids=output.Split('\n').Select(l=>l.Trim().Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries)).Where(x=>x.Length>=2&&x[1]=="device").Select(x=>x[0]).ToArray();if(ids.Length==1){foreach(var key in new[]{"ro.product.model","ro.product.device","ro.build.version.release","ro.boot.verifiedbootstate","ro.boot.flash.locked","ro.boot.slot_suffix"})Append(key+": "+Shell.Run(adb,new[]{"-s",ids[0],"shell","getprop",key},false).Trim());Append(Shell.Run(adb,new[]{"-s",ids[0],"shell","uname","-a"},false));}
+        var fastIds=f.Split('\n').Select(l=>l.Trim().Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries)).Where(x=>x.Length>=2&&x[1]=="fastboot").Select(x=>x[0]).ToArray();if(fastIds.Length==1){foreach(var key in new[]{"product","unlocked","current-slot"})Append(Shell.Run(fast,new[]{"-s",fastIds[0],"getvar",key},false));}Append("No flash/unlock/reboot commands issued. Logs may contain device serial numbers.");});}
+}
+static class SelfTest {
+    public static int Run(string output){var lines=new List<string>();try{
+        void Test(bool ok,string name){if(!ok)throw new Exception("FAIL: "+name);lines.Add("PASS: "+name);}
+        var safe=new Disk(9,"USB SD","serial","unique","path","USB",32L<<30,512,false,false,false,false,false);
+        Test(safe.Eligible,"USB eligible");Test((safe with{Bus="SD"}).Eligible,"SD eligible");
+        foreach(var d in new[]{safe with{Boot=true},safe with{System=true},safe with{Protected=true},safe with{ReadOnly=true},safe with{Offline=true},safe with{Bus="MMC"},safe with{Bus="NVMe"},safe with{Sector=4096},safe with{Path=""},safe with{Size=1024}})Test(!d.Eligible,"protected/unsupported disk rejected: "+d);
+        Test(!safe.Same(safe with{Serial="changed"}),"replug identity mismatch");Test(!safe.Same(safe with{Size=64L<<30}),"size change rejected");
+        var slot="552de311-18a7-45f8-a4c8-340898ac8995-6.12.118+deb13-amd64-0123456789ab";var original="# Existing\r\nscanfor internal,external # preserve\r\nmenuentry \"Ubuntu\" {\r\n  loader /EFI/ubuntu/grubia32.efi\r\n}\r\n";var next=Checks.RenderRefind(original,slot);
+        Test(next.Contains("scanfor internal,external,manual # preserve\r\n"),"scanfor manual preserved");Test(next.Contains("menuentry \"Ubuntu\""),"Ubuntu preserved");Test(next.Contains(@"\EFI\TabletOS\"+slot+@"\grubia32.efi"),"IA32 chainloader stanza");Test(Checks.RenderRefind(next,slot)==next,"rEFInd idempotence");
+        bool reject=false;try{Checks.RenderRefind("# BEGIN TABLETOS "+slot+"\n",slot);}catch(InvalidDataException){reject=true;}Test(reject,"incomplete marker rejected");Test(Refind.IsMiix("LENOVO 80NR MIIX 300-10IBY"),"Miix model accepted");Test(!Refind.IsMiix("LENOVO MIIX 310"),"other device refused");
+        var bytes=Encoding.UTF8.GetBytes(new string('t',1000000));using var packed=new MemoryStream();using(var z=new CompressionStream(packed,3))z.Write(bytes);using var packedInput=new MemoryStream(packed.ToArray());using(var z=new DecompressionStream(packedInput))using(var decoded=new MemoryStream()){z.CopyTo(decoded);Test(Checks.Hash(decoded.ToArray())==Checks.Hash(bytes),"Zstd stream round trip");}
+        var temp=Path.Combine(Path.GetTempPath(),Guid.NewGuid()+".zip");try{using(var f=File.Create(temp))using(var z=new ZipArchive(f,ZipArchiveMode.Create)){var e=z.CreateEntry("../../bad");using var s=e.Open();s.WriteByte(1);}reject=false;try{using var p=new Package(temp);}catch(InvalidDataException){reject=true;}Test(reject,"unsafe ZIP path refused");}finally{File.Delete(temp);}
+        lines.Add("PASS: no physical disks or EFI touched by tests");File.WriteAllLines(output,lines);return 0;
+    }catch(Exception e){lines.Add(e.ToString());File.WriteAllLines(output,lines);return 1;}}
+}

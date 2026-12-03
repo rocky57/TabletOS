@@ -1,0 +1,57 @@
+name: Build TabletOS Windows Installer v0.5
+on:
+  push:
+    paths:
+      - 'installers/windows/**'
+      - '.github/workflows/build-windows-installer.yml'
+      - 'tests/test-windows-installer.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 tests/test-windows-installer.py
+  windows:
+    needs: validate
+    runs-on: windows-2022
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        rid: [win-x64, win-x86]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Publish self-contained Windows application
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "publish-${{ matrix.rid }}"
+          dotnet publish installers/windows/TabletOSInstaller/TabletOSInstaller.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o $out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run packaged EXE self-tests (no physical disk or EFI writes)
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "publish-${{ matrix.rid }}"
+          $exe = Join-Path $out 'TabletOS-Installer.exe'
+          $log = Join-Path $out 'self-test.txt'
+          $p = Start-Process -FilePath $exe -ArgumentList @('--self-test', ('"' + $log + '"')) -Wait -PassThru
+          if (Test-Path $log) { Get-Content $log }
+          if ($p.ExitCode -ne 0 -or !(Test-Path $log)) { throw 'Packaged self-test failed' }
+          Copy-Item installers/windows/README.md (Join-Path $out 'README.md')
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  TabletOS-Installer.exe" | Set-Content -Encoding ascii (Join-Path $out 'SHA256SUMS')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TabletOS-Installer-v0.5-${{ matrix.rid }}
+          path: ${{ runner.temp }}/publish-${{ matrix.rid }}/
+          if-no-files-found: error
+          retention-days: 14

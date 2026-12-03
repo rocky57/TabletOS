@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+import hashlib, importlib.util, json, pathlib, struct, tempfile, unittest, uuid
+R=pathlib.Path(__file__).resolve().parents[1]
+S=importlib.util.spec_from_file_location('manifest',R/'installers/windows/make_manifest.py'); M=importlib.util.module_from_spec(S); S.loader.exec_module(M)
+class ManifestTests(unittest.TestCase):
+    def test_manifest_binds_image_and_kit(self):
+        # Sparse fixture: correct GPT offsets and EXT4 superblock (not a bootable image).
+        with tempfile.TemporaryDirectory() as d:
+            p=pathlib.Path(d); uid=str(uuid.uuid4()); (p/'root-uuid.txt').write_text(uid+'\n')
+            vmlinuz=b'kernel'; initrd=b'initrd'; loader=b'fake loader'; h=lambda x:hashlib.sha256(x).hexdigest(); slot=uid+'-test-'+h((h(vmlinuz)+'\n'+h(initrd)+'\n').encode())[:12]; kit=p/'internal-efi-kit/EFI/TabletOS'/slot;kit.mkdir(parents=True)
+            (p/'internal-efi-kit/slot.txt').write_text(slot+'\n')
+            for name,data in [('vmlinuz',vmlinuz),('initrd.img',initrd),('grubia32.efi',loader),('loader.sha256',(h(loader)+'\n').encode())]: (kit/name).write_bytes(data)
+            start=129*2048; length=1024*1024*1024; n=(start*512)+length+1024*1024; raw=p/M.IMAGE
+            with raw.open('wb') as f:
+                f.truncate(n);g=bytearray(512);g[:8]=b'EFI PART';struct.pack_into('<Q',g,32,n//512-1);struct.pack_into('<QII',g,72,2,128,128);f.seek(512);f.write(g)
+                e=bytearray(128);e[:16]=uuid.UUID('0fc63daf-8483-4772-8e79-3d69d8477de4').bytes_le;struct.pack_into('<QQ',e,32,start,start+length//512-1);f.seek(1024+128);f.write(e)
+                sb=bytearray(1024);sb[56:58]=b'\x53\xef';sb[104:120]=uuid.UUID(uid).bytes;f.seek(start*512+1024);f.write(sb)
+            M.build(p,'raw');(p/(M.IMAGE+'.zst')).write_bytes(b'compressed fixture'); M.build(p,'final');m=json.loads((p/'WINDOWS-INSTALLER.json').read_text());self.assertEqual(m['rootUuid'],uid);self.assertEqual(m['raw']['rootLength'],length);self.assertEqual(m['raw']['rootOffset'],start*512);self.assertEqual(m['files'][str((kit/'vmlinuz').relative_to(p))]['sha256'],h(vmlinuz));self.assertFalse((p/'.windows-raw.json').exists())
+            with raw.open('r+b') as f:f.seek(start*512+1024+104);f.write(bytes(16))
+            with self.assertRaisesRegex(ValueError,'UUID'): M.raw_info(raw,uid)
+    def test_workflow_gates(self):
+        w=(R/'.github/workflows/build-system.yml').read_text();self.assertLess(w.index('test-split-boot.sh'),w.index('make_manifest.py" . raw'));self.assertLess(w.index('make_manifest.py" . final'),w.index('TabletOS-Miix300-v0.4-SD-QEMU-TESTED'))
+        w=(R/'.github/workflows/build-windows-installer.yml').read_text();self.assertIn('win-x64, win-x86',w);self.assertLess(w.index('--self-test'),w.index('actions/upload-artifact'))
+    def test_destructive_boundaries(self):
+        s=(R/'installers/windows/TabletOSInstaller/Storage.cs').read_text();self.assertIn('!Boot&&!System&&!ReadOnly&&!Offline&&!Protected',s);self.assertIn('Bus=="USB"||Bus=="SD"',s);self.assertLess(s.index('0x90018'),s.index('0x90020'));self.assertIn('Read-back failed',s)
+        p=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text();self.assertLess(p.index('p.Validate(Append);Shell.Recheck(d)'),p.index('TypedConfirm(d)){Append'));self.assertNotIn('"flash",',p);self.assertNotIn('"unlock",',p)
+        r=(R/'installers/windows/TabletOSInstaller/Refind.cs').read_text();self.assertLess(r.index('card.VerifyRoot(p,log)'),r.index('Shell.Run(mountvol'));self.assertLess(r.index('if(!confirm('),r.index('WriteNew(saved,old)'))
+if __name__=='__main__':unittest.main(verbosity=2)

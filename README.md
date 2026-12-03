@@ -26,3 +26,7 @@ Development preview for Lenovo tablets. Builds run on GitHub Actions, not on the
 ## Safety and next steps
 
 Read [the v0.4 split boot installation guide](docs/TABLETOS-v0.4.md) before writing an image. Install-TabletOS-Miix.sh adds an independent IA32 loader entry to the existing internal rEFInd configuration without replacing it. The installed system contains tabletos-sync-boot for explicit future kernel synchronization. Use a spare microSD, preserve your original card and graphical EFI loader, and never write to internal eMMC. The M10 artifact is not flashable. No physical device testing is implied by QEMU. Camera patches are not applied blindly; use the read-only Miix hardware report. Do not commit proprietary firmware, dumps, keys or private diagnostic output. Kernel source provenance and configuration are included in reference build artifacts; when distributing Linux binaries, comply with GPLv2 corresponding-source requirements.
+
+## Windows installer v0.5.0 (development preview)
+
+The new [Windows installer](installers/windows/README.md) builds independently for x86 and x64. It uses a newly generated, QEMU-tested v0.4.0 Miix image and matching split-boot files; it rejects old artifacts without the Windows manifest. It does not change the system image version or enable X505F flashing. Run `build-windows-installer.yml` and `build-system.yml`. Physical Windows/Miix tests are still required.

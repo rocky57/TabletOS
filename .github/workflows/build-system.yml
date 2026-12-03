@@ -11,6 +11,7 @@ on:
       - 'tests/test-system-v03.py'
       - 'tests/test-system-v04.py'
       - 'TABLETOS_VERSION'
+      - 'installers/windows/make_manifest.py'
   workflow_dispatch:
     inputs:
       target:
@@ -55,8 +56,10 @@ jobs:
       - name: Compress image after boot tests pass
         run: |
           cd "$RUNNER_TEMP/miix-image"
+          python3 "$GITHUB_WORKSPACE/installers/windows/make_manifest.py" . raw
           zstd -T2 -8 --rm TabletOS-Miix300-v0.4-SD.img
           sha256sum TabletOS-Miix300-v0.4-SD.img.zst Install-TabletOS-Miix.sh > SHA256SUMS
+          python3 "$GITHUB_WORKSPACE/installers/windows/make_manifest.py" . final
           rm -rf "$RUNNER_TEMP/miix-split-test"
       - uses: actions/upload-artifact@v4
         with:
