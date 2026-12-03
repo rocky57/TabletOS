@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=TabletOS Launcher
+Comment=Touch-friendly application launcher
+Exec=tabletos-launcher
+Icon=applications-other
+Terminal=false
+Categories=Utility;

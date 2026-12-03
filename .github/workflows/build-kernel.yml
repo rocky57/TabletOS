@@ -1,12 +1,14 @@
 name: Build reference ARM64 kernels (not flashable)
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/build-kernel.yml'
-      - 'scripts/**'
-      - 'tests/**'
+  workflow_call:
+    inputs:
+      target:
+        type: string
+        default: both
+      build_modules:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       target:
@@ -43,9 +45,9 @@ jobs:
           persist-credentials: false
       - name: Validate project scripts
         run: |
-          bash -n scripts/build-kernel.sh
-          bash -n scripts/collect-device-info.sh
-          python3 -m unittest discover -s tests -v
+          bash -n devices/lenovo-x505f/scripts/build-kernel.sh
+          bash -n devices/lenovo-x505f/scripts/collect-device-info.sh
+          python3 -m unittest discover -s devices/lenovo-x505f/tests -v
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -55,13 +57,13 @@ jobs:
             python3 git pkg-config xz-utils device-tree-compiler
           df -h
       - name: Compile reference kernel
-        run: bash scripts/build-kernel.sh "$TARGET"
+        run: bash devices/lenovo-x505f/scripts/build-kernel.sh "$TARGET"
       - name: Upload validated reference artifacts
         if: success()
         uses: actions/upload-artifact@v4
         with:
           name: reference-${{ matrix.target }}-NOT-FLASHABLE
-          path: artifacts/${{ matrix.target }}/
+          path: devices/lenovo-x505f/artifacts/${{ matrix.target }}/
           if-no-files-found: error
           retention-days: 7
       - name: Upload diagnostics on failure
@@ -70,8 +72,8 @@ jobs:
         with:
           name: diagnostics-${{ matrix.target }}
           path: |
-            logs/${{ matrix.target }}/
-            work/${{ matrix.target }}/out/.config
+            devices/lenovo-x505f/logs/${{ matrix.target }}/
+            devices/lenovo-x505f/work/${{ matrix.target }}/out/.config
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 7

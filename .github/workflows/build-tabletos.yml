@@ -1,0 +1,96 @@
+name: Build TabletOS
+on:
+  push:
+    paths:
+      - 'devices/**'
+      - 'common/**'
+      - '.github/workflows/**'
+      - 'tests/**'
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Target device or shared launcher
+        type: choice
+        options: [all, x505f, miix, shell]
+        default: all
+      arm_modules:
+        description: Also build ARM64 reference modules
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  plan:
+    if: github.event_name == 'workflow_dispatch' || github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    outputs:
+      x505f: ${{ steps.select.outputs.x505f }}
+      miix: ${{ steps.select.outputs.miix }}
+      shell: ${{ steps.select.outputs.shell }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: select
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          TARGET: ${{ inputs.target }}
+        run: python3 tests/select-targets.py
+  arm64:
+    needs: plan
+    if: needs.plan.outputs.x505f == 'true'
+    uses: ./.github/workflows/build-kernel.yml
+    with:
+      target: both
+      build_modules: ${{ inputs.arm_modules == true }}
+  miix:
+    needs: plan
+    if: needs.plan.outputs.miix == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install kernel build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential bc bison flex libssl-dev libelf-dev dwarves zstd xz-utils curl cpio kmod rsync
+      - name: Build Miix reference kernel and modules
+        run: bash devices/lenovo-miix-300-10iby/scripts/build-kernel.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: miix-x86_64-kernel-REFERENCE-ONLY
+          path: devices/lenovo-miix-300-10iby/artifacts/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: miix-kernel-diagnostics
+          path: |
+            devices/lenovo-miix-300-10iby/logs/
+            devices/lenovo-miix-300-10iby/work/out/.config
+          include-hidden-files: true
+          if-no-files-found: warn
+  shell:
+    needs: plan
+    if: needs.plan.outputs.shell == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends desktop-file-utils python3-gi gir1.2-gtk-3.0 xvfb xauth
+          bash common/tablet-shell/build.sh
+          xvfb-run -a /usr/bin/python3 common/tablet-shell/tabletos-launcher --smoke-test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TabletOS-Shell-v0.2
+          path: common/tablet-shell/artifacts/
+          if-no-files-found: error
+          retention-days: 7

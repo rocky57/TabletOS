@@ -9,3 +9,10 @@
 *.pem
 *.key
 __pycache__/
+
+# TabletOS per-device outputs and local diagnostics
+**/work/
+**/artifacts/
+**/logs/
+**/device-info-local/
+*.deb
