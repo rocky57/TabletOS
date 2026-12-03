@@ -39,6 +39,9 @@ mount -t proc proc "$root/proc"
 mount --rbind /sys "$root/sys"; mount --make-rslave "$root/sys"
 mount -t tmpfs tmpfs "$root/run"
 run() { chroot "$root" /usr/bin/env DEBIAN_FRONTEND=noninteractive "$@"; }
+# The slim build container has no systemctl; use the installed target binary.
+# Offline unit-file operations only: never contact or start the host systemd.
+offline_systemctl() { run /usr/bin/systemctl --root=/ --no-reload "$@"; }
 run apt-get update
 # Use the packaged mobile session instead of inventing a compositor.
 packages=(systemd-sysv dbus-user-session ca-certificates sudo locales network-manager wpasupplicant bluez rfkill iproute2 phosh phoc greetd squeekboard phosh-mobile-settings gnome-session-bin gnome-settings-daemon gnome-keyring gnome-control-center iio-sensor-proxy pipewire pipewire-pulse wireplumber libgl1-mesa-dri mesa-vulkan-drivers mesa-utils libinput-tools xwayland xdg-utils xdg-desktop-portal-gtk python3-gi gir1.2-gtk-3.0 adwaita-icon-theme fonts-dejavu-core fonts-liberation chromium firefox-esr mpv thunar gnome-console v4l-utils vainfo systemd-zram-generator zstd alsa-utils upower polkitd kmod pciutils usbutils iw libcamera-tools xdg-user-dirs)
@@ -46,6 +49,7 @@ if [[ $arch == amd64 ]]; then
   packages+=(linux-image-amd64 initramfs-tools firmware-intel-graphics firmware-intel-sound firmware-intel-misc firmware-misc-nonfree firmware-brcm80211 firmware-realtek firmware-iwlwifi i965-va-driver intel-microcode grub-common grub-efi-ia32-bin)
 fi
 run apt-get install -y --no-install-recommends "${packages[@]}"
+run test -x /usr/bin/systemctl || { echo "Missing systemctl in target rootfs" >&2; exit 1; }
 # No default password. Local first-boot console permits the physical owner to set one.
 run useradd -m -s /bin/bash tablet
 run passwd -l tablet
@@ -83,14 +87,16 @@ command = "/usr/bin/phosh-session"
 user = "tablet"
 GREET
 # Debian's standalone Phosh display service and greetd must not both own the seat.
-systemctl --root="$root" disable phosh.service 2>/dev/null || true
-systemctl --root="$root" enable greetd.service NetworkManager.service
-systemctl --root="$root" set-default graphical.target
+if [[ -f "$root/usr/lib/systemd/system/phosh.service" || -f "$root/etc/systemd/system/phosh.service" ]]; then
+  offline_systemctl disable phosh.service
+fi
+offline_systemctl enable greetd.service NetworkManager.service
+offline_systemctl set-default graphical.target
 # Physical console only, no default password, no passwordless sudo or SSH.
 install -D -m755 "$repo/common/system/tabletos-admin-setup" "$root/usr/local/sbin/tabletos-admin-setup"
 install -D -m644 "$repo/common/system/tabletos-admin-setup.service" "$root/etc/systemd/system/tabletos-admin-setup.service"
-systemctl --root="$root" mask getty@tty2.service
-systemctl --root="$root" enable tabletos-admin-setup.service
+offline_systemctl mask getty@tty2.service
+offline_systemctl enable tabletos-admin-setup.service
 mkdir -p "$root/etc/mpv" "$root/etc/xdg"
 printf 'hwdec=auto-safe\n' > "$root/etc/mpv/mpv.conf"
 cat > "$root/etc/systemd/zram-generator.conf" <<'ZRAM'
@@ -121,7 +127,13 @@ ExecStart=/bin/sh -c 'echo TABLETOS_BOOT_OK > /dev/ttyS0'
 [Install]
 WantedBy=multi-user.target
 UNIT
-systemctl --root="$root" enable tabletos-boot-marker.service
+offline_systemctl enable tabletos-boot-marker.service
+# Verify persistent service configuration in the target before packaging it.
+for service in greetd.service NetworkManager.service tabletos-admin-setup.service tabletos-boot-marker.service; do
+  offline_systemctl is-enabled "$service"
+done
+[[ $(offline_systemctl get-default) == graphical.target ]]
+[[ $(readlink "$root/etc/systemd/system/getty@tty2.service") == /dev/null ]]
 if [[ $arch == amd64 ]]; then
   printf 'MODULES=most\n' > "$root/etc/initramfs-tools/conf.d/tabletos"
   # Include MMC/SD controller modules if this packaged kernel exposes them.

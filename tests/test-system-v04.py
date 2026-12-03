@@ -56,6 +56,28 @@ exit 1
         self.call('--render-refind',a,b,slot);self.call('--render-refind',b,c,slot);self.assertEqual(b.read_bytes(),c.read_bytes());self.assertEqual(a.read_bytes(),original);self.assertIn(b'scanfor internal,external,manual # preserve',b.read_bytes());self.assertIn(b'loader /EFI/ubuntu/grubia32.efi',b.read_bytes())
     def test_refind_rejects_partial_stanza(self):
         a=self.p/'refind.conf';b=self.p/'new.conf';slot=UUID+'-'+K+'-abc123';a.write_text('# BEGIN TABLETOS '+slot+'\n');self.call('--render-refind',a,b,slot,ok=False);self.assertFalse(b.exists())
+    def test_offline_systemctl_routing(self):
+        source=(R/'common/system/build-rootfs.sh').read_text()
+        lines=source.splitlines()
+        helper=next(x for x in lines if x.startswith('offline_systemctl()'))
+        runner=next(x for x in lines if x.startswith('run()'))
+        # Execute the real helper and chroot wrapper, but intercept chroot itself.
+        probe='root="/tmp/TabletOS test root"\nchroot() { printf "%s\\n" "$@"; }\n'+runner+'\n'+helper+'\noffline_systemctl enable greetd.service NetworkManager.service\n'
+        result=subprocess.run(['bash','-euc',probe],check=True,capture_output=True,text=True)
+        self.assertEqual(result.stdout.splitlines(),['/tmp/TabletOS test root','/usr/bin/env','DEBIAN_FRONTEND=noninteractive','/usr/bin/systemctl','--root=/','--no-reload','enable','greetd.service','NetworkManager.service'])
+        self.assertNotIn('systemctl --root="$root"',source)
+        self.assertIn('run test -x /usr/bin/systemctl',source)
+        for command in ('disable phosh.service','enable greetd.service NetworkManager.service','set-default graphical.target','mask getty@tty2.service','enable tabletos-admin-setup.service','enable tabletos-boot-marker.service','is-enabled "$service"','get-default'):
+            self.assertIn('offline_systemctl '+command,source)
+        self.assertNotIn('offline_systemctl start ',source)
+        self.assertNotIn('offline_systemctl restart ',source)
+    def test_offline_systemctl_propagates_failure(self):
+        source=(R/'common/system/build-rootfs.sh').read_text()
+        helper=next(x for x in source.splitlines() if x.startswith('offline_systemctl()'))
+        probe='run() { return 127; }\n'+helper+'\noffline_systemctl enable greetd.service\necho UNREACHABLE\n'
+        result=subprocess.run(['bash','-ec',probe],capture_output=True,text=True)
+        self.assertEqual(result.returncode,127)
+        self.assertNotIn('UNREACHABLE',result.stdout)
     def test_workflow_gates_publication(self):
         w=(R/'.github/workflows/build-system.yml').read_text();self.assertLess(w.index('test-split-boot.sh'),w.index('TabletOS-Miix300-v0.4-SD-QEMU-TESTED'));self.assertIn('test-uefi.sh',w);self.assertIn('ROOTFS-ONLY-NOT-BOOTABLE',w)
     def test_no_destructive_commands(self):
