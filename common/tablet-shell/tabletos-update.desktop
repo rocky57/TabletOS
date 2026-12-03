@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=TabletOS Updates
+Name[pl]=Aktualizacje TabletOS
+Comment=Check and install TabletOS and Debian updates
+Exec=tabletos-update-ui
+Icon=system-software-update
+Terminal=false
+Categories=System;Settings;

@@ -11,6 +11,7 @@ on:
       - 'tests/test-system-v03.py'
       - 'tests/test-system-v04.py'
       - 'tests/test-v051.py'
+      - 'tests/test-ota.py'
       - 'TABLETOS_VERSION'
       - 'installers/windows/make_manifest.py'
       - 'installers/windows/package_release.py'
@@ -34,11 +35,13 @@ jobs:
           python3 tests/test-system-v03.py
           python3 tests/test-system-v04.py
           python3 tests/test-v051.py
+          python3 tests/test-ota.py
       - name: GTK launcher smoke test
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends python3-gi gir1.2-gtk-3.0 xvfb xauth
           xvfb-run -a /usr/bin/python3 common/tablet-shell/tabletos-launcher --smoke-test
+          xvfb-run -a /usr/bin/python3 common/tablet-shell/tabletos-update-ui --smoke-test
   miix-sd:
     needs: validate
     if: github.event_name == 'workflow_dispatch' && (inputs.target == 'all' || inputs.target == 'miix') || github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
@@ -130,6 +133,6 @@ jobs:
         run: |
           python3 installers/windows/package_release.py "$RUNNER_TEMP/miix-image" "$RUNNER_TEMP/miix-release"
           tag="miix-v0.4.0-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "TabletOS Miix v0.4.0 / UI 0.5.1 ($GITHUB_RUN_ID)" --notes "Experimental build: three QEMU boot checks passed; physical Miix not validated. Use TabletOS Windows Installer 0.5.1+ to download and join the verified public parts. No token needed."
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "TabletOS Miix v0.4.0 / UI $(cat common/tablet-shell/VERSION) ($GITHUB_RUN_ID)" --notes "Experimental build: three QEMU boot checks passed; physical Miix not validated. Use TabletOS Windows Installer 0.5.1+ to download and join the verified public parts. No token needed."
           gh release upload "$tag" "$RUNNER_TEMP/miix-release/"* --repo "$GITHUB_REPOSITORY"
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false

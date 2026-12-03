@@ -1,26 +1,38 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+OUT=${1:-$ROOT/artifacts}
+VERSION=$(cat "$ROOT/VERSION")
+[[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 STAGE=$(mktemp -d)
 trap 'rm -rf -- "$STAGE"' EXIT
-mkdir -p "$STAGE/DEBIAN" "$STAGE/usr/bin" "$STAGE/usr/share/applications" "$ROOT/artifacts"
-python3 - "$ROOT/tabletos-launcher" <<'PY'
-import pathlib, sys
-p=pathlib.Path(sys.argv[1]); compile(p.read_text(), str(p), 'exec')
+chmod 755 "$STAGE"
+mkdir -p "$STAGE/DEBIAN" "$STAGE/usr/bin" "$STAGE/usr/share/applications" "$STAGE/usr/share/tabletos" "$OUT"
+python3 - "$ROOT" <<'PY'
+import pathlib,sys
+r=pathlib.Path(sys.argv[1])
+for name in ('tabletos-launcher','tabletos-update','tabletos-update-ui'):
+ p=r/name;compile(p.read_text(),str(p),'exec')
 PY
-if command -v desktop-file-validate >/dev/null; then desktop-file-validate "$ROOT/tabletos.desktop"; fi
-install -m 755 "$ROOT/tabletos-launcher" "$STAGE/usr/bin/tabletos-launcher"
-install -m 644 "$ROOT/tabletos.desktop" "$STAGE/usr/share/applications/tabletos.desktop"
-cat > "$STAGE/DEBIAN/control" <<'CONTROL'
+for f in tabletos-launcher tabletos-update tabletos-update-ui tabletos-update-terminal; do install -m755 "$ROOT/$f" "$STAGE/usr/bin/$f"; done
+install -m755 "$ROOT/../system/tabletos-web" "$STAGE/usr/bin/tabletos-web"
+install -m755 "$ROOT/../system/hardware-report.sh" "$STAGE/usr/bin/tabletos-hardware-report"
+for f in "$ROOT/tabletos.desktop" "$ROOT/tabletos-update.desktop" "$ROOT/../system/apps/"*.desktop; do
+ if command -v desktop-file-validate >/dev/null; then desktop-file-validate "$f"; fi
+ install -m644 "$f" "$STAGE/usr/share/applications/"
+done
+printf '%s\n' "$VERSION" > "$STAGE/usr/share/tabletos/shell-version"
+cat > "$STAGE/DEBIAN/control" <<CONTROL
 Package: tabletos-shell
-Version: 0.5.1
+Version: $VERSION
 Architecture: all
 Maintainer: TabletOS Project <tabletos@localhost>
-Depends: python3, python3-gi, gir1.2-gtk-3.0, xdg-utils
-Description: Experimental touch-friendly GTK application launcher
- Large touch tiles for web services and existing desktop applications.
- Requires an existing desktop session and browser for streaming services.
+Depends: python3, python3-gi, gir1.2-gtk-3.0, xdg-utils, ca-certificates, sudo, apt, dpkg
+Description: Experimental TabletOS launcher and update center
+ Lightweight Phosh companion and explicitly confirmed public release updates.
+ No kernel, EFI, firmware or user data in this package.
 CONTROL
-dpkg-deb --root-owner-group --build "$STAGE" "$ROOT/artifacts/TabletOS-Shell_0.5.1_all.deb"
-dpkg-deb --info "$ROOT/artifacts/TabletOS-Shell_0.5.1_all.deb"
-(cd "$ROOT/artifacts" && sha256sum TabletOS-Shell_0.5.1_all.deb > SHA256SUMS)
+DEB="TabletOS-Shell_${VERSION}_all.deb"
+dpkg-deb --root-owner-group --build "$STAGE" "$OUT/$DEB"
+dpkg-deb --info "$OUT/$DEB"
+(cd "$OUT" && sha256sum "$DEB" > SHA256SUMS)

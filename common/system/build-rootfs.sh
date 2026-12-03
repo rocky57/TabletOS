@@ -62,12 +62,13 @@ run locale-gen
 printf 'LANG=pl_PL.UTF-8\n' > "$root/etc/default/locale"
 ln -snf /usr/share/zoneinfo/Europe/Warsaw "$root/etc/localtime"
 printf 'Europe/Warsaw\n' > "$root/etc/timezone"
-install -m755 "$repo/common/tablet-shell/tabletos-launcher" "$root/usr/bin/tabletos-launcher"
-install -m644 "$repo/common/tablet-shell/tabletos.desktop" "$root/usr/share/applications/tabletos.desktop"
+# Install the same versioned DEB used by OTA, including its dpkg ownership metadata.
+mkdir -p "$root/var/tmp/tabletos-build"
+bash "$repo/common/tablet-shell/build.sh" "$root/var/tmp/tabletos-build"
+shell_version=$(cat "$repo/common/tablet-shell/VERSION")
+run dpkg -i "/var/tmp/tabletos-build/TabletOS-Shell_${shell_version}_all.deb"
+rm -rf "$root/var/tmp/tabletos-build"
 install -D -m644 "$repo/common/tablet-shell/tabletos-home.desktop" "$root/etc/xdg/autostart/tabletos-home.desktop"
-install -m755 "$repo/common/system/tabletos-web" "$root/usr/bin/tabletos-web"
-install -m755 "$repo/common/system/hardware-report.sh" "$root/usr/bin/tabletos-hardware-report"
-for f in "$repo"/common/system/apps/*.desktop; do install -m644 "$f" "$root/usr/share/applications/"; done
 if [[ $arch == amd64 ]]; then
   miix="$repo/devices/lenovo-miix-300-10iby/system"
   install -D -m644 "$miix/90-miix-wifi.conf" "$root/etc/NetworkManager/conf.d/90-miix-wifi.conf"

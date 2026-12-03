@@ -25,6 +25,7 @@ TILES = [
     ('Diagnostyka', 'utilities-system-monitor', None),
     ('Wi-Fi', 'network-wireless', ('panel', 'wifi')),
     ('Bluetooth', 'bluetooth', ('panel', 'bluetooth')),
+    ('Aktualizacje', 'system-software-update', ('tabletos-update-ui',)),
     ('Informacje', 'help-about', None),
 ]
 
@@ -102,10 +103,15 @@ def diagnostics(window):
     alive[0]=False; d.destroy()
 
 
+def shell_version():
+    try: return Path('/usr/share/tabletos/shell-version').read_text().strip()
+    except OSError: return '0.5.2'
+
+
 def about(window):
     try: version=Path('/usr/share/tabletos/version').read_text().strip()
     except OSError: version='—'
-    d=Gtk.MessageDialog(transient_for=window,flags=0,message_type=Gtk.MessageType.INFO,buttons=Gtk.ButtonsType.OK,text='TabletOS Shell 0.5.1')
+    d=Gtk.MessageDialog(transient_for=window,flags=0,message_type=Gtk.MessageType.INFO,buttons=Gtk.ButtonsType.OK,text='TabletOS Shell '+shell_version())
     d.format_secondary_text('System '+version+' | '+os.uname().release+'\nDebian / Phosh. Podgląd techniczny; sterowniki zależą od urządzenia.')
     d.run();d.destroy()
 
@@ -151,7 +157,7 @@ def create_window():
         clock.set_text(datetime.datetime.now().strftime('%H:%M   |   %d.%m.%Y'))
         mem,battery=system_status()
         ram = f"RAM {mem['MemTotal']-mem['MemAvailable']} / {mem['MemTotal']} MB" if {'MemTotal','MemAvailable'}<=mem.keys() else 'RAM —'
-        status.set_text(ram + ('   •   Bateria '+str(battery)+'%' if battery is not None else '')+'   •   TabletOS')
+        status.set_text(ram + ('   •   Bateria '+str(battery)+'%' if battery is not None else '')+'   •   TabletOS '+shell_version())
         return True
     refresh();GLib.timeout_add_seconds(10,refresh)
     scroll = Gtk.ScrolledWindow()

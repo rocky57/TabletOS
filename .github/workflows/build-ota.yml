@@ -1,0 +1,86 @@
+name: Build TabletOS OTA package
+on:
+  push:
+    paths:
+      - 'common/tablet-shell/**'
+      - 'common/system/tabletos-web'
+      - 'common/system/hardware-report.sh'
+      - 'common/system/apps/**'
+      - 'tests/test-ota.py'
+      - '.github/workflows/build-ota.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tabletos-ota-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install GTK test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends desktop-file-utils python3-gi gir1.2-gtk-3.0 xvfb xauth
+      - name: Test release selection, package verification and APT safeguards
+        run: |
+          python3 tests/test-ota.py --portable
+          python3 tests/test-ota.py
+          python3 tests/test-system-v03.py
+          python3 tests/test-system-v04.py
+          python3 tests/test-v051.py
+      - name: Smoke test both GTK windows
+        run: |
+          xvfb-run -a /usr/bin/python3 common/tablet-shell/tabletos-launcher --smoke-test
+          xvfb-run -a /usr/bin/python3 common/tablet-shell/tabletos-update-ui --smoke-test
+      - name: Build architecture-independent DEB
+        run: |
+          export SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
+          bash common/tablet-shell/build.sh "$RUNNER_TEMP/ota"
+          (cd "$RUNNER_TEMP/ota" && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TabletOS-OTA-DEB
+          path: ${{ runner.temp }}/ota/
+          if-no-files-found: error
+          retention-days: 7
+  publish:
+    needs: package
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: TabletOS-OTA-DEB
+          path: ota
+      - name: Publish tested OTA package without overwriting an existing version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          v=$(cat common/tablet-shell/VERSION)
+          tag="ota-v$v"
+          [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          (cd ota && sha256sum -c SHA256SUMS)
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' > "$RUNNER_TEMP/existing" 2>/dev/null; then
+            # Same version may be rerun, but a different binary requires a version bump.
+            if [[ $(cat "$RUNNER_TEMP/existing") == false ]]; then
+              mkdir "$RUNNER_TEMP/published"
+              gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern 'SHA256SUMS' --dir "$RUNNER_TEMP/published"
+              cmp ota/SHA256SUMS "$RUNNER_TEMP/published/SHA256SUMS" || { echo 'Version already released with different content. Bump VERSION.'; exit 1; }
+              echo 'Identical version already published.'; exit 0
+            fi
+            echo 'Existing draft: inspect it before publishing. Never overwrite assets.'; exit 1
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "TabletOS OTA $v" --notes 'Experimental userspace package for Debian 13 TabletOS; does not replace the SD image, kernel or EFI. GTK and package tests passed. No separate signature; SHA256 and HTTPS.'
+          gh release upload "$tag" ota/TabletOS-Shell_"$v"_all.deb ota/SHA256SUMS --repo "$GITHUB_REPOSITORY"
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false

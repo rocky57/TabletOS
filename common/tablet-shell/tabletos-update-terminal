@@ -1,0 +1,10 @@
+#!/bin/sh
+# Run privileged operations in a real terminal, never from a root GTK session.
+case "${1:-}" in
+  apply|debian) sudo /usr/bin/tabletos-update "$1"; result=$?;;
+  boot-status) /usr/bin/tabletos-update boot-status; result=$?;;
+  *) exit 2;;
+esac
+printf '\nKod wyniku: %s\nNacisnij Enter, aby zamknac.\n' "$result"
+read -r _ || true
+exit "$result"

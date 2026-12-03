@@ -1,0 +1,56 @@
+#!/usr/bin/python3
+"""Unprivileged GTK update center for Phosh."""
+import json
+import subprocess
+import sys
+import threading
+import gi
+gi.require_version('Gtk','3.0')
+from gi.repository import Gtk, GLib
+from pathlib import Path
+
+
+def window():
+    w = Gtk.Window(title='TabletOS — Aktualizacje'); w.set_default_size(700, 440)
+    w.connect('destroy', Gtk.main_quit)
+    body=Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin=18)
+    title=Gtk.Label(label='Centrum aktualizacji', xalign=0); title.get_style_context().add_class('title')
+    body.pack_start(title,False,False,0)
+    v=Path('/usr/share/tabletos/shell-version')
+    current=v.read_text().strip() if v.exists() else '0.5.2 (test)'
+    status=Gtk.Label(label='Zainstalowany TabletOS Shell: '+current, xalign=0, wrap=True); body.pack_start(status,False,False,0)
+    details=Gtk.Label(label='Aktualizacje OTA: launcher, aplikacje TabletOS i diagnostyka. Bez ponownego nagrywania karty SD i bez tokena.', xalign=0, wrap=True); body.pack_start(details,False,False,0)
+    check=Gtk.Button(label='Sprawdź aktualizacje TabletOS'); apply=Gtk.Button(label='Pobierz i zainstaluj OTA'); apply.set_sensitive(False)
+    debian=Gtk.Button(label='Aktualizacje pakietów Debiana'); boot=Gtk.Button(label='Informacje o kernelu i rozruchu')
+    for b in (check,apply,debian,boot):
+        b.set_size_request(-1,56); body.pack_start(b,False,False,0)
+    note=Gtk.Label(label='Instalacja otwiera terminal i wymaga hasła sudo. Kernel i firmware nie są aktualizowane automatycznie. Po OTA uruchom launcher ponownie.', xalign=0, wrap=True); body.pack_start(note,False,False,0)
+    def run_check(_):
+        check.set_sensitive(False);apply.set_sensitive(False);status.set_text('Sprawdzanie publicznych Releases…')
+        def worker():
+            try:
+                p=subprocess.run(['/usr/bin/tabletos-update','check'],capture_output=True,text=True,timeout=100,check=True)
+                item=json.loads(p.stdout)
+                text='Zainstalowany: '+item['installed']+'  |  '+('Dostępny: '+item['available']+f" ({item['size']/1024:.0f} KiB)" if item['available'] else 'Brak nowszego wydania OTA')
+                can_install=bool(item['available'])
+            except Exception as e:
+                text='Nie udało się sprawdzić aktualizacji: '+str(e);can_install=False
+            def done():
+                status.set_text(text);check.set_sensitive(True);apply.set_sensitive(can_install);return False
+            GLib.idle_add(done)
+        threading.Thread(target=worker,daemon=True).start()
+    def terminal(action):
+        try:
+            if Path('/usr/bin/kgx').exists():
+                subprocess.Popen(['/usr/bin/kgx','-e','/usr/bin/tabletos-update-terminal '+action])
+            else:
+                subprocess.Popen(['/usr/bin/x-terminal-emulator','-e','/usr/bin/tabletos-update-terminal',action])
+        except OSError as err: status.set_text(str(err))
+    check.connect('clicked',run_check);apply.connect('clicked',lambda _:terminal('apply'))
+    debian.connect('clicked',lambda _:terminal('debian'));boot.connect('clicked',lambda _:terminal('boot-status'))
+    scroll=Gtk.ScrolledWindow();scroll.add(body);w.add(scroll);w.show_all();return w
+
+if __name__=='__main__':
+    w=window()
+    if '--smoke-test' in sys.argv: GLib.timeout_add(200,lambda:(Gtk.main_quit(),False)[1])
+    Gtk.main()

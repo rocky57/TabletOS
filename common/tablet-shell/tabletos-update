@@ -1,0 +1,326 @@
+#!/usr/bin/python3 -I
+"""TabletOS preview updater. No raw image, kernel or EFI writes."""
+import argparse
+import fcntl
+import hashlib
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path, PurePosixPath
+
+REPO = 'rocky57/TabletOS'
+API = f'https://api.github.com/repos/{REPO}/releases'
+PKG = 'tabletos-shell'
+VERSION_FILE = Path('/usr/share/tabletos/shell-version')
+DPKG_DEB = '/usr/bin/dpkg-deb'
+STAGING_DIR = '/var/tmp'
+MAX_DEB = 64 * 1024 * 1024
+VERSION_RE = re.compile(r'(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\Z')
+SAFE_ENV = dict(os.environ, PATH='/usr/sbin:/usr/bin:/sbin:/bin', LC_ALL='C')
+# Do not inherit settings that could redirect privileged package manager operations.
+for key in list(SAFE_ENV):
+    if key.startswith(('APT_', 'DPKG_', 'LD_', 'PYTHON')) or key in ('BASH_ENV', 'ENV'):
+        SAFE_ENV.pop(key, None)
+
+
+def version(s):
+    if not isinstance(s, str) or not VERSION_RE.fullmatch(s):
+        raise ValueError('Nieprawidlowa wersja pakietu')
+    return tuple(map(int, s.split('.')))
+
+
+def local_version():
+    s = VERSION_FILE.read_text().strip()
+    version(s)
+    return s
+
+
+def check_os():
+    # The version file is installed by TabletOS, not the OTA package.
+    base = Path('/usr/share/tabletos/version')
+    if not base.is_file() or base.read_text().strip() != '0.4.0':
+        raise RuntimeError('Wymagany TabletOS z baza 0.4.0; nie uruchamiaj na Ubuntu ani innym Debianie.')
+    info = dict(line.split('=', 1) for line in Path('/etc/os-release').read_text().splitlines() if '=' in line)
+    if info.get('ID', '').strip('"') != 'debian' or info.get('VERSION_CODENAME', '').strip('"') != 'trixie':
+        raise RuntimeError('Wymagany TabletOS na Debianie 13 (trixie).')
+
+
+def command(args, capture=False):
+    result = subprocess.run(args, check=True, env=SAFE_ENV, text=True, stdout=subprocess.PIPE if capture else None)
+    return result.stdout if capture else result
+
+
+def asset_url(tag, name):
+    return f'https://github.com/{REPO}/releases/download/{tag}/{name}'
+
+
+class SafeRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        u = urllib.parse.urlsplit(newurl)
+        if u.scheme != 'https' or u.hostname not in ('github.com', 'api.github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com', 'github-releases.githubusercontent.com') or u.username or u.password or u.port not in (None, 443):
+            raise ValueError('Niedozwolone przekierowanie pobierania')
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def fetch(url, limit, dest=None):
+    # Public releases: never send Authorization or a GitHub token.
+    opener = urllib.request.build_opener(SafeRedirect())
+    req = urllib.request.Request(url, headers={'User-Agent': 'TabletOS-Updater', 'Accept': 'application/vnd.github+json' if url.startswith(API) else 'application/octet-stream'})
+    h = hashlib.sha256(); size = 0
+    with opener.open(req, timeout=35) as response:
+        with (dest.open('xb') if dest else io.BytesIO()) as out:
+            while True:
+                chunk = response.read(65536)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > limit:
+                    raise ValueError('Przekroczony limit rozmiaru pobierania')
+                h.update(chunk); out.write(chunk)
+            if dest:
+                out.flush(); os.fsync(out.fileno())
+                return size, h.hexdigest()
+            return out.getvalue()
+
+
+def choose_release(releases, installed):
+    candidates = []
+    for r in releases:
+        if not isinstance(r, dict) or r.get('draft') is not False:
+            continue
+        tag = r.get('tag_name', '')
+        if not isinstance(tag, str) or not tag.startswith('ota-v') or not VERSION_RE.fullmatch(tag[5:]):
+            continue
+        v = tag[5:]
+        if version(v) <= version(installed):
+            continue
+        name = f'TabletOS-Shell_{v}_all.deb'
+        assets = r.get('assets', [])
+        if not isinstance(assets, list):
+            continue
+        def asset(n, maximum):
+            matches = [a for a in assets if isinstance(a, dict) and a.get('name') == n]
+            if len(matches) != 1:
+                return None
+            a = matches[0]; s = a.get('size')
+            if a.get('state') != 'uploaded' or type(s) is not int or not 0 < s <= maximum or a.get('browser_download_url') != asset_url(tag, n):
+                return None
+            return a
+        deb = asset(name, MAX_DEB); sums = asset('SHA256SUMS', 65536)
+        if deb and sums:
+            candidates.append((version(v), {'version': v, 'tag': tag, 'deb': deb, 'sums': sums}))
+    return max(candidates, key=lambda x: x[0])[1] if candidates else None
+
+
+def latest(installed):
+    all_releases = []
+    for page in range(1, 21):
+        batch = json.loads(fetch(f'{API}?per_page=100&page={page}', 16*1024*1024))
+        if not isinstance(batch, list):
+            raise ValueError('Nieprawidlowa odpowiedz GitHub')
+        all_releases.extend(batch)
+        if len(batch) < 100:
+            return choose_release(all_releases, installed)
+    raise RuntimeError('Zbyt wiele wydan. Nie mozna bezpiecznie wybrac najnowszego.')
+
+
+def checksum(text, name):
+    found = []
+    for line in text.decode('ascii').splitlines():
+        m = re.fullmatch(r'([0-9a-f]{64}) [ *]([A-Za-z0-9._-]+)', line)
+        if not m:
+            raise ValueError('Nieprawidlowy SHA256SUMS')
+        if m[2] == name:
+            found.append(m[1])
+    if len(found) != 1:
+        raise ValueError('Brak jednoznacznej sumy SHA256 pakietu')
+    return found[0]
+
+
+def verify_digest(asset, actual):
+    digest = asset.get('digest')
+    if digest is not None and digest != 'sha256:' + actual:
+        raise ValueError('Niezgodny digest GitHub')
+
+
+# Restrict OTA to userspace app files. No maintainer scripts, EFI, kernel or arbitrary /etc writes.
+ALLOWED = {'usr/bin/tabletos-launcher', 'usr/bin/tabletos-update', 'usr/bin/tabletos-update-ui',
+           'usr/bin/tabletos-update-terminal', 'usr/bin/tabletos-web', 'usr/bin/tabletos-hardware-report',
+           'usr/share/applications/tabletos.desktop', 'usr/share/applications/tabletos-update.desktop',
+           'usr/share/applications/tabletos-youtube.desktop', 'usr/share/applications/tabletos-netflix.desktop',
+           'usr/share/applications/tabletos-spotify.desktop', 'usr/share/tabletos/shell-version'}
+
+
+def tar_members(package, option, allowed, required):
+    # Stream dpkg-deb's tar without extracting anything as root. Bound member count and size.
+    p = subprocess.Popen([DPKG_DEB, option, str(package)], stdout=subprocess.PIPE, env=SAFE_ENV)
+    seen = set(); total = 0
+    parents = {str(parent) for n in allowed for parent in PurePosixPath(n).parents}
+    try:
+        with tarfile.open(fileobj=p.stdout, mode='r|*') as tar:
+            for i, member in enumerate(tar):
+                raw = member.name
+                path = PurePosixPath(raw)
+                name = str(path)
+                if i > 100 or path.is_absolute() or '..' in path.parts or member.uid or member.gid or member.mode & 0o7022:
+                    raise ValueError('Niebezpieczne metadane pakietu: ' + raw)
+                if member.isdir() and name in parents:
+                    continue
+                if not member.isfile() or name not in allowed or name in seen:
+                    raise ValueError('Niedozwolony plik pakietu: ' + raw)
+                seen.add(name); total += member.size
+                if member.size > MAX_DEB or total > MAX_DEB:
+                    raise ValueError('Za duzy pakiet')
+        while p.stdout.read(65536):
+            pass
+        p.stdout.close()
+        if p.wait() != 0:
+            raise ValueError('Nieprawidlowe archiwum DEB')
+    finally:
+        if p.poll() is None:
+            p.kill(); p.wait()
+        p.stdout.close()
+    if not required <= seen:
+        raise ValueError('Niekompletny pakiet')
+
+
+def validate_deb(package, expected):
+    for field, value in [('Package', PKG), ('Version', expected), ('Architecture', 'all')]:
+        if command([DPKG_DEB, '-f', str(package), field], True).strip() != value:
+            raise ValueError('Nieprawidlowe pole DEB: ' + field)
+    tar_members(package, '--ctrl-tarfile', {'control', 'md5sums'}, {'control'})
+    tar_members(package, '--fsys-tarfile', ALLOWED, ALLOWED)
+
+
+def protected(name):
+    n = name.split(':', 1)[0]
+    return n == PKG or n.startswith(('linux-', 'initramfs-', 'grub', 'shim', 'systemd-boot', 'firmware-', 'flash-kernel', 'u-boot', 'refind', 'intel-microcode', 'amd64-microcode', 'dracut', 'efibootmgr', 'cryptsetup', 'dkms', 'linux-base', 'systemd', 'udev', 'libsystemd', 'libudev', 'kmod', 'busybox'))
+
+
+def operations(plan):
+    result = []
+    for line in plan.splitlines():
+        if line.startswith(('Remv ', 'Purg ')):
+            raise RuntimeError('Plan APT usuwa pakiety; przerwano.')
+        if line.startswith('Inst '):
+            m = re.match(r'^Inst ([a-z0-9][a-z0-9+.:~-]*) (?:\[([^]]+)\] )?\(([^\s()]+)', line)
+            if not m or not re.fullmatch(r'[A-Za-z0-9.+:~_-]+', m[3]):
+                raise RuntimeError('Nie mozna odczytac planu APT: ' + line)
+            result.append((m[1], m[2], m[3]))
+    return result
+
+
+def verify_plan(plan, allowed, allow_new=False):
+    actual = operations(plan)
+    for name, old, target in actual:
+        if allowed.get(name) != target or (old is None and not allow_new):
+            raise RuntimeError('APT proponuje dodatkowa zmiane: ' + name + '. Przerwano.')
+    return actual
+
+
+def confirm(message):
+    print(message, flush=True)
+    if input('Wpisz TAK, aby kontynuowac: ').strip() != 'TAK':
+        raise RuntimeError('Anulowano.')
+
+
+def apt_simulate(args):
+    return command(['/usr/bin/apt-get', '-s', '--no-remove', *args], True)
+
+
+def dpkg_ready():
+    if command(['/usr/bin/dpkg', '--audit'], True).strip():
+        raise RuntimeError('DPKG wymaga naprawy. Sprawdz sudo dpkg --audit.')
+    if os.statvfs('/').f_bavail * os.statvfs('/').f_frsize < 512*1024*1024:
+        raise RuntimeError('Za malo wolnego miejsca na rootfs (min. 512 MiB).')
+
+
+def apply_update():
+    installed = local_version(); item = latest(installed)
+    if not item:
+        print('Brak nowszego wydania OTA.'); return
+    v = item['version']; asset = item['deb']; sums = item['sums']
+    print(f'Dostepne: {v}; pakiet {asset["size"]:,} B', flush=True)
+    dpkg_ready()
+    with tempfile.TemporaryDirectory(prefix='tabletos-ota-', dir=STAGING_DIR) as tmp:
+        # Private root-owned staging, no untrusted local path or arbitrary URL input.
+        package = Path(tmp)/asset['name']
+        raw = fetch(sums['browser_download_url'], 65536)
+        if len(raw) != sums['size']:
+            raise ValueError('Nieprawidlowy rozmiar SHA256SUMS')
+        verify_digest(sums, hashlib.sha256(raw).hexdigest())
+        expected = checksum(raw, asset['name'])
+        size, digest = fetch(asset['browser_download_url'], MAX_DEB, package)
+        if size != asset['size'] or digest != expected:
+            raise ValueError('Niezgodny rozmiar lub SHA256 pakietu')
+        verify_digest(asset, digest)
+        validate_deb(package, v)
+        args = ['--no-install-recommends', 'install', str(package)]
+        plan = apt_simulate(args)
+        verify_plan(plan, {PKG: v, PKG + ':all': v}, allow_new=True)
+        print(plan)
+        confirm(f'Zainstalowac TabletOS Shell {v}? Zweryfikowano SHA256; pakiet projektu nie ma odrebnego podpisu kryptograficznego. Zaufaj wydaniu rocky57/TabletOS.')
+        # Recheck plan just before APT. Do not ignore holds or remove packages.
+        verify_plan(apt_simulate(args), {PKG: v, PKG + ':all': v}, allow_new=True)
+        command(['/usr/bin/apt-get', '--no-remove', '-y', *args])
+        if local_version() != v:
+            raise RuntimeError('Nie potwierdzono nowej wersji. Sprawdz dpkg.')
+    print('OK. Zamknij i ponownie otworz launcher. Nie wymagano zmian EFI.')
+
+
+def debian_update():
+    dpkg_ready()
+    command(['/usr/bin/apt-get', '-o', 'APT::Update::Error-Mode=any', 'update'])
+    available = operations(apt_simulate(['upgrade']))
+    blocked = [n for n, old, v in available if protected(n)]
+    allowed = {n: v for n, old, v in available if old is not None and not protected(n)}
+    print('Pominiete pakiety rozruchowe / firmware: ' + (', '.join(blocked) or 'brak'))
+    if not allowed:
+        print('Brak zwyklych aktualizacji.'); return
+    args = ['--only-upgrade', '--no-install-recommends', 'install'] + [f'{n}={v}' for n,v in sorted(allowed.items())]
+    plan = apt_simulate(args)
+    verify_plan(plan, allowed)
+    print(plan)
+    confirm('Zainstalowac powyzsze aktualizacje Debiana? Kernel, firmware i EFI nie sa celem tego trybu. Nie wykonuje autoremove.')
+    verify_plan(apt_simulate(args), allowed)
+    command(['/usr/bin/apt-get', '--no-remove', '-y', *args])
+    print('OK. Sprawdz komunikaty APT. Restart wykonaj recznie po zapisaniu pracy.')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=['check', 'apply', 'debian', 'boot-status'])
+    args = parser.parse_args()
+    check_os()
+    if args.action == 'check':
+        installed = local_version(); item = latest(installed)
+        print(json.dumps({'installed': installed, 'available': item['version'] if item else None,
+                          'size': item['deb']['size'] if item else 0}, ensure_ascii=False))
+        return
+    if args.action == 'boot-status':
+        print('Kernel aktywny: ' + os.uname().release)
+        print('Kernel w /boot: ' + ', '.join(p.name for p in sorted(Path('/boot').glob('vmlinuz-*'))))
+        print('Aktualizacja kernela nie jest jeszcze automatyczna. Na Miix po kontrolowanej instalacji kernela: sudo tabletos-sync-boot --running (podglad), nastepnie --running --apply. Nie usuwaj starego kernela ani wpisu rEFInd.')
+        return
+    if os.geteuid() != 0:
+        raise RuntimeError('Wymagane sudo. Ustaw haslo administratora TabletOS na konsoli tty2 (Ctrl+Alt+F2).')
+    with open('/run/lock/tabletos-update.lock', 'a', encoding='utf-8') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        (apply_update if args.action == 'apply' else debian_update)()
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, EOFError, tarfile.TarError) as e:
+        print('BLAD: ' + str(e), file=sys.stderr); sys.exit(1)
+    except KeyboardInterrupt:
+        print('\nPrzerwano. Sprawdz stan dpkg przed kolejnym uruchomieniem.', file=sys.stderr); sys.exit(130)
