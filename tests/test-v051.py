@@ -36,10 +36,25 @@ class ReleaseTests(unittest.TestCase):
     def test_no_download_token(self):
         source=(R/'installers/windows/TabletOSInstaller/Package.cs').read_text();program=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text()
         for x in ('AuthenticationHeaderValue','Authorization','actions/artifacts/','string token'):self.assertNotIn(x,source)
-        self.assertNotIn('TextBox token',program);self.assertIn('GitHub.Download(path,Append)',program);self.assertIn('Export IMG for Rufus',program);self.assertIn('Export checksum mismatch',program);self.assertIn('package.Validate(log)',source);self.assertIn('Release ZIP checksum mismatch',source)
+        self.assertNotIn('TextBox token',program);self.assertIn('GitHub.Download(path,Append)',program);self.assertIn('Export IMG for Rufus',program);self.assertIn('p.CopyRawTo((b,n)=>output.Write(b,0,n)',program);self.assertNotIn('package.Validate(log)',source);self.assertIn('Release ZIP checksum mismatch',source)
     def test_lock_fail_closed(self):
         s=(R/'installers/windows/TabletOSInstaller/Storage.cs').read_text();self.assertIn('const int attempts=12',s);self.assertIn('RetryableLockError(error)',s);self.assertIn('Thread.Sleep(1000)',s);self.assertLess(s.index('if(!write){'),s.index('LockVolume(h,path,log)'));self.assertLess(s.index('LockVolume(h,path,log)'),s.index('Io(h,0x90020'));self.assertIn('Checks.Require(writable,',s);self.assertNotIn('FSCTL_ALLOW_EXTENDED_DASD_IO',s)
         r=(R/'installers/windows/TabletOSInstaller/Refind.cs').read_text();self.assertIn('card.VerifyRoot(p,log);Shell.Recheck(selected)',r)
+    def test_empty_card_and_native_map(self):
+        s=(R/'installers/windows/TabletOSInstaller/Storage.cs').read_text()
+        self.assertIn('Get-Partition -ErrorAction Stop | Where-Object',s);self.assertNotIn('Get-Partition -DiskNumber $n',s)
+        self.assertIn('FindFirstVolume(name',s);self.assertIn('ExtentDisks(h)',s);self.assertIn('storagePaths.All(found.Contains)',s)
+        self.assertIn('TargetVolumes(selected.Number,log,locks)',s);self.assertIn('GetDriveType(path)',s);self.assertIn('if(found.Count==0)',s)
+        self.assertIn("$ProgressPreference='SilentlyContinue'",s)
+        prog=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text()
+        for case in ('zero target partitions accepted','storage provider failures remain fatal','native-only volume still requires lock','volume map disagreement blocks write','spanned system and target volume rejected','truncated extent response rejected'):
+            self.assertIn(case,prog)
+    def test_no_full_prescan(self):
+        p=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text();s=(R/'installers/windows/TabletOSInstaller/Storage.cs').read_text();pkg=(R/'installers/windows/TabletOSInstaller/Package.cs').read_text()
+        write=p[p.index('void Write(){'):p.index('void InstallRefind(){')];self.assertNotIn('.Validate(',write);self.assertIn('no full image prescan',write);self.assertIn('do NOT boot it',write)
+        self.assertIn('package.CopyRawTo(WriteBlock,log,',s);self.assertLess(s.index('package.CopyRawTo(WriteBlock'),s.index('HashRange(0,spec.Size'));self.assertIn('rootHash.AppendData',pkg);self.assertIn('sink?.Invoke(buf,k)',pkg);self.assertIn('EXT4 UUID mismatch',pkg)
+        self.assertIn('p.ValidateBootKit(Append);Refind.Install',p);self.assertIn('streamed corrupt raw image rejected',p)
+        download=pkg[pkg.index('public static async Task Download'):];self.assertNotIn('CopyRawTo(',download);self.assertNotIn('package.Validate(',download)
     def test_launcher(self):
         src=(R/'common/tablet-shell/tabletos-launcher').read_text();tree=ast.parse(src);self.assertIn('def system_status()',src);self.assertIn('def diagnostics(window)',src);self.assertIn('PREF.exists()',src);self.assertIn('Gtk.main()',src)
         self.assertIn('Exec=tabletos-launcher --home',(R/'common/tablet-shell/tabletos-home.desktop').read_text());self.assertIn('/etc/xdg/autostart/tabletos-home.desktop',(R/'common/system/build-rootfs.sh').read_text())

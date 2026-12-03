@@ -14,12 +14,17 @@ and download the 0.5.1 EXE for the **Windows** architecture (x86 or x64).
 Keep a copy of the old Ubuntu SD and back up the ESP. Run as administrator.
 Download latest now uses public Releases with no token. The system image
 compatibility version stays 0.4.0; installer and launcher are 0.5.1. The
-published ZIP parts are assembled and validated by the installer. The
+published ZIP parts are assembled and hashed during download. The image is
+not decompressed a second time before writing. The
 installer also accepts a previously downloaded compatible artifact ZIP.
 
 If the old EXE says Volume lock failed, stop and close applications using the
 card. Place the ZIP on a different drive. The new installer logs the volume
 and Win32 error and retries transient errors; it never ignores a failed lock.
+A target with no partitions is handled using the complete storage enumeration
+and the native volume GUID/physical extent map. The full-image prescan is
+optional; normal writing streams SHA256/GPT/ext4 verification and performs a
+read-back afterwards. A corrupted local ZIP can leave an incomplete card.
 Check SD access is a read-only diagnostic. For incompatible drivers, Export IMG
 for Rufus produces a checked file; use Rufus or another independent raw image
 writer on a **spare** SD. Select the original ZIP when adding the rEFInd entry.
@@ -34,6 +39,18 @@ large tiles, Wi-Fi/Bluetooth/settings links and local hardware diagnostics.
 The OS adds an XDG autostart entry that can be disabled from the launcher. Phosh
 remains the session and compositor; real autostart and touch need device tests.
 Streaming shortcuts are browser links, not native Netflix/YouTube clients.
+
+## SD workflow changes after v0.5
+
+- A blank RAW/GPT/MBR card does not need to be initialized or formatted. A
+  missing target partition is not a storage provider failure. Native volume
+  discovery still runs independently, and all mapped volumes must lock.
+- `Write SD (verify during write)` avoids the previous automatic prescan.
+  The full manual verification button is optional; the written bytes are
+  still read back. Keep the existing compatible ZIP to avoid another download.
+- New packaged Windows tests simulate missing partitions, storage provider
+  failures, native-only volumes, spanned volumes and truncated extent replies.
+  They do not operate on a real disk.
 
 ## Test limitations
 

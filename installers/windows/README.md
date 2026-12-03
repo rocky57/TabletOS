@@ -22,7 +22,8 @@ storage actions. Make a separate backup of important data and the whole existing
 1. Download the EXE from public GitHub Releases (or the matching CI artifact).
    Click Download latest in the installer. It selects a compatible public Miix
    release, downloads the indexed parts without login or token, verifies each
-   part and the assembled ZIP, then validates the manifest, image and boot kit.
+   part and the assembled ZIP during download, then parses the manifest. No
+   automatic full-image decompression before writing.
    You can also select a compatible local Actions ZIP. Keep the ZIP on a drive
    other than the SD you are writing. The CI publication job uses its built-in
    GITHUB_TOKEN; end users do not need one. Older v0.5 manifests remain compatible.
@@ -30,11 +31,14 @@ storage actions. Make a separate backup of important data and the whole existing
    the correct card. Disconnect other removable disks. Only USB/SD with 512-byte
    logical sectors are eligible, never MMC/eMMC, NVMe, system/boot/pagefile disks.
    If the reader is not exposed by Windows Storage cmdlets, use a supported USB reader.
-3. Click Verify package (optional; repeated automatically before writes), then Write
-   + verify SD. Inspect the disk number, name, size and serial. Type the exact erase
+3. Click Write SD (verify during write). Verify package is optional and is never
+   automatically repeated. Inspect the disk number, name, size and serial. Type the exact erase
    phrase. This destroys all previous partitions and data on that card. The program
-   locks/dismounts known volumes, checks disk identity again, writes the stream,
-   flushes and hashes the entire written image. Never remove the card mid-write.
+   cross-checks the native Windows volume map, locks/dismounts actual volumes,
+   checks disk identity again, streams the image with SHA256/GPT/ext4 checks,
+   flushes and hashes the entire written image. Empty cards are supported when
+   the native volume map confirms no Windows volumes. A corrupt local ZIP can
+   be detected after writing has started; the spare card then needs rewriting. Never remove the card mid-write.
    If volume locking fails, inspect the logged Win32 code and volume GUID. Close
    Explorer or other programs; transient errors are retried up to 12 times.
    The installer will not force dismount or bypass a lock. Check SD access is
@@ -46,7 +50,7 @@ storage actions. Make a separate backup of important data and the whole existing
    header relocated when expanding later. This does not claim secure wiping.
 4. On the Miix itself running Windows, insert the newly written card via USB reader
    (or built-in SD if reported as eligible) and select the SAME ZIP. Click Add to
-   Miix rEFInd. The program revalidates the package and opens the physical disk read-only without locking/dismounting its volumes,
+   Miix rEFInd. The program validates the small boot kit, not the compressed image, and opens the physical disk read-only without locking/dismounting its volumes,
    then reads the actual GPT/ext4
    root UUID and root partition SHA256 from the selected SD; this requires the
    newly written card, not one already booted/modified. It restricts installation

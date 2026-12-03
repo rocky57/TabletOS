@@ -53,19 +53,30 @@ sealed class Package : IDisposable {
     public Stream Open(string name)=>Entry(name).Open();
     public Stream Raw()=>new DecompressionStream(Open(Image));
     public byte[] ReadSmall(string n,int max=4096) {Checks.Require(Entry(n).Length<=max,"Oversized metadata");using var s=Open(n);using var m=new MemoryStream();s.CopyTo(m);return m.ToArray();}
-    public void Validate(Action<string> log) {
-        foreach(var (n,v) in M.Files){log("SHA256: "+n);using var s=Open(n);Checks.Require(Checks.Hash(s)==v.Sha256,"Checksum mismatch: "+n);}
+    public void ValidateBootKit(Action<string> log) {
+        foreach(var (n,v) in M.Files){if(n==Image)continue;log("SHA256: "+n);using var s=Open(n);Checks.Require(Checks.Hash(s)==v.Sha256,"Checksum mismatch: "+n);}
         Checks.Require(Checks.ReadUtf8(ReadSmall("root-uuid.txt")).Trim()==M.RootUuid&&Checks.ReadUtf8(ReadSmall("internal-efi-kit/slot.txt")).Trim()==M.Slot,"UUID/slot mismatch");
         Checks.Require(Checks.ReadUtf8(ReadSmall(Kit+"loader.sha256")).Trim()==M.Files[Kit+"grubia32.efi"].Sha256,"Bootloader checksum mismatch");
         var slotHash=Checks.Hash(Encoding.ASCII.GetBytes(M.Files[Kit+"vmlinuz"].Sha256+"\n"+M.Files[Kit+"initrd.img"].Sha256+"\n"));Checks.Require(M.Slot.EndsWith("-"+slotHash[..12],StringComparison.Ordinal),"Slot checksum mismatch");
         using(var loader=Open(Kit+"grubia32.efi")){var b=new byte[64];loader.ReadExactly(b);int off=BitConverter.ToInt32(b,60);Checks.Require(b[0]==77&&b[1]==90&&off>=64&&off<1024*1024,"Invalid PE header"); Skip(loader,off-64);var pe=new byte[6];loader.ReadExactly(pe);Checks.Require(pe.SequenceEqual(new byte[]{80,69,0,0,76,1}),"Expected IA32 GRUB");}
-        // Bounded streaming decompression before a destructive action. Confirm ext4 UUID from real image bytes.
-        log("Checking decompressed image and EXT4 UUID...");using var raw=Raw();using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);using var rootHash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);var buf=new byte[1024*1024];long pos=0;var sb=new byte[1024];var gpt=new byte[1536];long sbStart=M.Raw.RootOffset+1024;
-        while(pos<M.Raw.Size){int k=(int)Math.Min(buf.Length,M.Raw.Size-pos);raw.ReadExactly(buf.AsSpan(0,k));hash.AppendData(buf,0,k);if(pos==0)Buffer.BlockCopy(buf,0,gpt,0,gpt.Length);long ra=Math.Max(pos,M.Raw.RootOffset),rb=Math.Min(pos+k,M.Raw.RootOffset+M.Raw.RootLength);if(rb>ra)rootHash.AppendData(buf,(int)(ra-pos),(int)(rb-ra));long a=Math.Max(pos,sbStart),b=Math.Min(pos+k,sbStart+sb.Length);if(b>a)Buffer.BlockCopy(buf,(int)(a-pos),sb,(int)(a-sbStart),(int)(b-a));pos+=k;}
-        Checks.Require(raw.ReadByte()==-1&&Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant()==M.Raw.Sha256,"Invalid decompressed size/hash");Checks.Require(Convert.ToHexString(rootHash.GetHashAndReset()).ToLowerInvariant()==M.Raw.RootSha256,"Raw root checksum mismatch");
-        Checks.Require(Encoding.ASCII.GetString(gpt,512,8)=="EFI PART"&&BitConverter.ToUInt64(gpt,544)==(ulong)(M.Raw.Size/512-1)&&BitConverter.ToUInt64(gpt,584)==2&&BitConverter.ToUInt32(gpt,596)==128,"Invalid GPT header");
-        var rt=new Guid(gpt.AsSpan(1152,16));var begin=BitConverter.ToUInt64(gpt,1184);var end=BitConverter.ToUInt64(gpt,1192);Checks.Require(rt==Guid.Parse("0fc63daf-8483-4772-8e79-3d69d8477de4")&&begin==(ulong)(M.Raw.RootOffset/512)&&end>=begin&&end-begin+1==(ulong)(M.Raw.RootLength/512),"Invalid GPT root partition");
-        var uuidHex=M.RootUuid.Replace("-","");Checks.Require(sb[56]==0x53&&sb[57]==0xef&&Convert.ToHexString(sb.AsSpan(104,16)).Equals(uuidHex,StringComparison.OrdinalIgnoreCase),"EXT4 UUID mismatch");log("Package verified: "+M.RootUuid);
+    }
+    public void Validate(Action<string> log) {
+        ValidateBootKit(log);
+        log("SHA256: "+Image);using(var packed=Open(Image))Checks.Require(Checks.Hash(packed)==M.Files[Image].Sha256,"Compressed image checksum mismatch");
+        CopyRawTo(null,log,"Optional full verification");
+    }
+    // One streaming pass: decode, hash, check the root partition and optionally write the same bytes.
+    // A corrupted source may leave an incomplete SD; no success or EFI installation is implied.
+    public void CopyRawTo(Action<byte[],int>? sink,Action<string> log,string name) {
+        using var raw=Raw();CopyVerifiedRaw(raw,M.Raw,M.RootUuid,sink,log,name);
+    }
+    internal static void CopyVerifiedRaw(Stream raw,RawSpec spec,string rootUuid,Action<byte[],int>? sink,Action<string> log,string name){
+        using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);using var rootHash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);var buf=new byte[1024*1024];long pos=0;int last=-1;var sb=new byte[1024];var gpt=new byte[1536];long sbStart=spec.RootOffset+1024;
+        while(pos<spec.Size){int k=(int)Math.Min(buf.Length,spec.Size-pos);raw.ReadExactly(buf.AsSpan(0,k));hash.AppendData(buf,0,k);if(pos==0){Checks.Require(k>=gpt.Length,"Image too short for GPT");Buffer.BlockCopy(buf,0,gpt,0,gpt.Length);}long ra=Math.Max(pos,spec.RootOffset),rb=Math.Min(pos+k,spec.RootOffset+spec.RootLength);if(rb>ra)rootHash.AppendData(buf,(int)(ra-pos),(int)(rb-ra));long a=Math.Max(pos,sbStart),b=Math.Min(pos+k,sbStart+sb.Length);if(b>a)Buffer.BlockCopy(buf,(int)(a-pos),sb,(int)(a-sbStart),(int)(b-a));sink?.Invoke(buf,k);pos+=k;int pct=(int)(pos*100/spec.Size);if(pct/5!=last){last=pct/5;log($"{name}: {pct}%");}}
+        Checks.Require(raw.ReadByte()==-1&&Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant()==spec.Sha256,"Invalid decompressed size/hash");Checks.Require(Convert.ToHexString(rootHash.GetHashAndReset()).ToLowerInvariant()==spec.RootSha256,"Raw root checksum mismatch");
+        Checks.Require(Encoding.ASCII.GetString(gpt,512,8)=="EFI PART"&&BitConverter.ToUInt64(gpt,544)==(ulong)(spec.Size/512-1)&&BitConverter.ToUInt64(gpt,584)==2&&BitConverter.ToUInt32(gpt,596)==128,"Invalid GPT header");
+        var rt=new Guid(gpt.AsSpan(1152,16));var begin=BitConverter.ToUInt64(gpt,1184);var end=BitConverter.ToUInt64(gpt,1192);Checks.Require(rt==Guid.Parse("0fc63daf-8483-4772-8e79-3d69d8477de4")&&begin==(ulong)(spec.RootOffset/512)&&end>=begin&&end-begin+1==(ulong)(spec.RootLength/512),"Invalid GPT root partition");
+        var uuidHex=rootUuid.Replace("-","");Checks.Require(sb[56]==0x53&&sb[57]==0xef&&Convert.ToHexString(sb.AsSpan(104,16)).Equals(uuidHex,StringComparison.OrdinalIgnoreCase),"EXT4 UUID mismatch");log("Image stream SHA256, GPT and EXT4 UUID verified: "+rootUuid);
     }
     static void Skip(Stream s,int count){var b=new byte[4096];while(count>0){int k=Math.Min(count,b.Length);s.ReadExactly(b.AsSpan(0,k));count-=k;}}
     public void Dispose(){zip.Dispose();file.Dispose();}
@@ -111,8 +122,9 @@ static class GitHub {
                 }
                 Checks.Require(total==index.Size&&Convert.ToHexString(full.GetHashAndReset()).ToLowerInvariant()==index.Sha256,"Release ZIP checksum mismatch");output.Flush(true);
             }
-            // Validate before exposing the final filename. Package.Validate checks the image and boot kit.
-            using(var package=new Package(tmp)){package.Validate(log);}
+            // The release chunks and assembled ZIP were hashed during download. Only parse metadata here.
+            // Full decompression is done once during writing/export (or manually via Verify package).
+            using(var package=new Package(tmp)){log("Release manifest: "+package.M.RootUuid);}
             File.Move(tmp,dest);log("Downloaded and verified: "+dest);
         }finally{if(File.Exists(tmp))File.Delete(tmp);}
     }

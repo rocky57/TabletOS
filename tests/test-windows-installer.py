@@ -23,6 +23,6 @@ class ManifestTests(unittest.TestCase):
         w=(R/'.github/workflows/build-windows-installer.yml').read_text();self.assertIn('win-x64, win-x86',w);self.assertLess(w.index('--self-test'),w.index('actions/upload-artifact'))
     def test_destructive_boundaries(self):
         s=(R/'installers/windows/TabletOSInstaller/Storage.cs').read_text();self.assertIn('!Boot&&!System&&!ReadOnly&&!Offline&&!Protected',s);self.assertIn('Bus=="USB"||Bus=="SD"',s);self.assertLess(s.index('0x90018'),s.index('0x90020'));self.assertIn('Read-back failed',s)
-        p=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text();self.assertLess(p.index('p.Validate(Append);Shell.Recheck(d)'),p.index('TypedConfirm(d)){Append'));self.assertNotIn('"flash",',p);self.assertNotIn('"unlock",',p)
+        p=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text();write=p[p.index('void Write(){'):p.index('void InstallRefind(){')];self.assertNotIn('.Validate(',write);self.assertLess(write.index('Shell.Recheck(d)'),write.index('TypedConfirm(d)){Append'));self.assertLess(write.index('TypedConfirm(d)'),write.index('new LockedDisk(d,true'));self.assertNotIn('"flash",',p);self.assertNotIn('"unlock",',p)
         r=(R/'installers/windows/TabletOSInstaller/Refind.cs').read_text();self.assertLess(r.index('card.VerifyRoot(p,log)'),r.index('Shell.Run(mountvol'));self.assertLess(r.index('if(!confirm('),r.index('WriteNew(saved,old)'))
 if __name__=='__main__':unittest.main(verbosity=2)
