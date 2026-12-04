@@ -307,6 +307,34 @@ class LabTests(unittest.TestCase):
         self.assertTrue(LAB.gui_status('TABLETOS_GUI_OK\r\n'))
         self.assertFalse(LAB.gui_status('echo TABLETOS_GUI_OK\n'))
 
+    def test_serial_login_prompt_marker_regression(self):
+        serial = 'Debian GNU/Linux 13 tabletos ttyS0\n\ntabletos login: TABLETOS_GUI_OK\n'
+        self.assertTrue(LAB.gui_status(serial))
+        self.assertTrue(LAB.gui_status('\x1b[0mtabletos login: TABLETOS_GUI_OK\r\n'))
+        self.assertFalse(LAB.gui_status('tabletos login: echo TABLETOS_GUI_OK\n'))
+        self.assertFalse(LAB.gui_status('tabletos login: TABLETOS_GUI_OK_EXTRA\n'))
+        self.assertFalse(LAB.gui_status(serial+'tabletos login: TABLETOS_GUI_FAILED\n'))
+        self.assertEqual(LAB.boot_status('Linux version '+LAB.KERNEL+'\ntabletos login: TABLETOS_BOOT_OK\n', LAB.KERNEL), (True, True))
+
+    def test_inactive_output_placeholder_rejected(self):
+        w,h=720,1440
+        p=self.root/'inactive.ppm'
+        raw=bytearray(w*h*3)
+        # Reproduce the geometry of QEMU's tiny centered placeholder text.
+        for y in range(706,719):
+            for x in range(240,469,3):
+                k=(y*w+x)*3;raw[k:k+3]=b'\xaa'*3
+        p.write_bytes(f'P6\n{w} {h}\n255\n'.encode()+raw)
+        self.assertTrue(LAB.nonuniform_frame(p,(w,h)))
+        self.assertFalse(LAB.frame_signal(p,(w,h))['usable'])
+
+    def test_content_bearing_frame_accepted(self):
+        w,h=128,80
+        p=self.root/'content.ppm'
+        raw=b''.join((b'\x10\x20\x30' if x<64 else b'\x88\x99\xaa') for y in range(h) for x in range(w))
+        p.write_bytes(f'P6\n{w} {h}\n255\n'.encode()+raw)
+        self.assertTrue(LAB.frame_signal(p,(w,h))['usable'])
+
     def test_gui_gate_rejects_boot_only_and_pre_gui_capture(self):
         for i, evidence in enumerate(({}, {'gui_marker_seen':True}, {'post_gui_capture':True})):
             def fake_run(a,out,r):
@@ -320,7 +348,7 @@ class LabTests(unittest.TestCase):
     def test_gui_gate_accepts_post_gui_capture(self):
         def fake_run(a,out,r):
             (out/'screen.png').write_bytes(b'fixture only')
-            r.update(kernel_seen=True,boot_marker_seen=True,post_boot_capture=True,gui_marker_seen=True,post_gui_capture=True,frame_nonuniform=True)
+            r.update(kernel_seen=True,boot_marker_seen=True,post_boot_capture=True,gui_marker_seen=True,post_gui_capture=True,frame_nonuniform=True,frame_usable=True,consecutive_gui_frames=2)
         out=self.root/'gui-pass'
         with mock.patch.object(LAB,'run_vm',side_effect=fake_run),contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(LAB.main(['unused.img','--require-gui','--output',str(out)]),0)
@@ -342,10 +370,10 @@ class LabTests(unittest.TestCase):
         self.assertTrue(LAB.nonuniform_frame(p,(2,1)))
 
     def test_gui_gate_rejects_crashed_or_uniform_final_frame(self):
-        for i, overrides in enumerate(({'frame_nonuniform':False},{'gui_failed':True},{'llvmpipe_segfaults':3})):
+        for i, overrides in enumerate(({'frame_nonuniform':False},{'frame_usable':False},{'consecutive_gui_frames':1},{'gui_failed':True},{'llvmpipe_segfaults':3})):
             def fake_run(a,out,r):
                 (out/'screen.png').write_bytes(b'fixture only')
-                r.update(kernel_seen=True,boot_marker_seen=True,post_boot_capture=True,gui_marker_seen=True,post_gui_capture=True,frame_nonuniform=True)
+                r.update(kernel_seen=True,boot_marker_seen=True,post_boot_capture=True,gui_marker_seen=True,post_gui_capture=True,frame_nonuniform=True,frame_usable=True,consecutive_gui_frames=2)
                 r.update(overrides)
             out=self.root/('bad-frame'+str(i))
             with mock.patch.object(LAB,'run_vm',side_effect=fake_run),contextlib.redirect_stdout(io.StringIO()):

@@ -2,6 +2,7 @@
 """Disposable TabletOS VM on Windows/Linux (Python 3.9+, QEMU, IA32 OVMF)."""
 import argparse
 import bz2
+from collections import Counter
 import ctypes
 import platform
 import string
@@ -468,23 +469,31 @@ class QMP:
                 return r['return']
 
 
+def serial_marker(serial, marker):
+    # The serial getty prints its login prompt without a final newline.
+    # Accept only a bare marker or that exact known prefix, never log lines,
+    # shell commands or arbitrary substring matches. Strip terminal CSI codes.
+    text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', serial)
+    pattern = re.compile(r'(?:tabletos login:[ \t]*)?' + re.escape(marker))
+    return any(pattern.fullmatch(line.strip()) for line in text.splitlines())
+
+
 def boot_status(serial, expected):
     kernel = re.search(r'Linux version ' + re.escape(expected) + r'(?=\s|$)', serial) is not None
-    marker = any(line.strip() == MARKER for line in serial.splitlines())
-    return kernel, marker
+    return kernel, serial_marker(serial, MARKER)
 
 
 def gui_failed(serial):
-    return any(line.strip() == 'TABLETOS_GUI_FAILED' for line in serial.splitlines())
+    return serial_marker(serial, 'TABLETOS_GUI_FAILED')
 
 
 def gui_status(serial):
-    return not gui_failed(serial) and any(line.strip() == GUI_MARKER for line in serial.splitlines())
+    return not gui_failed(serial) and serial_marker(serial, GUI_MARKER)
 
 
 def record_gui_diagnostics(report, serial):
     report['gui_failed'] = gui_failed(serial)
-    report['gui_diagnostics_complete'] = any(line.strip() == 'TABLETOS_GUI_DIAGNOSTICS_END' for line in serial.splitlines())
+    report['gui_diagnostics_complete'] = serial_marker(serial, 'TABLETOS_GUI_DIAGNOSTICS_END')
     report['llvmpipe_segfaults'] = len(re.findall(r'llvmpipe[^\n]*: segfault', serial))
 
 
@@ -498,6 +507,40 @@ def nonuniform_frame(path, size):
         f.seek(-pixels * 3, 2)
         raw = f.read(pixels * 3)
     return len(raw) == pixels * 3 and raw != raw[:3] * pixels
+
+
+def frame_signal(path, size):
+    """Reject almost-empty frames and QEMU's inactive-output text placeholder.
+
+    This is deliberately a conservative content gate, not visual recognition.
+    Sample a fixed grid, quantize colors, then measure how much of the screen
+    differs from the dominant color and whether content spans both axes.
+    """
+    w, h = size
+    if w < 32 or h < 32:
+        return {'usable': False, 'reason': 'too-small', 'foreground': 0.0, 'span_x': 0.0, 'span_y': 0.0}
+    with path.open('rb') as f:
+        f.seek(-w * h * 3, 2)
+        raw = f.read(w * h * 3)
+    if len(raw) != w * h * 3:
+        raise ValueError('Incomplete frame for content gate')
+    nx, ny = min(96, w), min(96, h)
+    samples = []
+    for y in range(ny):
+        py = (2*y+1)*h//(2*ny)
+        for x in range(nx):
+            px = (2*x+1)*w//(2*nx)
+            pos = (py*w+px)*3
+            color = (raw[pos]>>4, raw[pos+1]>>4, raw[pos+2]>>4)
+            samples.append((x, y, color))
+    background, count = Counter(c for _, _, c in samples).most_common(1)[0]
+    fg = [(x,y) for x,y,c in samples if c != background]
+    frac = len(fg) / len(samples)
+    sx = (max(x for x,_ in fg)-min(x for x,_ in fg)+1)/nx if fg else 0.0
+    sy = (max(y for _,y in fg)-min(y for _,y in fg)+1)/ny if fg else 0.0
+    usable = frac >= 0.02 and sx >= 0.20 and sy >= 0.20
+    return {'usable': usable, 'reason': 'content' if usable else 'sparse-or-inactive-output',
+            'foreground': round(frac,5), 'span_x': round(sx,4), 'span_y': round(sy,4)}
 
 
 def ppm_to_png(source, target):
@@ -619,7 +662,8 @@ def run_vm(args, out, report):
         with (out / 'qemu.log').open('wb') as log:
             proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
             try:
-                deadline = time.monotonic() + args.seconds
+                hard_deadline = time.monotonic() + args.seconds
+                deadline = hard_deadline
                 conn = None
                 while time.monotonic() < deadline and proc.poll() is None:
                     try:
@@ -634,6 +678,8 @@ def run_vm(args, out, report):
                     qmp = QMP(conn)
                     try:
                         after = None
+                        announced_boot = False
+                        good_frames = 0
                         while time.monotonic() < deadline and proc.poll() is None:
                             report['vm_running'] = bool(qmp.call('query-status')['running'])
                             serial = read_serial(out)
@@ -641,26 +687,44 @@ def run_vm(args, out, report):
                             gui = gui_status(serial)
                             report.update(kernel_seen=kernel, boot_marker_seen=marker, gui_marker_seen=gui)
                             record_gui_diagnostics(report, serial)
-                            ready = kernel and marker and (gui or not args.require_gui)
-                            if ready and after is None:
-                                after = time.monotonic()
-                                print('PASS: expected kernel and guest ' + ('GUI and boot markers' if args.require_gui else 'boot marker'), flush=True)
-                                if args.after_boot is not None:
-                                    deadline = min(deadline, after + args.after_boot)
+                            ready = kernel and marker and gui and not report['llvmpipe_segfaults']
+                            if kernel and marker and not announced_boot:
+                                announced_boot = True
+                                print('Guest boot marker received', flush=True)
                                 try:
                                     capture(qmp, out, 'boot-marker')
                                 except (QMPError, ValueError, OSError) as exc:
                                     report['boot_marker_capture_error'] = str(exc)
+                            # Never retain success from an old screenshot after a later
+                            # failed capture, inactive output or missing guest marker.
+                            report['post_gui_capture'] = False
+                            report['frame_usable'] = False
                             try:
                                 report['screenshot_size'] = capture(qmp, out, 'screen')
                                 if kernel and marker:
                                     report['post_boot_capture'] = True
-                                if ready and gui:
-                                    report['post_gui_capture'] = True
                                 report['frame_nonuniform'] = nonuniform_frame(out / 'screen.ppm', report['screenshot_size'])
+                                report['frame_signal'] = frame_signal(out / 'screen.ppm', report['screenshot_size'])
+                                report['frame_usable'] = report['frame_signal']['usable']
+                                report['post_gui_capture'] = bool(ready and report['frame_usable'])
                                 report.pop('screenshot_error', None)
                             except (QMPError, ValueError, OSError) as exc:
                                 report['screenshot_error'] = str(exc)
+                                report['frame_nonuniform'] = False
+                            good_frames = good_frames + 1 if report['post_gui_capture'] else 0
+                            report['consecutive_gui_frames'] = good_frames
+                            # Start the short observation window only after two usable
+                            # post-GUI captures. If output disappears, continue until
+                            # the original deadline rather than publish a blank screen.
+                            observed = (good_frames >= 2) if args.require_gui else (kernel and marker)
+                            if observed and after is None:
+                                after = time.monotonic()
+                                print('Guest ready: ' + ('two usable post-GUI frames' if args.require_gui else 'boot marker'), flush=True)
+                                if args.after_boot is not None:
+                                    deadline = min(hard_deadline, after + args.after_boot)
+                            elif args.require_gui and good_frames == 0 and after is not None:
+                                after = None
+                                deadline = hard_deadline
                             if args.require_gui and report['gui_failed'] and report['gui_diagnostics_complete']:
                                 print('FAIL: guest GUI probe failed; diagnostics saved', flush=True)
                                 break
@@ -722,7 +786,7 @@ def main(argv=None):
         base.mkdir(parents=True, exist_ok=True)
         out = pathlib.Path(tempfile.mkdtemp(prefix='run-', dir=base))
     report = {'expected_kernel': a.expect or KERNEL, 'kernel_seen': False, 'boot_marker_seen': False, 'vm_running': False,
-              'desktop_verified': False, 'gui_failed': False, 'gui_diagnostics_complete': False, 'llvmpipe_segfaults': 0, 'frame_nonuniform': False, 'gui_marker_seen': False, 'post_gui_capture': False, 'require_gui': a.require_gui, 'post_boot_capture': False, 'topology': 'single virtual SD image, IA32 UEFI, not physical Miix/rEFInd split boot'}
+              'desktop_verified': False, 'gui_failed': False, 'gui_diagnostics_complete': False, 'llvmpipe_segfaults': 0, 'frame_nonuniform': False, 'frame_usable': False, 'consecutive_gui_frames': 0, 'gui_marker_seen': False, 'post_gui_capture': False, 'require_gui': a.require_gui, 'post_boot_capture': False, 'topology': 'single virtual SD image, IA32 UEFI, not physical Miix/rEFInd split boot'}
     try:
         run_vm(a, out, report)
     except KeyboardInterrupt:
@@ -732,12 +796,12 @@ def main(argv=None):
     finally:
         report['screenshot_saved'] = (out / 'screen.png').is_file()
         report['boot_ok'] = bool(report['kernel_seen'] and report['boot_marker_seen'])
-        report['gui_ready'] = bool(report['gui_marker_seen'] and not report['gui_failed'] and not report['llvmpipe_segfaults'] and report['post_gui_capture'] and report['frame_nonuniform'] and report['screenshot_saved'] and report['boot_ok'])
+        report['gui_ready'] = bool(report['gui_marker_seen'] and not report['gui_failed'] and not report['llvmpipe_segfaults'] and report['post_gui_capture'] and report['frame_nonuniform'] and report['frame_usable'] and report['consecutive_gui_frames'] >= 2 and report['screenshot_saved'] and report['boot_ok'])
         premature_exit = report.get('qemu_exit_before_cleanup') is not None
         report['result'] = 'ERROR' if report.get('error') or report.get('interrupted') or premature_exit else ('PASS' if report['boot_ok'] and report['screenshot_saved'] and report['post_boot_capture'] and (not a.require_gui or report['gui_ready']) else 'INCONCLUSIVE')
         (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
         print(json.dumps(report, indent=2))
-        print('Results:', out, '\nInspect screen.png manually: GUI PASS verifies shell readiness and framebuffer capture, not visual layout.' if a.require_gui else '\nInspect screen.png manually: boot-only PASS does not verify desktop.')
+        print('Results:', out, '\nInspect screen.png manually: GUI PASS requires guest readiness and repeated content-bearing frames; inspect layout manually.' if a.require_gui else '\nInspect screen.png manually: boot-only PASS does not verify desktop.')
     return 0 if report['result'] == 'PASS' else 2
 
 

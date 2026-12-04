@@ -130,3 +130,14 @@ For v0.6.3, the portable TCG CPU defaults to Westmere (no AVX); use
 Use `--vga std` or `--vga virtio` to compare display adapters. The strict
 GUI gate rejects a reported GUI failure, llvmpipe segfaults and an entirely
 uniform final screenshot; human visual inspection is still required.
+
+### GUI capture regression (build 47421104465)
+
+The strict gate now accepts an exact guest marker following the serial getty's
+`tabletos login:` prompt. It requires two consecutive content-bearing captures,
+rejects sparse/inactive output placeholders, and starts the short observation
+window only when there is actual frame content. The report contains
+`frame_signal`, `frame_usable` and `consecutive_gui_frames`. This is a conservative
+heuristic, not a visual verification of the full UI. The VM-only guest probe
+disables idle blanking and records display state; physical power settings are
+unchanged. Kernel cache keys and compilation are unchanged.

@@ -22,14 +22,40 @@ probe(){
   as_tablet busctl --user --auto-start=no --timeout=5s call org.gnome.Shell.Screenshot /org/gnome/Shell/Screenshot org.freedesktop.DBus.Peer Ping >/dev/null || return 1
   printf '%s\n' "$pid"
 }
+# Prevent idle blanking in disposable VMs only. The physical tablet keeps
+# its normal screen-lock and power policies. A failed setting is logged,
+# not interpreted as successful GUI readiness.
+idle_configured=0
+configure_vm_display(){
+  [[ -S $runtime/bus ]] || return 1
+  as_tablet gsettings set org.gnome.desktop.session idle-delay 0 || return 1
+  [[ $(as_tablet gsettings get org.gnome.desktop.session idle-delay) == 'uint32 0' ]] || return 1
+  as_tablet gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type nothing || true
+  as_tablet gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type nothing || true
+}
+output_report(){
+  echo '=== VM display state ==='
+  for connector in /sys/class/drm/card*-*/status; do
+    [[ -r $connector ]] || continue
+    printf '%s: ' "${connector%/status}"
+    cat "$connector"
+    cat "${connector%/status}/enabled" 2>/dev/null || true
+  done
+  as_tablet gsettings get org.gnome.desktop.session idle-delay || true
+  as_tablet busctl --user --auto-start=no --timeout=5s call org.gnome.ScreenSaver /org/gnome/ScreenSaver org.gnome.ScreenSaver GetActive || true
+}
 # Require the same live shell in two consecutive checks. This is not a visual
 # assertion about the exact screen; Virtual Lab captures the real framebuffer.
 end=$((SECONDS+210)); last=''; stable=0
 while ((SECONDS < end)); do
+  if ((idle_configured == 0)) && configure_vm_display >/dev/null 2>&1; then
+    idle_configured=1
+  fi
   if pid=$(probe 2>/dev/null); then
     if [[ $pid == "$last" ]]; then stable=$((stable+1)); else stable=1; last=$pid; fi
     if ((stable >= 2)); then
-      printf 'TABLETOS_GUI_OK\n' > /dev/ttyS0
+      # Separate the marker from an unterminated serial-getty login prompt.
+      { printf '\n'; output_report; printf '\nTABLETOS_GUI_OK\n'; } > /dev/ttyS0 2>&1
       echo 'TabletOS GUI probe passed: Phosh, Wayland output, live D-Bus and active VT7'
       exit 0
     fi
@@ -41,7 +67,8 @@ while ((SECONDS < end)); do
   sleep 5
 done
 {
-  echo TABLETOS_GUI_FAILED
+  printf '\nTABLETOS_GUI_FAILED\n'
+  output_report
   echo '=== kernel and renderer ==='
   uname -a
   grep -m1 '^flags' /proc/cpuinfo || true
