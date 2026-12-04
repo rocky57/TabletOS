@@ -17,6 +17,78 @@ static class Checks {
     public static bool IsHash(string? s)=>s!=null && Regex.IsMatch(s,"^[a-f0-9]{64}$");
     public static readonly JsonSerializerOptions Json=new(){PropertyNameCaseInsensitive=true};
     public static string ReadUtf8(byte[] bytes)=>new UTF8Encoding(false,true).GetString(bytes);
+    public static string CompatLoaderName(string slot) {
+        Require(Regex.IsMatch(slot,@"^[0-9a-f-]{36}-[A-Za-z0-9.+~_-]{1,100}$"),"Invalid boot slot");
+        return Hash(Encoding.ASCII.GetBytes(slot))[..8].ToUpperInvariant()+".EFI";
+    }
+    public static string RenderCompatRefind(string old,string slot,Guid? espGuid) {
+        var name=CompatLoaderName(slot);
+        var original=RenderRefind(old,slot); // retain the existing boot slot and its legacy stanza
+        var nl=original.Contains("\r\n")?"\r\n":"\n";
+        var begin="# BEGIN TABLETOS-COMPAT "+slot;var end="# END TABLETOS-COMPAT "+slot;
+        var lines=new List<string>{begin,$"menuentry \"TabletOS Miix (compat {name[..8]})\" {{"};
+        if(espGuid is Guid guid&&guid!=Guid.Empty)lines.Add("    volume "+guid.ToString("D"));
+        lines.AddRange(new[]{@"    loader \EFI\TOSBOOT\"+name,"    ostype Linux","}",end});
+        var entry=string.Join(nl,lines)+nl;
+        if(original.Contains(begin)||original.Contains(end)){
+            Require(original.Contains(entry)&&Regex.Matches(original,Regex.Escape(begin)).Count==1&&Regex.Matches(original,Regex.Escape(end)).Count==1,"Conflicting existing TabletOS compatibility entry");return original;
+        }
+        return original+(original.EndsWith(nl)?"":nl)+nl+entry;
+    }
+    public static string RepairLoaderName(string slot) => "R"+CompatLoaderName(slot)[..7]+".EFI";
+    static string ManagedBlock(string text,string begin,string end) {
+        var b=Regex.Matches(text,@"(?m)^"+Regex.Escape(begin)+@"\r?$");
+        var e=Regex.Matches(text,@"(?m)^"+Regex.Escape(end)+@"\r?$");
+        if(b.Count==0&&e.Count==0)return "";
+        Require(b.Count==1&&e.Count==1&&b[0].Index<e[0].Index,"Conflicting TabletOS markers. No EFI changes.");
+        int last=e[0].Index+e[0].Length;
+        if(last<text.Length&&text[last]=='\n')last++;
+        return text[b[0].Index..last];
+    }
+    public static string RenderRepairRefind(string old,string slot,Guid? espGuid) {
+        var name=RepairLoaderName(slot);
+        Require(!old.Contains('\0'),"Invalid rEFInd config encoding");
+        var nl=old.Contains("\r\n")?"\r\n":"\n";
+        var legacyBegin="# BEGIN TABLETOS "+slot;var legacyEnd="# END TABLETOS "+slot;
+        var compatBegin="# BEGIN TABLETOS-COMPAT "+slot;var compatEnd="# END TABLETOS-COMPAT "+slot;
+        var repairBegin="# BEGIN TABLETOS-REPAIR "+slot;var repairEnd="# END TABLETOS-REPAIR "+slot;
+        var legacy=ManagedBlock(old,legacyBegin,legacyEnd);
+        var compat=ManagedBlock(old,compatBegin,compatEnd);
+        var repair=ManagedBlock(old,repairBegin,repairEnd);
+        string legacyExpected=ManagedBlock(RenderRefind("",slot),legacyBegin,legacyEnd).Replace("\n",nl);
+        string compatExpected(Guid? g)=>ManagedBlock(RenderCompatRefind("",slot,g),compatBegin,compatEnd).Replace("\n",nl);
+        Require(legacy.Length==0||legacy==legacyExpected,"Modified legacy TabletOS entry; no EFI changes.");
+        Require(compat.Length==0||compat==compatExpected(espGuid)||compat==compatExpected(null),"Modified compatibility entry; no EFI changes.");
+        var lines=new List<string>{repairBegin,$"menuentry \"TabletOS Miix (repair {name[..8]})\" {{"};
+        if(espGuid is Guid guid&&guid!=Guid.Empty)lines.Add("    volume "+guid.ToString("D"));
+        lines.AddRange(new[]{@"    loader \EFI\TOSBOOT\"+name,"    ostype Linux","}",repairEnd});
+        string entry=string.Join(nl,lines)+nl;
+        Require(repair.Length==0||repair==entry,"Modified repair entry; no EFI changes.");
+        // Replace only managed exact stanzas for this slot; never touch other entries.
+        if(legacy.Length>0)old=old.Replace(legacy,"",StringComparison.Ordinal);
+        if(compat.Length>0)old=old.Replace(compat,"",StringComparison.Ordinal);
+        if(repair.Length>0)return old;
+        // Reuse the established scanfor normalization without leaving a legacy stanza.
+        string normalized=RenderRefind(old,slot);
+        string generated=ManagedBlock(normalized,legacyBegin,legacyEnd);
+        Require(generated==legacyExpected,"Unexpected generated legacy entry");
+        return normalized.Replace(generated,entry,StringComparison.Ordinal);
+    }
+    public static void VerifyIa32Loader(Stream loader) {
+        // A PE/COFF EFI application, not simply an MZ file or arbitrary IA32 executable.
+        // Read a bounded prefix, as rEFInd does. Reject truncated optional headers.
+        var b=new byte[4096];int read=0;
+        while(read<b.Length){int n=loader.Read(b,read,b.Length-read);if(n==0)break;read+=n;}
+        Require(read>=512&&b[0]==77&&b[1]==90,"Truncated or invalid EFI loader");
+        int off=BitConverter.ToInt32(b,60);
+        Require(off>=64&&off<=read-94,"PE header outside readable EFI prefix");
+        Require(b.AsSpan(off,6).SequenceEqual(new byte[]{80,69,0,0,76,1}),"Expected IA32 GRUB");
+        int optional=off+24;int length=BitConverter.ToUInt16(b,off+20);
+        Require(length>=70&&length<=read-optional&&BitConverter.ToUInt16(b,optional)==0x10b&&BitConverter.ToUInt16(b,optional+68)==10,"Expected PE32 EFI application subsystem");
+    }
+    public static void VerifyLoaderFile(string path,string expected) {
+        using var s=File.OpenRead(path);Require(Hash(s)==expected,"Compatibility loader checksum mismatch: "+path);s.Position=0;VerifyIa32Loader(s);
+    }
     public static string RenderRefind(string old,string slot) {
         Require(Regex.IsMatch(slot,@"^[0-9a-f-]{36}-[A-Za-z0-9.+~_-]{1,100}$"),"Invalid boot slot");
         Require(!old.Contains('\0'),"Invalid rEFInd config encoding");
@@ -60,7 +132,7 @@ sealed class Package : IDisposable {
         Checks.Require(Checks.ReadUtf8(ReadSmall("root-uuid.txt")).Trim()==M.RootUuid&&Checks.ReadUtf8(ReadSmall("internal-efi-kit/slot.txt")).Trim()==M.Slot,"UUID/slot mismatch");
         Checks.Require(Checks.ReadUtf8(ReadSmall(Kit+"loader.sha256")).Trim()==M.Files[Kit+"grubia32.efi"].Sha256,"Bootloader checksum mismatch");
         var slotHash=Checks.Hash(Encoding.ASCII.GetBytes(M.Files[Kit+"vmlinuz"].Sha256+"\n"+M.Files[Kit+"initrd.img"].Sha256+"\n"));Checks.Require(M.Slot.EndsWith("-"+slotHash[..12],StringComparison.Ordinal),"Slot checksum mismatch");
-        using(var loader=Open(Kit+"grubia32.efi")){var b=new byte[64];loader.ReadExactly(b);int off=BitConverter.ToInt32(b,60);Checks.Require(b[0]==77&&b[1]==90&&off>=64&&off<1024*1024,"Invalid PE header"); Skip(loader,off-64);var pe=new byte[6];loader.ReadExactly(pe);Checks.Require(pe.SequenceEqual(new byte[]{80,69,0,0,76,1}),"Expected IA32 GRUB");}
+        using(var loader=Open(Kit+"grubia32.efi")){Checks.VerifyIa32Loader(loader);}
     }
     public void Validate(Action<string> log) {
         ValidateBootKit(log);
@@ -103,7 +175,7 @@ static class GitHub {
         return (v,run,attempt);
     }
     public static async Task Download(string dest,Action<string> log){
-        using var client=new HttpClient{Timeout=TimeSpan.FromHours(2)};client.DefaultRequestHeaders.UserAgent.ParseAdd("TabletOS-Installer/0.5.5");
+        using var client=new HttpClient{Timeout=TimeSpan.FromHours(2)};client.DefaultRequestHeaders.UserAgent.ParseAdd("TabletOS-Installer/0.5.7");
         string? tag=null;
         (Version Version,long Run,long Attempt)? best=null;
         for(int page=1;page<=10;page++){

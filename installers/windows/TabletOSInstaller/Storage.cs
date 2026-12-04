@@ -16,7 +16,7 @@ record Disk(int Number,string Name,string Serial,string Unique,string Path,strin
 }
 // Physical identity of a mounted volume; independent of Storage provider drive letters.
 readonly record struct VolumeExtent(uint DiskNumber,long Offset,long Length);
-record EspIdentity(int Number,bool IsSystem,string Type,string Bus,bool DiskSystem,long Size,long Offset,int WindowsDiskNumber,bool DiskBoot,bool DiskReadOnly,bool DiskOffline);
+record EspIdentity(int Number,bool IsSystem,string Type,string Bus,bool DiskSystem,long Size,long Offset,int WindowsDiskNumber,bool DiskBoot,bool DiskReadOnly,bool DiskOffline,string? PartitionGuid=null);
 static class Shell {
     public static bool Admin=>new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
     public static string SystemExe(string path)=>System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),Environment.Is64BitOperatingSystem&&!Environment.Is64BitProcess?"Sysnative":"System32",path);
@@ -74,14 +74,14 @@ $p=$matches[0]; $d=Get-Disk -Number $n -ErrorAction Stop
 # The Windows OS volume is independently resolved, not inferred from the SD bus or disk index.
 $windows=@(Get-Partition -DriveLetter ($env:SystemDrive.TrimEnd(':')) -ErrorAction Stop)
 if($windows.Count -ne 1 -or $null -eq $windows[0].DiskNumber){throw 'Cannot uniquely resolve the Windows OS disk'}
-[pscustomobject]@{Number=[int]$d.Number;IsSystem=[bool]$p.IsSystem;Type=[string]$p.GptType;Bus=[string]$d.BusType;DiskSystem=[bool]$d.IsSystem;Size=[long]$p.Size;Offset=[long]$p.Offset;WindowsDiskNumber=[int]$windows[0].DiskNumber;DiskBoot=[bool]$d.IsBoot;DiskReadOnly=[bool]$d.IsReadOnly;DiskOffline=[bool]$d.IsOffline} | ConvertTo-Json -Compress
+[pscustomobject]@{Number=[int]$d.Number;IsSystem=[bool]$p.IsSystem;Type=[string]$p.GptType;Bus=[string]$d.BusType;DiskSystem=[bool]$d.IsSystem;Size=[long]$p.Size;Offset=[long]$p.Offset;WindowsDiskNumber=[int]$windows[0].DiskNumber;DiskBoot=[bool]$d.IsBoot;DiskReadOnly=[bool]$d.IsReadOnly;DiskOffline=[bool]$d.IsOffline;PartitionGuid=[string]$p.Guid} | ConvertTo-Json -Compress
 """;
         var culture=System.Globalization.CultureInfo.InvariantCulture;
         return cmd.Replace("__DISK__",extent.DiskNumber.ToString(culture)).Replace("__OFFSET__",extent.Offset.ToString(culture));
     }
     internal static EspIdentity ParseEspIdentity(string json)=>JsonSerializer.Deserialize<EspIdentity>(json,Checks.Json)??throw new IOException("No EFI identity returned");
     internal static string EspDetails(VolumeExtent extent,EspIdentity esp,VolumeExtent windows,int selectedNumber)=>
-        $"disk={esp.Number}; nativeESP={extent.DiskNumber}; windowsDisk={esp.WindowsDiskNumber}; nativeWindows={windows.DiskNumber}; selectedSD={selectedNumber}; bus={esp.Bus}; partitionSystem={esp.IsSystem}; diskSystem={esp.DiskSystem}; diskBoot={esp.DiskBoot}; readOnly={esp.DiskReadOnly}; offline={esp.DiskOffline}; type={esp.Type}; offset={esp.Offset}/{extent.Offset}; size={esp.Size}/{extent.Length}; windowsOffset={windows.Offset}; windowsSize={windows.Length}";
+        $"disk={esp.Number}; nativeESP={extent.DiskNumber}; windowsDisk={esp.WindowsDiskNumber}; nativeWindows={windows.DiskNumber}; selectedSD={selectedNumber}; bus={esp.Bus}; partitionSystem={esp.IsSystem}; diskSystem={esp.DiskSystem}; diskBoot={esp.DiskBoot}; readOnly={esp.DiskReadOnly}; offline={esp.DiskOffline}; type={esp.Type}; offset={esp.Offset}/{extent.Offset}; size={esp.Size}/{extent.Length}; windowsOffset={windows.Offset}; windowsSize={windows.Length}; espGuid={esp.PartitionGuid}";
     internal static void RequireInternalEsp(VolumeExtent extent,EspIdentity esp,int selectedNumber,VolumeExtent windows){
         // The caller has mounted the active ESP using mountvol /s, checked the exact Miix model,
         // and independently resolved the physical Windows OS volume via Win32.

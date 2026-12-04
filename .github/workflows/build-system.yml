@@ -73,6 +73,8 @@ jobs:
         run: bash devices/lenovo-miix-300-10iby/boot/test-uefi.sh "$RUNNER_TEMP/miix-image/TabletOS-Miix300-v0.4-SD.img" "$RUNNER_TEMP/boot-logs"
       - name: Test internal IA32 EFI plus separate SD root
         run: bash devices/lenovo-miix-300-10iby/boot/test-split-boot.sh "$RUNNER_TEMP/miix-split-test" "$RUNNER_TEMP/boot-logs"
+      - name: Test actual IA32 rEFInd and short repair GRUB alias
+        run: bash devices/lenovo-miix-300-10iby/boot/test-refind-boot.sh "$RUNNER_TEMP/miix-split-test" "$RUNNER_TEMP/miix-image/internal-efi-kit" "$RUNNER_TEMP/boot-logs"
       - name: Compress image after boot tests pass
         run: |
           cd "$RUNNER_TEMP/miix-image"
@@ -153,6 +155,6 @@ jobs:
           tag: ${{ steps.release.outputs.tag }}
           release_title: ${{ steps.release.outputs.title }}
         run: |
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "$release_title" --notes "Experimental build: three QEMU boot checks passed; physical Miix not validated. Use TabletOS Windows Installer 0.5.3+ to download and join the verified public parts. No token needed."
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "$release_title" --notes "Experimental build: four QEMU boot checks passed; physical Miix not validated. Use TabletOS Windows Installer 0.5.3+ to download and join the verified public parts. No token needed."
           gh release upload "$tag" "$RUNNER_TEMP/miix-release/"* --repo "$GITHUB_REPOSITORY"
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false

@@ -1,6 +1,6 @@
-# TabletOS Windows Installer v0.5.5 (development preview)
+# TabletOS Windows Installer v0.5.7 (development preview)
 
-Windows installer component 0.5.5; image format remains 0.4.0 (image release 0.5.3) (Debian 13, Phosh,
+Windows installer component 0.5.7; image format remains 0.4.0 (image release 0.5.3) (Debian 13, Phosh,
 packaged kernel, split-boot). The monorepo's existing workflows and Linux installer
 remain available. No change to Android images or camera drivers. Requires a NEW
 successful `build-system.yml` run containing `WINDOWS-INSTALLER.json` after the
@@ -9,8 +9,8 @@ three QEMU tests. Older artifacts without that manifest are rejected.
 ## Windows
 
 Download the corresponding artifact from `build-windows-installer.yml`:
-`TabletOS-Installer-v0.5.5-win-x64` for 64-bit Windows or
-`TabletOS-Installer-v0.5.5-win-x86` for 32-bit Windows (check Settings > System > About,
+`TabletOS-Installer-v0.5.7-win-x64` for 64-bit Windows or
+`TabletOS-Installer-v0.5.7-win-x86` for 32-bit Windows (check Settings > System > About,
 not the UEFI bitness). Extract the ZIP. `TabletOS-Installer.exe` is a self-contained
 .NET 10 WinForms application; no WSL or Linux required. Windows 10 support for modern
 .NET depends on the Windows release (supported LTSC/Enterprise releases; other builds
@@ -137,3 +137,10 @@ Use **Refresh disks**, select the already-written spare microSD, then **Check Mi
 **Check installer update** looks for a newer published installer release in the public `rocky57/TabletOS` repository (including tested prereleases). It selects the Windows architecture, checks file size and SHA256 against `SHA256SUMS` and the GitHub asset digest when available, verifies PE architecture, and saves a new EXE. Same/older versions, incorrect architecture, missing/duplicate checksum and partial downloads are rejected. Close the old installer and run the new file manually; the running EXE is never replaced or launched automatically. The installer is unsigned, and HTTPS and release checksums are not an independent publisher signature. This update feature does not update the Linux image or modify EFI. The system version and existing Linux OTA remain 0.5.3.
 
 Windows CI must compile both EXEs and pass the packaged self-tests before publication. Physical Miix testing is still required.
+
+## Windows installer 0.5.6: short rEFInd compatibility path
+
+For an existing, matching SD, run Add to Miix rEFInd again. The installer preserves the old boot kit and entry and adds a separately verified copy of the same IA32 GRUB binary at `EFI/TOSBOOT/<8-hex>.EFI`. This keeps the original embedded GRUB paths and does not duplicate the kernel or initramfs. The new manual menu entry selects the actual ESP GPT partition GUID when Storage exposes it, or defaults to rEFInd's own volume when unavailable. The short alias is never overwritten if its contents differ. No SD writes, no full EXT4 scan, and no new NVRAM entry. Select **TabletOS Miix (compat ...)** in rEFInd. This is a compatibility workaround, not a confirmed root cause or hardware fix. If it still fails, report the exact rEFInd menu entry and error; the existing Windows and Ubuntu remain untouched. Windows compilation and physical-device tests are required.
+
+## Windows installer 0.5.7: boot repair
+For the existing matching SD and ZIP, use **Add / Repair TabletOS Boot**. The repair uses `EFI/TOSBOOT/R<7-hex>.EFI` and the GPT ESP GUID when available, removes only exact legacy/compatibility stanzas for this slot, and keeps other OS entries and backups. It tolerates a missing or invalid original GRUB when the remaining slot files match the ZIP. A damaged or colliding repair alias is rejected rather than overwritten. Full SD rewrite is unnecessary. The image remains 0.5.3. CI adds a real IA32 rEFInd chainloading smoke test using an equivalent generated menu stanza. Physical testing is still required.

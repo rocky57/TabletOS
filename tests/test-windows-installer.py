@@ -24,7 +24,7 @@ class ManifestTests(unittest.TestCase):
     def test_destructive_boundaries(self):
         s=(R/'installers/windows/TabletOSInstaller/Storage.cs').read_text();self.assertIn('!Boot&&!System&&!ReadOnly&&!Offline&&!Protected',s);self.assertIn('Bus=="USB"||Bus=="SD"',s);self.assertLess(s.index('0x90018'),s.index('0x90020'));self.assertIn('Read-back failed',s)
         p=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text();write=p[p.index('void Write(){'):p.index('void InstallRefind(){')];self.assertNotIn('.Validate(',write);self.assertLess(write.index('Shell.Recheck(d)'),write.index('TypedConfirm(d)){Append'));self.assertLess(write.index('TypedConfirm(d)'),write.index('new LockedDisk(d,true'));self.assertNotIn('"flash",',p);self.assertNotIn('"unlock",',p)
-        r=(R/'installers/windows/TabletOSInstaller/Refind.cs').read_text();self.assertLess(r.index('var (extent,windows)=Inspect(letter,selected,log)'),r.index('card.CheckRootIdentity(p,log)'));self.assertLess(r.index('card.CheckRootIdentity(p,log)'),r.index('if(!confirm('));self.assertLess(r.index('if(!confirm('),r.index('WriteNew(saved,old)'))
+        r=(R/'installers/windows/TabletOSInstaller/Refind.cs').read_text();self.assertLess(r.index('var (extent,windows,espGuid)=Inspect(letter,selected,log)'),r.index('card.CheckRootIdentity(p,log)'));self.assertLess(r.index('card.CheckRootIdentity(p,log)'),r.index('if(!confirm('));self.assertLess(r.index('if(!confirm('),r.index('WriteNew(saved,old)'))
     def test_native_disk_io_regression(self):
         storage=(R/'installers/windows/TabletOSInstaller/Storage.cs').read_text();program=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text();refind=(R/'installers/windows/TabletOSInstaller/Refind.cs').read_text()
         for x in ('VirtualAlloc(IntPtr.Zero','VirtualFree(buffer','ReadFile(SafeFileHandle h,IntPtr buffer','WriteFile(SafeFileHandle h,IntPtr buffer','Math.Min(size,last)','Marshal.Copy(IntPtr.Add(buffer,skip),dest,0,count)','ReadAt(start+pos,b,n)','read(512,g,g.Length)','read(1024,entries,entries.Length)','read(r.RootOffset+1024,sb,sb.Length)','e.NativeErrorCode==87','const int small=64*1024','Disk read failed at offset'):
@@ -32,7 +32,7 @@ class ManifestTests(unittest.TestCase):
         self.assertIn('handle.ProbeRead()',program)
         for case in ('GPT header aligned read window','partial physical tail bounded','native pointer page aligned','logical-sector fallback after Win32 87','persistent read failure remains fatal','aligned write buffer preserves exact data and length'):
             self.assertIn(case,program)
-        self.assertLess(refind.index('var (extent,windows)=Inspect(letter,selected,log)'),refind.index('card.CheckRootIdentity(p,log)'));self.assertLess(refind.index('card.CheckRootIdentity(p,log)'),refind.index('WriteNew(saved,old)'))
+        self.assertLess(refind.index('var (extent,windows,espGuid)=Inspect(letter,selected,log)'),refind.index('card.CheckRootIdentity(p,log)'));self.assertLess(refind.index('card.CheckRootIdentity(p,log)'),refind.index('WriteNew(saved,old)'))
     def test_hidden_esp_native_identity(self):
         r=(R/'installers/windows/TabletOSInstaller/Refind.cs').read_text();s=(R/'installers/windows/TabletOSInstaller/Storage.cs').read_text();p=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text()
         self.assertNotIn('$p=Get-Partition -DriveLetter',r)
@@ -45,8 +45,8 @@ class ManifestTests(unittest.TestCase):
             self.assertIn(x,p)
     def test_installer_version_and_publication(self):
         workflow=(R/'.github/workflows/build-windows-installer.yml').read_text();program=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text();project=(R/'installers/windows/TabletOSInstaller/TabletOSInstaller.csproj').read_text()
-        self.assertIn('<Version>0.5.5</Version>',project);self.assertIn('Installer 0.5.5',program)
-        self.assertIn('installer-v0.5.5-',workflow);self.assertIn('TabletOS-Installer-v0.5.5-win-$arch.exe',workflow)
+        self.assertIn('<Version>0.5.7</Version>',project);self.assertIn('Installer 0.5.7',program)
+        self.assertIn('installer-v0.5.7-',workflow);self.assertIn('TabletOS-Installer-v0.5.7-win-$arch.exe',workflow)
         self.assertIn('needs: windows',workflow)
     def test_internal_emmc_reported_as_sd(self):
         storage=(R/'installers/windows/TabletOSInstaller/Storage.cs').read_text();program=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text();refind=(R/'installers/windows/TabletOSInstaller/Refind.cs').read_text()
@@ -60,7 +60,7 @@ class ManifestTests(unittest.TestCase):
         self.assertIn('LockedDisk.WindowsVolumeExtent()',refind)
         self.assertIn('CheckBootFiles(Path.Combine(mount,"EFI"))',refind)
         self.assertIn('Refind.Probe(d,Append)',program)
-        self.assertLess(refind.index('Shell.RequireInternalEsp(extent,esp,selected.Number,windows)'),refind.index('return (extent,windows)'))
+        self.assertLess(refind.index('Shell.RequireInternalEsp(extent,esp,selected.Number,windows)'),refind.index('return (extent,windows,espGuid)'))
         self.assertLess(refind.index('var after=Inspect(letter,selected,log)'),refind.index('WriteNew(saved,old)'))
         self.assertIn('!Boot&&!System&&!ReadOnly&&!Offline&&!Protected',storage)
         for token in ('Miix internal eMMC reported as SD accepted on Windows disk','internal eMMC reported as SD is NEVER eligible for raw image write','other SD disk rejected even with forged system flags','WindowsDiskNumber=9','DiskBoot=false','DiskReadOnly=true','DiskOffline=true','missing Storage boot flags accepted only with independent native Windows extent','wrong/overlapping native Windows extent rejected even with advisory flags'):
@@ -87,6 +87,16 @@ class ManifestTests(unittest.TestCase):
             self.assertNotIn(token,u)
         self.assertIn('Check installer update',p);self.assertIn('InstallerUpdates.SelfTest(Test)',p);self.assertIn('Environment.Is64BitOperatingSystem?"x64":"x86"',p);self.assertIn('await InstallerUpdates.Download(client,update,dest,Append)',p)
         self.assertIn('Check Miix EFI',p)
+    def test_short_refind_compatibility_entry(self):
+        r=(R/'installers/windows/TabletOSInstaller/Refind.cs').read_text();s=(R/'installers/windows/TabletOSInstaller/Storage.cs').read_text();p=(R/'installers/windows/TabletOSInstaller/Package.cs').read_text();t=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text()
+        for token in ('CompatLoaderName','RenderCompatRefind','TABLETOS-COMPAT','volume '+ '"+guid.ToString','TOSBOOT','RenderRefind(old,slot)','Conflicting existing TabletOS compatibility entry'):
+            self.assertIn(token,p)
+        for token in ('PartitionGuid=[string]$p.Guid','string? PartitionGuid=null'):self.assertIn(token,s)
+        for token in ('aliasExists&&old.SequenceEqual(next)','Checks.VerifyLoaderFile(alias,','CopyVerified(p,"grubia32.efi",stagedAlias)','File.Move(stagedAlias,alias)','after.EspGuid==espGuid','Checks.VerifyLoaderFile(alias,p.M.Files','Select TabletOS Miix (repair ...)'):
+            self.assertIn(token,r)
+        self.assertLess(r.index('WriteNew(saved,old)'),r.index('File.Move(stagedAlias,alias)'));self.assertLess(r.rindex('Checks.VerifyLoaderFile(alias,p.M.Files'),r.index('File.Move(tmp,conf,true)'))
+        self.assertNotIn('HashRange',r)
+        for token in ('short 8.3-compatible loader filename','compatibility stanza uses explicit ESP and short path','legacy config preserved and compatibility stanza idempotent','partial compatibility stanza rejected'):self.assertIn(token,t)
     def test_csharp_name_conflicts(self):
         p=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text()
         self.assertIn('void ValidatePackage(){',p)
@@ -97,4 +107,16 @@ class ManifestTests(unittest.TestCase):
         self.assertIn('using(var capturedImage=new MemoryStream())',p)
         self.assertIn('capturedImage.ToArray().SequenceEqual(image)',p)
         self.assertNotIn('public static int Run(string output)',p)
+    def test_repair_057(self):
+        r=(R/'installers/windows/TabletOSInstaller/Refind.cs').read_text();p=(R/'installers/windows/TabletOSInstaller/Package.cs').read_text();t=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text()
+        for token in ('RenderRepairRefind','RepairLoaderName','TABLETOS-REPAIR','VerifyIa32Loader','Modified legacy TabletOS entry','Modified compatibility entry'):
+            self.assertIn(token,p)
+        self.assertIn('Checks.RenderRepairRefind(Checks.ReadUtf8(old)',r)
+        self.assertIn('Legacy GRUB unavailable or invalid',r)
+        self.assertIn('Add / Repair TabletOS Boot',t)
+        self.assertIn('repair migrates both old entries',t)
+        self.assertIn('repair idempotent and preserves other entries',t)
+        self.assertIn('non EFI subsystem rejected',t)
+        self.assertLess(r.index('Checks.VerifyLoaderFile(stagedAlias'),r.index('File.Move(stagedAlias,alias)'))
+        w=(R/'.github/workflows/build-system.yml').read_text();self.assertLess(w.index('test-refind-boot.sh'),w.index('make_manifest.py" . raw'))
 if __name__=='__main__':unittest.main(verbosity=2)
