@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""Portable Virtual Lab tests: no QEMU, firmware, network or device writes."""
+import argparse
+import contextlib
+import hashlib
+import importlib.util
+import io
+import json
+from pathlib import Path
+import socket
+import struct
+import sys
+import tempfile
+import threading
+import unittest
+from unittest import mock
+import zipfile
+import zlib
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location('virtual_lab', ROOT / 'tools/TabletOS-VirtualLab.py')
+LAB = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(LAB)
+
+
+class LabTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.work = self.root / 'work'
+        self.work.mkdir()
+
+    def test_exact_kernel_and_marker(self):
+        good = 'Linux version ' + LAB.KERNEL + ' (gcc)\r\nTABLETOS_BOOT_OK\r\n'
+        self.assertEqual(LAB.boot_status(good, LAB.KERNEL), (True, True))
+        self.assertEqual(LAB.boot_status(good.replace(LAB.KERNEL, LAB.KERNEL+'-wrong'), LAB.KERNEL), (False, True))
+        self.assertEqual(LAB.boot_status(good.replace('TABLETOS_BOOT_OK', 'echo TABLETOS_BOOT_OK'), LAB.KERNEL), (True, False))
+
+    def test_raw_input_remains_original(self):
+        source = self.root / 'image.img'
+        source.write_bytes(b'raw sample')
+        self.assertEqual(LAB.extract_image(source, self.work), source.resolve())
+        self.assertEqual(source.read_bytes(), b'raw sample')
+        self.assertFalse(any(self.work.iterdir()))
+
+    def test_reject_directory(self):
+        with self.assertRaises(ValueError):
+            LAB.regular(self.work)
+
+    def zip(self, wrong=False, multiple=False):
+        p = self.root / 'release.zip'
+        data = b'raw test'
+        name = 'TabletOS.img'
+        with zipfile.ZipFile(p, 'w') as z:
+            z.writestr(name, data)
+            if multiple:
+                z.writestr('other.img', data)
+            z.writestr('WINDOWS-INSTALLER.json', json.dumps({'device': 'MIIX-300-10IBY', 'files': {name: {'size': len(data), 'sha256': ('0'*64 if wrong else hashlib.sha256(data).hexdigest())}}}))
+        return p, data
+
+    def test_verified_zip(self):
+        p, data = self.zip()
+        self.assertEqual(LAB.extract_image(p, self.work).read_bytes(), data)
+
+    def test_zip_digest_mismatch(self):
+        p, _ = self.zip(wrong=True)
+        with self.assertRaisesRegex(ValueError, 'checksum'):
+            LAB.extract_image(p, self.work)
+
+    def test_reject_multiple_images(self):
+        p, _ = self.zip(multiple=True)
+        with self.assertRaisesRegex(ValueError, 'exactly one'):
+            LAB.extract_image(p, self.work)
+
+    def test_zip_does_not_extract_traversal(self):
+        p = self.root / 'release.zip'
+        with zipfile.ZipFile(p, 'w') as z:
+            z.writestr('../../escaped.img', b'bytes')
+        target = LAB.extract_image(p, self.work)
+        self.assertEqual(target, self.work / 'input.img')
+        self.assertEqual(target.read_bytes(), b'bytes')
+        self.assertFalse((self.root / 'escaped.img').exists())
+
+    def parts(self):
+        p, data = self.zip()
+        b = p.read_bytes()
+        parts = []
+        for i, block in enumerate((b[:len(b)//2], b[len(b)//2:]), 1):
+            name = f'TabletOS-Miix.zip.part{i:03}'
+            (self.root / name).write_bytes(block)
+            parts.append({'name': name, 'size': len(block), 'sha256': hashlib.sha256(block).hexdigest()})
+        index = self.root / 'TabletOS-Miix-download.json'
+        index.write_text(json.dumps({'schema': 1, 'device': 'MIIX-300-10IBY', 'size': len(b), 'sha256': hashlib.sha256(b).hexdigest(), 'parts': parts}))
+        return index, data
+
+    def test_split_index(self):
+        index, data = self.parts()
+        self.assertEqual(LAB.extract_image(index, self.work).read_bytes(), data)
+
+    def test_split_corrupt_part(self):
+        index, _ = self.parts()
+        part = self.root / 'TabletOS-Miix.zip.part001'
+        b = part.read_bytes()
+        part.write_bytes(bytes([b[0]^1])+b[1:])
+        with self.assertRaisesRegex(ValueError, 'Part checksum'):
+            LAB.extract_image(index, self.work)
+
+    def test_split_wrong_order_or_name(self):
+        index, _ = self.parts()
+        j = json.loads(index.read_text())
+        j['parts'].reverse()
+        index.write_text(json.dumps(j))
+        with self.assertRaisesRegex(ValueError, 'Invalid ZIP part'):
+            LAB.extract_image(index, self.work)
+
+    def test_split_bad_full_hash(self):
+        index, _ = self.parts()
+        j = json.loads(index.read_text()); j['sha256'] = '0'*64
+        index.write_text(json.dumps(j))
+        with self.assertRaisesRegex(ValueError, 'Combined ZIP checksum'):
+            LAB.extract_image(index, self.work)
+
+    def test_firmware_pair_auto_companion(self):
+        code = self.root / 'OVMF32_CODE_4M.fd'; code.write_bytes(b'CODE')
+        vars_file = self.root / 'OVMF32_VARS_4M.fd'; vars_file.write_bytes(b'VARS')
+        self.assertEqual(LAB.firmware_paths(code, None), (code, vars_file))
+        vars_file.unlink()
+        with self.assertRaisesRegex(ValueError, 'matching'):
+            LAB.firmware_paths(code, None)
+
+    def test_vm_uses_overlay_and_copied_vars(self):
+        code = self.root / 'OVMF32_CODE_4M.fd'; code.write_bytes(b'CODE')
+        vars_file = self.root / 'OVMF32_VARS_4M.fd'; vars_file.write_bytes(b'VARS')
+        disk = self.work / 'overlay.qcow2'
+        cmd = LAB.vm_command('qemu', disk, code, vars_file, self.work, self.root, 12345, argparse.Namespace(accel='tcg', headless=True))
+        self.assertIn('if=none,id=sd,format=qcow2,file='+str(disk), cmd)
+        self.assertIn('virtio-blk-pci,drive=sd,bootindex=1', cmd)
+        self.assertIn('none', cmd[cmd.index('-nic')+1:cmd.index('-nic')+2])
+        self.assertIn('if=pflash,format=raw,readonly=on,file='+str(code), cmd)
+        self.assertIn('if=pflash,format=raw,file='+str(self.work/'vars.fd'), cmd)
+        self.assertEqual((self.work/'vars.fd').read_bytes(), vars_file.read_bytes())
+        (self.work/'vars.fd').write_bytes(b'changed')
+        self.assertEqual(vars_file.read_bytes(), b'VARS')
+        self.assertEqual(cmd[cmd.index('-m')+1], '2048')
+        self.assertEqual(cmd[cmd.index('-smp')+1], '4')
+        self.assertEqual(LAB.drive_path('a,b'), 'a,,b')
+
+    def test_real_png_encoding(self):
+        ppm = self.root/'s.ppm'; png = self.root/'s.png'
+        pixels = b'\x0a\x20\xff\xff\x00\x00'
+        ppm.write_bytes(b'P6\n# test\n2 1\n255\n'+pixels)
+        self.assertEqual(LAB.ppm_to_png(ppm, png), (2,1))
+        b = png.read_bytes(); self.assertEqual(b[:8], b'\x89PNG\r\n\x1a\n')
+        pos = 8; tags = []
+        while pos < len(b):
+            n = struct.unpack_from('>I', b, pos)[0]; tag = b[pos+4:pos+8]; data = b[pos+8:pos+8+n]
+            self.assertEqual(zlib.crc32(tag+data)&0xffffffff, struct.unpack_from('>I', b, pos+8+n)[0])
+            tags.append(tag)
+            if tag == b'IDAT': self.assertEqual(zlib.decompress(data), b'\x00'+pixels)
+            pos += n+12
+        self.assertEqual(tags, [b'IHDR',b'IDAT',b'IEND'])
+
+    def test_truncated_screenshot_not_valid(self):
+        ppm = self.root/'s.ppm'; png = self.root/'s.png'
+        ppm.write_bytes(b'P6\n2 1\n255\n\x00')
+        with self.assertRaisesRegex(ValueError, 'Incomplete'):
+            LAB.ppm_to_png(ppm, png)
+        self.assertFalse(png.exists())
+
+    def test_capture_qmp(self):
+        qmp = mock.Mock()
+        def dump(command, **args):
+            self.assertEqual(command, 'screendump')
+            Path(args['filename']).write_bytes(b'P6\n1 1\n255\n\x01\x02\x03')
+        qmp.call.side_effect = dump
+        self.assertEqual(LAB.capture(qmp, self.root, 'screen'), (1,1))
+        self.assertTrue((self.root/'screen.png').is_file())
+        self.assertFalse((self.root/'screen.partial.ppm').exists())
+
+    def test_qmp_handshake_event_and_command(self):
+        a, b = socket.socketpair()
+        self.addCleanup(a.close); self.addCleanup(b.close)
+        a.settimeout(3); b.settimeout(3)
+        requests = []
+        def server():
+            with b.makefile('rwb') as f:
+                f.write(b'{"QMP":{}}\n');f.flush()
+                requests.append(json.loads(f.readline()))
+                f.write(b'{"return":{}}\n');f.flush()
+                requests.append(json.loads(f.readline()))
+                f.write(b'{"event":"RESUME"}\n{"return":{"running":true}}\n');f.flush()
+        t = threading.Thread(target=server, daemon=True);t.start()
+        q = LAB.QMP(a)
+        try: self.assertEqual(q.call('query-status'), {'running':True})
+        finally: q.close();t.join(3)
+        self.assertEqual([x['execute'] for x in requests], ['qmp_capabilities','query-status'])
+
+    def test_missing_dependency_still_reported(self):
+        out = self.root/'out'
+        with mock.patch.object(LAB, 'run_vm', side_effect=RuntimeError('QEMU missing')), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(LAB.main(['unused.img','--output',str(out)]),2)
+        report = json.loads((out/'report.json').read_text())
+        self.assertEqual(report['result'],'ERROR');self.assertFalse(report['desktop_verified'])
+
+    def test_pass_requires_post_marker_capture(self):
+        def fake_run(a,out,r):
+            (out/'screen.png').write_bytes(b'fixture only')
+            r.update(kernel_seen=True,boot_marker_seen=True,post_boot_capture=False)
+        out = self.root/'out'
+        with mock.patch.object(LAB,'run_vm',side_effect=fake_run),contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(LAB.main(['unused.img','--output',str(out)]),2)
+        r = json.loads((out/'report.json').read_text()); self.assertTrue(r['boot_ok']);self.assertEqual(r['result'],'INCONCLUSIVE')
+
+    def test_pass_does_not_claim_desktop(self):
+        def fake_run(a,out,r):
+            (out/'screen.png').write_bytes(b'fixture only')
+            r.update(kernel_seen=True,boot_marker_seen=True,post_boot_capture=True)
+        out = self.root/'out'
+        with mock.patch.object(LAB,'run_vm',side_effect=fake_run),contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(LAB.main(['unused.img','--output',str(out)]),0)
+        r = json.loads((out/'report.json').read_text());self.assertEqual(r['result'],'PASS');self.assertFalse(r['desktop_verified'])
+
+    def test_reject_old_output(self):
+        (self.work/'screen.png').write_bytes(b'stale')
+        with contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit) as exc:
+            LAB.main(['unused.img','--output',str(self.work)])
+        self.assertEqual(exc.exception.code,2)
+        self.assertEqual((self.work/'screen.png').read_bytes(),b'stale')
+
+    def test_workflow_keeps_boot_gates(self):
+        s = (ROOT/'.github/workflows/build-miix-performance.yml').read_text()
+        lab = s.index('Virtual Lab - capture')
+        for gate in ('test-uefi.sh','test-split-boot.sh','test-refind-boot.sh'):
+            self.assertLess(s.index(gate),lab)
+        self.assertLess(lab,s.index('make_manifest.py'))
+        self.assertIn('continue-on-error: true',s[lab:s.index('make_manifest.py')])
+        self.assertIn('miix-virtual-lab-${{ github.run_id }}-${{ github.run_attempt }}',s)
+        self.assertIn('python3 tests/test-virtual-lab.py',s)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

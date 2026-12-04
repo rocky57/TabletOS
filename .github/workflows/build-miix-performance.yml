@@ -5,6 +5,9 @@ on:
     paths:
       - 'devices/lenovo-miix-300-10iby/performance/**'
       - '.github/workflows/build-miix-performance.yml'
+      - 'tools/TabletOS-VirtualLab.py'
+      - 'tools/README-VirtualLab.md'
+      - 'tests/test-virtual-lab.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,6 +23,7 @@ jobs:
         run: |
           python3 devices/lenovo-miix-300-10iby/performance/test-performance.py
           python3 devices/lenovo-miix-300-10iby/performance/test-userspace.py
+          python3 tests/test-virtual-lab.py
           python3 devices/lenovo-miix-300-10iby/performance/prepare-ci.py "$GITHUB_WORKSPACE"
       - name: Install kernel build dependencies
         run: |
@@ -72,7 +76,7 @@ jobs:
       - name: Install image build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends grub-efi-ia32-bin grub-efi-amd64-bin grub-common dosfstools mtools fdisk e2fsprogs qemu-system-x86 ovmf ovmf-ia32 zstd initramfs-tools-core cpio kmod
+          sudo apt-get install -y --no-install-recommends grub-efi-ia32-bin grub-efi-amd64-bin grub-common dosfstools mtools fdisk e2fsprogs qemu-system-x86 qemu-utils ovmf ovmf-ia32 zstd initramfs-tools-core cpio kmod
       - name: Build standard Debian rootfs and add performance kernel alongside Debian kernel
         run: |
           bash common/system/build-rootfs-ci.sh amd64 "$RUNNER_TEMP/rootfs-miix"
@@ -88,6 +92,21 @@ jobs:
         run: bash devices/lenovo-miix-300-10iby/boot/test-split-boot.sh "$RUNNER_TEMP/miix-split-test" "$RUNNER_TEMP/boot-logs"
       - name: QEMU actual IA32 rEFInd
         run: bash devices/lenovo-miix-300-10iby/performance/test-refind-boot.sh "$RUNNER_TEMP/miix-split-test" "$RUNNER_TEMP/miix-image/internal-efi-kit" "$RUNNER_TEMP/boot-logs"
+      - name: Virtual Lab - capture actual IA32 framebuffer after boot
+        continue-on-error: true
+        timeout-minutes: 12
+        run: |
+          python3 tools/TabletOS-VirtualLab.py "$RUNNER_TEMP/miix-image/TabletOS-Miix300-v0.4-SD.img" \
+            --firmware /usr/share/OVMF/OVMF32_CODE_4M.fd \
+            --vars /usr/share/OVMF/OVMF32_VARS_4M.fd \
+            --headless --seconds 540 --after-boot 45 --output "$RUNNER_TEMP/virtual-lab"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: miix-virtual-lab-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/virtual-lab/
+          if-no-files-found: warn
+          retention-days: 7
       - name: Build Windows-compatible manifest and public ZIP parts only after boot checks
         run: |
           sudo rm -rf -- "$RUNNER_TEMP/rootfs-miix" "$RUNNER_TEMP/miix-split-test"

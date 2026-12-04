@@ -143,3 +143,13 @@ https://docs.kernel.org/admin-guide/sysctl/vm.html ;
 https://docs.kernel.org/admin-guide/pm/cpufreq.html ;
 https://docs.kernel.org/admin-guide/pm/intel_pstate.html ;
 https://docs.kernel.org/accounting/psi.html .
+
+## Virtual Test Lab (developer tool)
+
+The repository also contains `tools/TabletOS-VirtualLab.py` for Windows/Linux.
+See [Virtual Lab instructions](../../../tools/README-VirtualLab.md) for running
+an isolated QEMU VM directly from the verified release index, joined ZIP or
+raw image. The experimental build captures the actual QEMU framebuffer and
+uploads logs, PNG/PPM and report JSON in `miix-virtual-lab-*`. The four boot
+checks remain mandatory; screenshot capture is an additional advisory step.
+Inspect the captured desktop manually; this is not physical hardware validation.
