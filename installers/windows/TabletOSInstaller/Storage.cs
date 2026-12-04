@@ -22,7 +22,12 @@ static class Shell {
     public static string SystemExe(string path)=>System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),Environment.Is64BitOperatingSystem&&!Environment.Is64BitProcess?"Sysnative":"System32",path);
     public static string Run(string exe,IEnumerable<string> args,bool check=true,int timeout=60000){
         var si=new ProcessStartInfo(exe){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};foreach(string a in args)si.ArgumentList.Add(a);
-        using var p=Process.Start(si)??throw new IOException("Cannot start process");var stdout=p.StandardOutput.ReadToEndAsync();var stderr=p.StandardError.ReadToEndAsync();if(!p.WaitForExit(timeout)){try{p.Kill(true);}catch{}throw new TimeoutException("Command timed out");}Task.WaitAll(stdout,stderr);if(check&&p.ExitCode!=0)throw new IOException("Command failed: "+stderr.Result.Trim());return stdout.Result+(check?"":stderr.Result);
+        OperationCancel.Check();using var p=Process.Start(si)??throw new IOException("Cannot start process");var stdout=p.StandardOutput.ReadToEndAsync();var stderr=p.StandardError.ReadToEndAsync();var timer=Stopwatch.StartNew();
+        try{
+            while(!p.WaitForExit(100)){OperationCancel.Check();if(timer.ElapsedMilliseconds>=timeout)throw new TimeoutException("Command timed out: "+exe);}
+            while(!Task.WaitAll(new Task[]{stdout,stderr},100)){OperationCancel.Check();if(timer.ElapsedMilliseconds>=timeout)throw new TimeoutException("Command output timed out: "+exe);}
+            OperationCancel.Check();if(check&&p.ExitCode!=0)throw new IOException("Command failed: "+stderr.Result.Trim());return stdout.Result+(check?"":stderr.Result);
+        }catch(Exception){try{if(!p.HasExited)p.Kill(true);}catch{}throw;}
     }
     public static string PS(string body)=>Run(SystemExe(@"WindowsPowerShell\v1.0\powershell.exe"),new[]{"-NoLogo","-NoProfile","-NonInteractive","-EncodedCommand",Convert.ToBase64String(Encoding.Unicode.GetBytes("$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; try {\n"+body+"\n} catch { [Console]::Error.WriteLine($_.Exception.Message + ' [' + $_.FullyQualifiedErrorId + ']'); exit 1 }"))});
     public static Disk[] Disks(){
@@ -178,12 +183,12 @@ sealed class LockedDisk : IDisposable {
     internal static bool RetryableLockError(int error)=>error is 5 or 21 or 32 or 33 or 170;
     static void LockVolume(SafeFileHandle h,string path,Action<string> log){
         const int attempts=12;
-        for(int i=1;i<=attempts;i++){
+        for(int i=1;i<=attempts;i++){OperationCancel.Check();
             if(DeviceIoControl(h,0x90018,IntPtr.Zero,0,null,0,out _,IntPtr.Zero)){log("Locked "+path);return;}
             int error=Marshal.GetLastWin32Error();
             log($"Volume lock {i}/{attempts}: {path} | Win32 {error}: {new Win32Exception(error).Message}");
             if(i==attempts||!RetryableLockError(error))throw new Win32Exception(error,$"Volume lock failed: {path} (Win32 {error}). No image write started. Close programs using this card, keep the ZIP on a different drive, or use a USB reader. Unsupported/RAW volumes may require a separate image writer; never bypass the lock.");
-            Thread.Sleep(1000);
+            OperationCancel.Delay(1000);
         }
         throw new IOException("Volume lock failed; no write");
     }
@@ -245,7 +250,7 @@ sealed class LockedDisk : IDisposable {
         if(search==new IntPtr(-1))throw new Win32Exception(Marshal.GetLastWin32Error(),"Cannot enumerate Windows volumes");
         try{
             while(true){
-                string path=name.ToString();Checks.Require(Regex.IsMatch(path,@"^\\\\\?\\Volume\{[a-fA-F0-9-]{36}\}\\$",RegexOptions.IgnoreCase),"Unexpected Mount Manager volume path");
+                OperationCancel.Check();string path=name.ToString();Checks.Require(Regex.IsMatch(path,@"^\\\\\?\\Volume\{[a-fA-F0-9-]{36}\}\\$",RegexOptions.IgnoreCase),"Unexpected Mount Manager volume path");
                 if(held!=null&&held.TryGetValue(path,out var handle)){
                     if(IsTargetVolume(ExtentDisks(handle),number))found.Add(path);
                 }else{
@@ -266,7 +271,7 @@ sealed class LockedDisk : IDisposable {
     }
     public LockedDisk(Disk selected,bool write,Action<string> log){
         Checks.Require(Shell.Admin,"Run TabletOS Installer as Administrator");Checks.Require(selected.Eligible,"Protected or unsupported disk");Shell.Recheck(selected);
-        writable=write;diskLog=log;
+        OperationCancel.Check();writable=write;diskLog=log;
         disk=Open(@"\\.\PhysicalDrive"+selected.Number,Read|(write?Write:0),write?WriteThrough:0);
         try{
             var dn=new byte[12];Io(disk,0x2d1080,dn,12,"Disk identity");Checks.Require(BitConverter.ToUInt32(dn,0)==7&&BitConverter.ToUInt32(dn,4)==(uint)selected.Number,"Physical disk identity mismatch");
@@ -275,21 +280,23 @@ sealed class LockedDisk : IDisposable {
             // The rEFInd verification path reads immutable GPT/ext4 bytes; no lock/dismount or write.
             if(!write){Shell.Recheck(selected);log("Read-only physical disk access: "+selected);return;}
             var paths=TargetVolumes(selected.Number,log);Shell.Recheck(selected);
-            foreach(var path in paths){var h=Open(path.TrimEnd('\\'),Read|Write,0);locks.Add(path,h);var ids=ExtentDisks(h);Checks.Require(ids.Length==1&&ids[0]==(uint)selected.Number,"Volume spans another disk");
-                LockVolume(h,path,log);Io(h,0x90020,null,0,"Volume dismount failed: "+path);}
+            foreach(var path in paths){OperationCancel.Check();var h=Open(path.TrimEnd('\\'),Read|Write,0);locks.Add(path,h);var ids=ExtentDisks(h);Checks.Require(ids.Length==1&&ids[0]==(uint)selected.Number,"Volume spans another disk");
+                LockVolume(h,path,log);OperationCancel.Check();Io(h,0x90020,null,0,"Volume dismount failed: "+path);}
             // Do not write unless every discovered volume is locked and the disk still matches.
             Shell.Recheck(selected);var finalPaths=TargetVolumes(selected.Number,log,locks);Checks.Require(new HashSet<string>(paths,StringComparer.OrdinalIgnoreCase).SetEquals(finalPaths),"Volume list changed during lock; no write");log("Disk identity and volume locks OK: "+selected);
         }catch{Dispose();throw;}
     }
     void Seek(long position){Ok(SetFilePointerEx(disk,position,out long actual,0),$"Seek failed at byte {position}");Checks.Require(actual==position,"Incorrect seek");}
     void WriteBlock(byte[] b,int n){
+        OperationCancel.Check();
         Checks.Require(writable,"Read-only disk handle");
         io!.WriteFrom(b,n,(ptr,count)=>{Ok(WriteFile(disk,ptr,count,out int w,IntPtr.Zero),$"Disk write failed ({count} bytes)");Checks.Require(w==count,"Short disk write");});
     }
     void ReadNativeOnce(long start,IntPtr ptr,int count){
+        OperationCancel.Check();
         Seek(start);string message=$"Disk read failed at offset {start} ({count} bytes)";
         Ok(ReadFile(disk,ptr,count,out int r,IntPtr.Zero),message);
-        Checks.Require(r==count,$"Short disk read at offset {start}: {r}/{count}");
+        OperationCancel.Check();Checks.Require(r==count,$"Short disk read at offset {start}: {r}/{count}");
     }
     void ReadNative(long start,IntPtr ptr,int count){
         // Once a controller rejects a large transfer, keep smaller 64 KiB reads.
@@ -309,9 +316,15 @@ sealed class LockedDisk : IDisposable {
     public void WriteImage(Package package,Action<string> log){
         Checks.Require(writable,"Read-only disk handle");var spec=package.M.Raw;Checks.Require(Size>=spec.Size,"Card is too small");
         // Clear any old trailing GPT backup outside the new image. Do not claim secure erasure.
-        long tail=Math.Min(1024*1024,Size-spec.Size);if(tail>0){Seek(Size-tail);WriteBlock(new byte[(int)tail],(int)tail);}
-        Seek(0);package.CopyRawTo(WriteBlock,log,"Writing + SHA256");Ok(FlushFileBuffers(disk),"Flush failed");
-        Checks.Require(HashRange(0,spec.Size,log,"Read-back")==spec.Sha256,"Read-back failed. Do NOT boot this card.");log("Complete image read-back matches SHA256. Unused card capacity is not expanded.");
+        OperationCancel.Check();
+        try{
+            long tail=Math.Min(1024*1024,Size-spec.Size);if(tail>0){Seek(Size-tail);WriteBlock(new byte[(int)tail],(int)tail);}
+            Seek(0);package.CopyRawTo(WriteBlock,log,"Writing + SHA256");Ok(FlushFileBuffers(disk),"Flush failed");
+            Checks.Require(HashRange(0,spec.Size,log,"Read-back")==spec.Sha256,"Read-back failed. Do NOT boot this card.");log("Complete image read-back matches SHA256. Unused card capacity is not expanded.");
+        }catch(OperationCanceledException){
+            using(OperationCancel.FinishSafely()){try{Ok(FlushFileBuffers(disk),"Flush after cancellation failed");}catch(Exception e){log("WARNING: "+e.Message);}}
+            log("SD write/read-back cancelled. Card is NOT verified; rewrite entire image before booting.");throw;
+        }
     }
     public void CheckRootIdentity(Package package,Action<string> log)=>CheckRootIdentity(Size,package.M.Raw,package.M.RootUuid,ReadAt,log);
     internal static void CheckRootIdentity(long size,RawSpec r,string rootUuid,Action<long,byte[],int> read,Action<string> log){

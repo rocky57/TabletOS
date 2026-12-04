@@ -17,7 +17,7 @@ static class InstallerUpdates {
     internal static Version CurrentVersion {
         get {var v=typeof(Program).Assembly.GetName().Version??throw new InvalidOperationException("Installer assembly has no version");return new Version(v.Major,v.Minor,Math.Max(0,v.Build));}
     }
-    public static HttpClient CreateClient(){var client=new HttpClient{Timeout=TimeSpan.FromMinutes(30)};client.DefaultRequestHeaders.UserAgent.ParseAdd("TabletOS-Installer/"+CurrentVersion);client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");return client;}
+    public static HttpClient CreateClient(){var client=new HttpClient{Timeout=TimeSpan.FromSeconds(60)};client.DefaultRequestHeaders.UserAgent.ParseAdd("TabletOS-Installer/"+CurrentVersion);client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");return client;}
     internal static (Version Version,long Run,long Attempt)? ReleaseKey(string? tag){
         if(tag==null)return null;
         var m=Regex.Match(tag,@"^installer-v([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})-([0-9]{1,19})-([0-9]{1,19})$");
@@ -47,9 +47,9 @@ static class InstallerUpdates {
     public static async Task<InstallerUpdate?> Find(HttpClient client,Version current,string arch){
         InstallerUpdate? best=null;
         for(int page=1;page<=10;page++){
-            using var response=await client.GetAsync(Api+$"?per_page=100&page={page}");
+            using var response=await client.GetAsync(Api+$"?per_page=100&page={page}",OperationCancel.Token);
             if(!response.IsSuccessStatusCode)throw new IOException($"Public GitHub Releases HTTP {(int)response.StatusCode}; use the Releases page or try again later.");
-            using var list=JsonDocument.Parse(await response.Content.ReadAsStringAsync());var candidate=Select(list.RootElement,current,arch);
+            using var list=JsonDocument.Parse(await response.Content.ReadAsStringAsync(OperationCancel.Token));var candidate=Select(list.RootElement,current,arch);
             if(candidate!=null&&(best==null||candidate.Key.CompareTo(best.Key)>0))best=candidate;
             if(list.RootElement.GetArrayLength()<100)break;
         }
@@ -74,9 +74,9 @@ static class InstallerUpdates {
         Checks.Require(pe[0]==80&&pe[1]==69&&pe[2]==0&&pe[3]==0&&machine==(arch=="x86"?0x014c:0x8664)&&magic==(arch=="x86"?0x10b:0x20b),"Installer PE architecture mismatch");
     }
     static async Task<byte[]> ReadSums(HttpClient client,InstallerUpdate update){
-        using var response=await client.GetAsync(Prefix+update.Tag+"/"+update.Sums.Name,HttpCompletionOption.ResponseHeadersRead);response.EnsureSuccessStatusCode();
-        using var stream=await response.Content.ReadAsStreamAsync();using var mem=new MemoryStream();var b=new byte[4096];int n;
-        while((n=await stream.ReadAsync(b.AsMemory()))>0){Checks.Require(mem.Length+n<=update.Sums.Size,"Checksum asset exceeds expected size");mem.Write(b,0,n);}
+        using var response=await client.GetAsync(Prefix+update.Tag+"/"+update.Sums.Name,HttpCompletionOption.ResponseHeadersRead,OperationCancel.Token);response.EnsureSuccessStatusCode();
+        using var stream=await response.Content.ReadAsStreamAsync(OperationCancel.Token);using var mem=new MemoryStream();var b=new byte[4096];int n;
+        while((n=await OperationCancel.ReadHttp(stream,b.AsMemory()))>0){Checks.Require(mem.Length+n<=update.Sums.Size,"Checksum asset exceeds expected size");mem.Write(b,0,n);}
         var bytes=mem.ToArray();Checks.Require(bytes.LongLength==update.Sums.Size,"Truncated checksum asset");Checks.Require(update.Sums.Digest==null||Checks.Hash(bytes)==update.Sums.Digest,"Checksum asset digest mismatch");return bytes;
     }
     public static async Task Download(HttpClient client,InstallerUpdate update,string dest,Action<string> log){
@@ -85,13 +85,13 @@ static class InstallerUpdates {
         string expected=ExpectedHash(Checks.ReadUtf8(await ReadSums(client,update)),update.Exe.Name,update.Exe.Digest);
         string tmp=dest+".partial-"+Guid.NewGuid().ToString("N");
         try{
-            using(var response=await client.GetAsync(Prefix+update.Tag+"/"+update.Exe.Name,HttpCompletionOption.ResponseHeadersRead)){
-                response.EnsureSuccessStatusCode();using var input=await response.Content.ReadAsStreamAsync();using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);using var output=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None);var buf=new byte[1024*1024];long total=0;int last=-1,n;
-                while((n=await input.ReadAsync(buf.AsMemory()))>0){total+=n;Checks.Require(total<=update.Exe.Size,"Installer download exceeds expected size");await output.WriteAsync(buf.AsMemory(0,n));hash.AppendData(buf,0,n);int pct=(int)(100*total/update.Exe.Size);if(pct/5!=last){last=pct/5;log($"Installer download {pct}%");}}
+            using(var response=await client.GetAsync(Prefix+update.Tag+"/"+update.Exe.Name,HttpCompletionOption.ResponseHeadersRead,OperationCancel.Token)){
+                response.EnsureSuccessStatusCode();using var input=await response.Content.ReadAsStreamAsync(OperationCancel.Token);using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);using var output=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None);var buf=new byte[1024*1024];long total=0;int last=-1,n;
+                while((n=await OperationCancel.ReadHttp(input,buf.AsMemory()))>0){total+=n;Checks.Require(total<=update.Exe.Size,"Installer download exceeds expected size");await output.WriteAsync(buf.AsMemory(0,n),OperationCancel.Token);hash.AppendData(buf,0,n);int pct=(int)(100*total/update.Exe.Size);if(pct/5!=last){last=pct/5;log($"Installer download {pct}%");}}
                 Checks.Require(total==update.Exe.Size&&Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant()==expected,"Installer download size/SHA256 mismatch");output.Flush(true);
             }
             using(var file=File.OpenRead(tmp)){VerifyPe(file,update.Arch);file.Position=0;Checks.Require(Checks.Hash(file)==expected,"Saved installer SHA256 mismatch");}
-            File.Move(tmp,dest);log("Verified new installer: "+dest+" (SHA256 "+expected+"). Close this app and run the new file manually.");
+            OperationCancel.Check();File.Move(tmp,dest);log("Verified new installer: "+dest+" (SHA256 "+expected+"). Close this app and run the new file manually.");
         }finally{if(File.Exists(tmp))File.Delete(tmp);}
     }
 
@@ -130,6 +130,10 @@ static class InstallerUpdates {
             Download(mock,fixture,goodPath,_=>{}).GetAwaiter().GetResult();
             test(File.ReadAllBytes(goodPath).SequenceEqual(pe),"mock HTTP download verified and saved new executable");
             test(Reject(()=>Download(mock,fixture,goodPath,_=>{}).GetAwaiter().GetResult())&&File.ReadAllBytes(goodPath).SequenceEqual(pe),"existing EXE never overwritten");
+            string cancelledPath=Path.Combine(folder,"cancelled.exe");using(var cts=new CancellationTokenSource())using(OperationCancel.Use(cts.Token)){
+                bool cancelled=false;try{Download(mock,fixture,cancelledPath,_=>cts.Cancel()).GetAwaiter().GetResult();}catch(OperationCanceledException){cancelled=true;}
+                test(cancelled&&!File.Exists(cancelledPath)&&!Directory.GetFiles(folder,"*.partial-*").Any(),"cancelled update removes partial and publishes no executable");
+            }
             var corrupt=(byte[])pe.Clone();corrupt[^1]^=1;data[baseUrl+nextName]=corrupt;
             test(Reject(()=>Download(mock,fixture,badPath,_=>{}).GetAwaiter().GetResult())&&!File.Exists(badPath)&&!Directory.GetFiles(folder,"*.partial-*").Any(),"corrupted update rejected and temporary file removed");
         }finally{Directory.Delete(folder,true);}

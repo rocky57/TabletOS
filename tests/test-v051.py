@@ -38,7 +38,7 @@ class ReleaseTests(unittest.TestCase):
         for x in ('AuthenticationHeaderValue','Authorization','actions/artifacts/','string token'):self.assertNotIn(x,source)
         self.assertNotIn('TextBox token',program);self.assertIn('GitHub.Download(path,Append)',program);self.assertIn('Export IMG for Rufus',program);self.assertIn('p.CopyRawTo((b,n)=>output.Write(b,0,n)',program);self.assertNotIn('package.Validate(log)',source);self.assertIn('Release ZIP checksum mismatch',source)
     def test_lock_fail_closed(self):
-        s=(R/'installers/windows/TabletOSInstaller/Storage.cs').read_text();self.assertIn('const int attempts=12',s);self.assertIn('RetryableLockError(error)',s);self.assertIn('Thread.Sleep(1000)',s);self.assertLess(s.index('if(!write){'),s.index('LockVolume(h,path,log)'));self.assertLess(s.index('LockVolume(h,path,log)'),s.index('Io(h,0x90020'));self.assertIn('Checks.Require(writable,',s);self.assertNotIn('FSCTL_ALLOW_EXTENDED_DASD_IO',s)
+        s=(R/'installers/windows/TabletOSInstaller/Storage.cs').read_text();self.assertIn('const int attempts=12',s);self.assertIn('RetryableLockError(error)',s);self.assertIn('OperationCancel.Delay(1000)',s);self.assertLess(s.index('if(!write){'),s.index('LockVolume(h,path,log)'));self.assertLess(s.index('LockVolume(h,path,log)'),s.index('Io(h,0x90020'));self.assertIn('Checks.Require(writable,',s);self.assertNotIn('FSCTL_ALLOW_EXTENDED_DASD_IO',s)
         r=(R/'installers/windows/TabletOSInstaller/Refind.cs').read_text();self.assertIn('card.CheckRootIdentity(p,log);Shell.Recheck(selected)',r)
     def test_empty_card_and_native_map(self):
         s=(R/'installers/windows/TabletOSInstaller/Storage.cs').read_text()

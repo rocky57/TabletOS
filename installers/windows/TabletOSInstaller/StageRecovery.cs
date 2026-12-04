@@ -25,6 +25,7 @@ static class StageRecovery {
         SafeAncestors(root);string path=Path.Combine(root,name);SafeDirectory(path);
         DateTime modified=Directory.GetLastWriteTimeUtc(path);var files=new List<Entry>();
         foreach(string file in Directory.EnumerateFileSystemEntries(path)){
+            OperationCancel.Check();
             string n=Path.GetFileName(file);Checks.Require(Allowed.Contains(n),"Unknown staging file: "+n);SafeFile(file);
             var f=new FileInfo(file);files.Add(new Entry(n,f.Length,f.LastWriteTimeUtc));
         }
@@ -35,6 +36,7 @@ static class StageRecovery {
     internal static List<Stage> Find(string root,string references,DateTime now,Action<string> log){
         var result=new List<Stage>();if(!Directory.Exists(root))return result;SafeAncestors(root);
         foreach(var path in Directory.EnumerateDirectories(root)){
+            OperationCancel.Check();
             string name=Path.GetFileName(path);if(!name.StartsWith(".stage-",StringComparison.OrdinalIgnoreCase))continue;
             try{var s=Inspect(root,name,references,now,true);result.Add(s);log($"Abandoned staging directory: {name}; {s.Bytes/1048576.0:F1} MiB in files");}
             catch(Exception e) when(e is IOException or InvalidDataException or UnauthorizedAccessException){log("Skipping staging directory: "+name+"; "+e.Message);}
@@ -45,7 +47,7 @@ static class StageRecovery {
     static string HashFile(string path){SafeFile(path);using var f=File.OpenRead(path);return Checks.Hash(f);}
     static void CopyFile(string source,string destination){
         SafeFile(source);
-        using(var input=new FileStream(source,FileMode.Open,FileAccess.Read,FileShare.Read))using(var output=new FileStream(destination,FileMode.CreateNew,FileAccess.Write,FileShare.None)){input.CopyTo(output);output.Flush(true);}
+        using(var input=new FileStream(source,FileMode.Open,FileAccess.Read,FileShare.Read))using(var output=new FileStream(destination,FileMode.CreateNew,FileAccess.Write,FileShare.None)){OperationCancel.Copy(input,output);output.Flush(true);}
         Checks.Require(HashFile(source)==HashFile(destination),"Staging backup SHA256 mismatch: "+source);
     }
     internal static void ArchiveAndRemove(string root,IReadOnlyList<Stage> stages,string backup,string references,DateTime now,Action<string> log,Action? revalidate=null){
@@ -68,6 +70,9 @@ static class StageRecovery {
             foreach(var file in s.Files){string source=Path.Combine(root,s.Name,file.Name),destination=Path.Combine(backup,s.Name,file.Name);Checks.Require(HashFile(source)==hashes[destination]&&HashFile(destination)==hashes[destination],"Recovery backup/source changed: "+source);}
         }
         revalidate?.Invoke();
+        OperationCancel.Check();
+        // Every source already has a verified backup. Finish this deletion transaction safely.
+        using var commit=OperationCancel.FinishSafely();
         SafeAncestors(root);SafeAncestors(backup);
         log("Verified recovery backup: "+backup);
         foreach(var s in stages){

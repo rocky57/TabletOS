@@ -45,8 +45,8 @@ class ManifestTests(unittest.TestCase):
             self.assertIn(x,p)
     def test_installer_version_and_publication(self):
         workflow=(R/'.github/workflows/build-windows-installer.yml').read_text();program=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text();project=(R/'installers/windows/TabletOSInstaller/TabletOSInstaller.csproj').read_text()
-        self.assertIn('<Version>0.5.8</Version>',project);self.assertIn('Installer 0.5.8',program)
-        self.assertIn('installer-v0.5.8-',workflow);self.assertIn('TabletOS-Installer-v0.5.8-win-$arch.exe',workflow)
+        self.assertIn('<Version>0.5.9</Version>',project);self.assertIn('Installer 0.5.9',program)
+        self.assertIn('installer-v0.5.9-',workflow);self.assertIn('TabletOS-Installer-v0.5.9-win-$arch.exe',workflow)
         self.assertIn('needs: windows',workflow)
     def test_internal_emmc_reported_as_sd(self):
         storage=(R/'installers/windows/TabletOSInstaller/Storage.cs').read_text();program=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text();refind=(R/'installers/windows/TabletOSInstaller/Refind.cs').read_text()
@@ -127,4 +127,26 @@ class ManifestTests(unittest.TestCase):
         self.assertLess(s.index('revalidate?.Invoke()'),s.index('File.Delete(source)'))
         self.assertLess(s.index('HashFile(destination)==hashes[destination]'),s.index('File.Delete(source)'))
         self.assertNotIn('Directory.Delete(path,true)',s)
+    def test_cancel_ui_and_close(self):
+        c=R/'installers/windows/TabletOSInstaller';p=(c/'Program.cs').read_text();o=(c/'OperationCancel.cs').read_text()
+        for token in ('Cancel / Stop','root.Controls.Add(statusRow,0,2)','cancelOperation.Click','RequestCancel(true)','activeOperation.CancelAsync()','OperationCancel.Use(cancellation.Token)','catch(OperationCanceledException) when(cancellation.IsCancellationRequested)','BeginInvoke(new Action(Close))','OperationCancel.SelfTest(Test)'):self.assertIn(token,p)
+        self.assertIn('tabs.Enabled=false;cancelOperation.Enabled=true',p)
+        self.assertNotIn('Thread.Abort',p+o)
+        self.assertNotIn('Environment.Exit(',p+o)
+        self.assertLess(p.index('activeOperation=null;busy=false'),p.index('BeginInvoke(new Action(Close))'))
+    def test_cancel_stream_and_http(self):
+        c=R/'installers/windows/TabletOSInstaller';o=(c/'OperationCancel.cs').read_text();p=(c/'Package.cs').read_text();u=(c/'InstallerUpdates.cs').read_text()
+        for token in ('AsyncLocal<CancellationToken>','Token.ThrowIfCancellationRequested()','CreateLinkedTokenSource(Token)','CancelAfter(TimeSpan.FromSeconds(60))','ReadAsync(buffer,idle.Token)','cancelled copy writes no new bytes','cancellation does not leak to next operation'):self.assertIn(token,o)
+        for code in (p,u):
+            self.assertIn('OperationCancel.ReadHttp(',code);self.assertIn('HttpCompletionOption.ResponseHeadersRead,OperationCancel.Token',code);self.assertIn('OperationCancel.Check();File.Move(tmp,dest)',code);self.assertIn('if(File.Exists(tmp))File.Delete(tmp)',code)
+        self.assertIn('while(pos<spec.Size){OperationCancel.Check()',p)
+        self.assertIn('cancelled update removes partial and publishes no executable',u)
+    def test_cancel_storage_and_efi_safety(self):
+        c=R/'installers/windows/TabletOSInstaller';s=(c/'Storage.cs').read_text();r=(c/'Refind.cs').read_text();a=(c/'StageRecovery.cs').read_text()
+        for token in ('while(!p.WaitForExit(100))','OperationCancel.Delay(1000)','Flush after cancellation failed','Card is NOT verified','catch(OperationCanceledException)'):self.assertIn(token,s)
+        self.assertIn('OperationCancel.Check();Directory.Move(stage,target)',r)
+        self.assertIn('using(OperationCancel.FinishSafely())StageRecovery.CleanupOwnStage',r)
+        self.assertEqual(r.count('using(OperationCancel.FinishSafely())Shell.Run(mountvol,new[]{letter+":","/d"})'),3)
+        self.assertLess(r.index('using var commit=OperationCancel.FinishSafely()'),r.index('File.Move(tmp,conf,true)'))
+        self.assertLess(a.index('revalidate?.Invoke()'),a.index('using var commit=OperationCancel.FinishSafely()'));self.assertLess(a.index('using var commit=OperationCancel.FinishSafely()'),a.index('File.Delete(source)'))
 if __name__=='__main__':unittest.main(verbosity=2)

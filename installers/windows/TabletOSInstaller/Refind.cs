@@ -5,7 +5,7 @@ namespace TabletOS;
 static class Refind {
     public static bool IsMiix(string model)=>Regex.IsMatch(model,@"\bMIIX[ -]+300[ -]+10IBY\b",RegexOptions.IgnoreCase)&&model.Contains("LENOVO",StringComparison.OrdinalIgnoreCase);
     static void WriteNew(string path,byte[] bytes){using var f=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None);f.Write(bytes);f.Flush(true);}
-    static void CopyVerified(Package p,string name,string path){using(var input=p.Open(p.Kit+name))using(var output=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None)){input.CopyTo(output);output.Flush(true);}using var s=File.OpenRead(path);Checks.Require(Checks.Hash(s)==p.M.Files[p.Kit+name].Sha256,"ESP copy checksum mismatch: "+name);}
+    static void CopyVerified(Package p,string name,string path){using(var input=p.Open(p.Kit+name))using(var output=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None)){OperationCancel.Copy(input,output);output.Flush(true);}using var s=File.OpenRead(path);Checks.Require(Checks.Hash(s)==p.M.Files[p.Kit+name].Sha256,"ESP copy checksum mismatch: "+name);}
     static void CheckMachine(){
         Checks.Require(Shell.Admin,"Run as Administrator");var model=Shell.Model();Checks.Require(IsMiix(model),"Automatic rEFInd setup is restricted to Lenovo Miix 300-10IBY. Use Linux Install-TabletOS-Miix.sh if detection fails.");
         Checks.Require(Shell.PS("Confirm-SecureBootUEFI").Trim().Equals("False",StringComparison.OrdinalIgnoreCase),"Secure Boot must already be disabled. No firmware settings changed.");
@@ -47,14 +47,14 @@ static class Refind {
     }
     public static void Probe(Disk selected,Action<string> log){
         CheckMachine();Shell.Recheck(selected);char letter=FreeLetter();string mountvol=Shell.SystemExe("mountvol.exe");bool mounted=false;
-        try{Shell.Run(mountvol,new[]{letter+":","/s"});mounted=true;Inspect(letter,selected,log);ReportBootPaths(Path.Combine(letter+@":\","EFI"),log);ReportSpace(Path.Combine(letter+@":\","EFI"),log);log("EFI diagnostics passed. No ESP files or SD data changed.");}
-        finally{if(mounted){try{Shell.Run(mountvol,new[]{letter+":","/d"});}catch(Exception ex){log("Cannot unmount temporary ESP drive: "+ex.Message);}}}
+        try{OperationCancel.Check();using(OperationCancel.FinishSafely()){Shell.Run(mountvol,new[]{letter+":","/s"});mounted=true;}OperationCancel.Check();Inspect(letter,selected,log);ReportBootPaths(Path.Combine(letter+@":\","EFI"),log);ReportSpace(Path.Combine(letter+@":\","EFI"),log);log("EFI diagnostics passed. No ESP files or SD data changed.");}
+        finally{if(mounted){try{using(OperationCancel.FinishSafely())Shell.Run(mountvol,new[]{letter+":","/d"});}catch(Exception ex){log("Cannot unmount temporary ESP drive: "+ex.Message);}}}
     }
     public static void Install(Package p,Disk selected,Action<string> log,Func<string,bool> confirm){
         CheckMachine();using var gate=EfiGate.Acquire();using var card=new LockedDisk(selected,false,log);Shell.Recheck(selected);
         char letter=FreeLetter();
         string mount=letter+@":\", mountvol=Shell.SystemExe("mountvol.exe");bool mounted=false;try{
-            Shell.Run(mountvol,new[]{letter+":","/s"});mounted=true;
+            OperationCancel.Check();using(OperationCancel.FinishSafely()){Shell.Run(mountvol,new[]{letter+":","/s"});mounted=true;}OperationCancel.Check();
             // Validate native disk identities and the expected existing EFI files before SD reads.
             var (extent,windows,espGuid)=Inspect(letter,selected,log);
             var efi=Path.Combine(mount,"EFI");var dir=Path.Combine(efi,"refind");var conf=Path.Combine(dir,"refind.conf");
@@ -97,22 +97,25 @@ static class Refind {
             Checks.Require(after.Extent==extent&&after.Windows==windows&&after.EspGuid==espGuid,"EFI or Windows mount changed. No changes.");
             Checks.Require(File.ReadAllBytes(conf).SequenceEqual(old),"rEFInd config changed. No changes.");
             Checks.Require(new DriveInfo(mount).AvailableFreeSpace>=required,"ESP space changed before installation. No files written.");
-            var stamp=StageRecovery.Stamp();var backupFolder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"TabletOS","Recovery",stamp);Directory.CreateDirectory(backupFolder);var saved=Path.Combine(backupFolder,"refind.conf");WriteNew(saved,old);Checks.Require(File.ReadAllBytes(saved).SequenceEqual(old),"Backup verification failed");
+            OperationCancel.Check();var stamp=StageRecovery.Stamp();var backupFolder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"TabletOS","Recovery",stamp);Directory.CreateDirectory(backupFolder);var saved=Path.Combine(backupFolder,"refind.conf");WriteNew(saved,old);Checks.Require(File.ReadAllBytes(saved).SequenceEqual(old),"Backup verification failed");
             var backup=conf+".tabletos-"+stamp+".bak";WriteNew(backup,old);Checks.Require(File.ReadAllBytes(backup).SequenceEqual(old),"EFI backup verification failed");log("Configuration backup: "+saved);
             // Stage only the new slot; remove incomplete staging even if a copy fails.
             if(!exists){
                 var parent=Path.GetDirectoryName(target)!;Directory.CreateDirectory(parent);string stageName=".stage-"+stamp;var stage=Path.Combine(parent,stageName);
                 Checks.Require(!Directory.Exists(stage)&&!File.Exists(stage),"Unexpected existing staging path");Directory.CreateDirectory(stage);
-                try{foreach(var n in names)CopyVerified(p,n,Path.Combine(stage,n));Directory.Move(stage,target);}
-                finally{StageRecovery.CleanupOwnStage(parent,stageName,log);}
+                try{foreach(var n in names)CopyVerified(p,n,Path.Combine(stage,n));OperationCancel.Check();Directory.Move(stage,target);}
+                finally{using(OperationCancel.FinishSafely())StageRecovery.CleanupOwnStage(parent,stageName,log);}
             }
             if(!aliasExists){
                 Directory.CreateDirectory(Path.GetDirectoryName(alias)!);
                 var stagedAlias=alias+".stage-"+stamp;
-                try{CopyVerified(p,"grubia32.efi",stagedAlias);Checks.VerifyLoaderFile(stagedAlias,p.M.Files[p.Kit+"grubia32.efi"].Sha256);File.Move(stagedAlias,alias);}finally{if(File.Exists(stagedAlias))File.Delete(stagedAlias);}
+                try{CopyVerified(p,"grubia32.efi",stagedAlias);Checks.VerifyLoaderFile(stagedAlias,p.M.Files[p.Kit+"grubia32.efi"].Sha256);OperationCancel.Check();File.Move(stagedAlias,alias);}finally{if(File.Exists(stagedAlias))File.Delete(stagedAlias);}
             }
             Checks.VerifyLoaderFile(alias,p.M.Files[p.Kit+"grubia32.efi"].Sha256);
             log("Verified short EFI loader: "+alias);
+            OperationCancel.Check();
+            // Commit/rollback is indivisible from the user's perspective. Do not cancel between replacing the config and verifying/restoring it.
+            using var commit=OperationCancel.FinishSafely();
             Checks.Require(File.ReadAllBytes(conf).SequenceEqual(old),"rEFInd config changed; kept boot slot, did not replace config");var tmp=conf+".tabletos-new-"+stamp;WriteNew(tmp,next);
             try{File.Move(tmp,conf,true);Checks.Require(File.ReadAllBytes(conf).SequenceEqual(next),"Config verification failed");}
             catch{
@@ -121,7 +124,7 @@ static class Refind {
                 try{if(!File.Exists(conf)||File.ReadAllBytes(conf).SequenceEqual(next)){var restore=conf+".restore-"+stamp;WriteNew(restore,old);File.Move(restore,conf,true);Checks.Require(File.ReadAllBytes(conf).SequenceEqual(old),"Rollback verification failed");log("Original rEFInd config restored");}}catch(Exception rollback){log("Automatic rollback failed: "+rollback.Message);}
                 log("EFI configuration write failed. Keep the backup: "+saved);throw;}
             log("TabletOS boot entry installed. Original Windows, Ubuntu and rEFInd executable untouched. No NVRAM changes. Shut down with the matching SD inserted. Select TabletOS Miix (repair ...) in rEFInd.");
-        }finally{if(mounted){try{Shell.Run(mountvol,new[]{letter+":","/d"});}catch(Exception ex){log("Cannot unmount temporary ESP drive: "+ex.Message);}}}
+        }finally{if(mounted){try{using(OperationCancel.FinishSafely())Shell.Run(mountvol,new[]{letter+":","/d"});}catch(Exception ex){log("Cannot unmount temporary ESP drive: "+ex.Message);}}}
     }
     // Serialize new installer instances; older versions must be closed before recovery.
     sealed class EfiGate:IDisposable{
@@ -161,8 +164,8 @@ static class Refind {
     }
     public static void Recover(Disk selected,Action<string> log,Func<string,bool> confirm){
         CheckMachine();using var gate=EfiGate.Acquire();Shell.Recheck(selected);char letter=FreeLetter();string mountvol=Shell.SystemExe("mountvol.exe");bool mounted=false;
-        try{Shell.Run(mountvol,new[]{letter+":","/s"});mounted=true;var identity=Inspect(letter,selected,log);string efi=Path.Combine(letter+@":\","EFI");var old=File.ReadAllBytes(Path.Combine(efi,"refind","refind.conf"));
+        try{OperationCancel.Check();using(OperationCancel.FinishSafely()){Shell.Run(mountvol,new[]{letter+":","/s"});mounted=true;}OperationCancel.Check();var identity=Inspect(letter,selected,log);string efi=Path.Combine(letter+@":\","EFI");var old=File.ReadAllBytes(Path.Combine(efi,"refind","refind.conf"));
             ReportSpace(efi,log);RecoverMounted(letter,selected,identity.Extent,identity.Windows,identity.EspGuid,old,log,confirm);
-        }finally{if(mounted){try{Shell.Run(mountvol,new[]{letter+":","/d"});}catch(Exception ex){log("Cannot unmount temporary ESP drive: "+ex.Message);}}}
+        }finally{if(mounted){try{using(OperationCancel.FinishSafely())Shell.Run(mountvol,new[]{letter+":","/d"});}catch(Exception ex){log("Cannot unmount temporary ESP drive: "+ex.Message);}}}
     }
 }

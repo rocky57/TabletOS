@@ -12,7 +12,11 @@ record ImageBuild(string ImageVersion,string BaseVersion,string ShellVersion,lon
 record Manifest(int Schema, string Device, string SystemVersion, string RootUuid, string Slot, RawSpec Raw, Dictionary<string,FileSpec> Files,ImageBuild? Build=null);
 static class Checks {
     public static void Require(bool ok,string message) { if(!ok) throw new InvalidDataException(message); }
-    public static string Hash(Stream stream) => Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+    public static string Hash(Stream stream) {
+        using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);var b=new byte[1024*1024];
+        while(true){OperationCancel.Check();int n=stream.Read(b,0,b.Length);OperationCancel.Check();if(n==0)break;hash.AppendData(b,0,n);}
+        return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+    }
     public static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
     public static bool IsHash(string? s)=>s!=null && Regex.IsMatch(s,"^[a-f0-9]{64}$");
     public static readonly JsonSerializerOptions Json=new(){PropertyNameCaseInsensitive=true};
@@ -146,13 +150,13 @@ sealed class Package : IDisposable {
     }
     internal static void CopyVerifiedRaw(Stream raw,RawSpec spec,string rootUuid,Action<byte[],int>? sink,Action<string> log,string name){
         using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);using var rootHash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);var buf=new byte[1024*1024];long pos=0;int last=-1;var sb=new byte[1024];var gpt=new byte[1536];long sbStart=spec.RootOffset+1024;
-        while(pos<spec.Size){int k=(int)Math.Min(buf.Length,spec.Size-pos);raw.ReadExactly(buf.AsSpan(0,k));hash.AppendData(buf,0,k);if(pos==0){Checks.Require(k>=gpt.Length,"Image too short for GPT");Buffer.BlockCopy(buf,0,gpt,0,gpt.Length);}long ra=Math.Max(pos,spec.RootOffset),rb=Math.Min(pos+k,spec.RootOffset+spec.RootLength);if(rb>ra)rootHash.AppendData(buf,(int)(ra-pos),(int)(rb-ra));long a=Math.Max(pos,sbStart),b=Math.Min(pos+k,sbStart+sb.Length);if(b>a)Buffer.BlockCopy(buf,(int)(a-pos),sb,(int)(a-sbStart),(int)(b-a));sink?.Invoke(buf,k);pos+=k;int pct=(int)(pos*100/spec.Size);if(pct/5!=last){last=pct/5;log($"{name}: {pct}%");}}
-        Checks.Require(raw.ReadByte()==-1&&Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant()==spec.Sha256,"Invalid decompressed size/hash");Checks.Require(Convert.ToHexString(rootHash.GetHashAndReset()).ToLowerInvariant()==spec.RootSha256,"Raw root checksum mismatch");
+        while(pos<spec.Size){OperationCancel.Check();int k=(int)Math.Min(buf.Length,spec.Size-pos);raw.ReadExactly(buf.AsSpan(0,k));hash.AppendData(buf,0,k);if(pos==0){Checks.Require(k>=gpt.Length,"Image too short for GPT");Buffer.BlockCopy(buf,0,gpt,0,gpt.Length);}long ra=Math.Max(pos,spec.RootOffset),rb=Math.Min(pos+k,spec.RootOffset+spec.RootLength);if(rb>ra)rootHash.AppendData(buf,(int)(ra-pos),(int)(rb-ra));long a=Math.Max(pos,sbStart),b=Math.Min(pos+k,sbStart+sb.Length);if(b>a)Buffer.BlockCopy(buf,(int)(a-pos),sb,(int)(a-sbStart),(int)(b-a));OperationCancel.Check();sink?.Invoke(buf,k);pos+=k;int pct=(int)(pos*100/spec.Size);if(pct/5!=last){last=pct/5;log($"{name}: {pct}%");}}
+        OperationCancel.Check();Checks.Require(raw.ReadByte()==-1&&Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant()==spec.Sha256,"Invalid decompressed size/hash");Checks.Require(Convert.ToHexString(rootHash.GetHashAndReset()).ToLowerInvariant()==spec.RootSha256,"Raw root checksum mismatch");
         Checks.Require(Encoding.ASCII.GetString(gpt,512,8)=="EFI PART"&&BitConverter.ToUInt64(gpt,544)==(ulong)(spec.Size/512-1)&&BitConverter.ToUInt64(gpt,584)==2&&BitConverter.ToUInt32(gpt,596)==128,"Invalid GPT header");
         var rt=new Guid(gpt.AsSpan(1152,16));var begin=BitConverter.ToUInt64(gpt,1184);var end=BitConverter.ToUInt64(gpt,1192);Checks.Require(rt==Guid.Parse("0fc63daf-8483-4772-8e79-3d69d8477de4")&&begin==(ulong)(spec.RootOffset/512)&&end>=begin&&end-begin+1==(ulong)(spec.RootLength/512),"Invalid GPT root partition");
         var uuidHex=rootUuid.Replace("-","");Checks.Require(sb[56]==0x53&&sb[57]==0xef&&Convert.ToHexString(sb.AsSpan(104,16)).Equals(uuidHex,StringComparison.OrdinalIgnoreCase),"EXT4 UUID mismatch");log("Image stream SHA256, GPT and EXT4 UUID verified: "+rootUuid);
     }
-    static void Skip(Stream s,int count){var b=new byte[4096];while(count>0){int k=Math.Min(count,b.Length);s.ReadExactly(b.AsSpan(0,k));count-=k;}}
+    static void Skip(Stream s,int count){var b=new byte[4096];while(count>0){OperationCancel.Check();int k=Math.Min(count,b.Length);s.ReadExactly(b.AsSpan(0,k));count-=k;}}
     public void Dispose(){zip.Dispose();file.Dispose();}
 }
 // Public releases are downloaded without authentication; the index binds all chunks.
@@ -175,13 +179,13 @@ static class GitHub {
         return (v,run,attempt);
     }
     public static async Task Download(string dest,Action<string> log){
-        using var client=new HttpClient{Timeout=TimeSpan.FromHours(2)};client.DefaultRequestHeaders.UserAgent.ParseAdd("TabletOS-Installer/0.5.7");
+        using var client=new HttpClient{Timeout=TimeSpan.FromSeconds(60)};client.DefaultRequestHeaders.UserAgent.ParseAdd("TabletOS-Installer/0.5.9");
         string? tag=null;
         (Version Version,long Run,long Attempt)? best=null;
         for(int page=1;page<=10;page++){
-            using var response=await client.GetAsync(Api+$"?per_page=100&page={page}");
+            using var response=await client.GetAsync(Api+$"?per_page=100&page={page}",OperationCancel.Token);
             if(!response.IsSuccessStatusCode)throw new IOException($"Public GitHub Releases HTTP {(int)response.StatusCode}; try later or download the ZIP manually.");
-            using var list=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            using var list=JsonDocument.Parse(await response.Content.ReadAsStringAsync(OperationCancel.Token));
             foreach(var r in list.RootElement.EnumerateArray()){
                 string? t=r.GetProperty("tag_name").GetString();
                 var key=MiixReleaseKey(t);
@@ -190,16 +194,16 @@ static class GitHub {
         }
         Checks.Require(tag!=null,"No compatible public Miix release yet. Run build-system.yml on main, or select a local ZIP.");
         string baseUrl=Prefix+tag+"/";log("Public release: "+tag);
-        using var idx=await client.GetAsync(baseUrl+IndexName,HttpCompletionOption.ResponseHeadersRead);idx.EnsureSuccessStatusCode();
-        using var stream=await idx.Content.ReadAsStreamAsync();using var ms=new MemoryStream();var buf=new byte[1024*1024];int n;
-        while((n=await stream.ReadAsync(buf.AsMemory(0,4096)))>0){Checks.Require(ms.Length+n<=32768,"Release index too large");ms.Write(buf,0,n);}
+        using var idx=await client.GetAsync(baseUrl+IndexName,HttpCompletionOption.ResponseHeadersRead,OperationCancel.Token);idx.EnsureSuccessStatusCode();
+        using var stream=await idx.Content.ReadAsStreamAsync(OperationCancel.Token);using var ms=new MemoryStream();var buf=new byte[1024*1024];int n;
+        while((n=await OperationCancel.ReadHttp(stream,buf.AsMemory(0,4096)))>0){Checks.Require(ms.Length+n<=32768,"Release index too large");ms.Write(buf,0,n);}
         var index=JsonSerializer.Deserialize<ReleaseIndex>(ms.ToArray(),Checks.Json)??throw new InvalidDataException("Invalid release index");ValidateIndex(index);
         string tmp=dest+".partial-"+Guid.NewGuid().ToString("N");
         try{
             using(var output=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None))using(var full=IncrementalHash.CreateHash(HashAlgorithmName.SHA256)){
                 long total=0;foreach(var part in index.Parts){
-                    using var response=await client.GetAsync(baseUrl+part.Name,HttpCompletionOption.ResponseHeadersRead);response.EnsureSuccessStatusCode();using var input=await response.Content.ReadAsStreamAsync();using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);long size=0;int last=-1;
-                    while((n=await input.ReadAsync(buf))>0){size+=n;Checks.Require(size<=part.Size,"Release part exceeds expected size");await output.WriteAsync(buf.AsMemory(0,n));hash.AppendData(buf,0,n);full.AppendData(buf,0,n);total+=n;int pct=(int)(100*total/index.Size);if(pct/5!=last){last=pct/5;log($"Download {pct}% ({part.Name})");}}
+                    using var response=await client.GetAsync(baseUrl+part.Name,HttpCompletionOption.ResponseHeadersRead,OperationCancel.Token);response.EnsureSuccessStatusCode();using var input=await response.Content.ReadAsStreamAsync(OperationCancel.Token);using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);long size=0;int last=-1;
+                    while((n=await OperationCancel.ReadHttp(input,buf))>0){size+=n;Checks.Require(size<=part.Size,"Release part exceeds expected size");await output.WriteAsync(buf.AsMemory(0,n),OperationCancel.Token);hash.AppendData(buf,0,n);full.AppendData(buf,0,n);total+=n;int pct=(int)(100*total/index.Size);if(pct/5!=last){last=pct/5;log($"Download {pct}% ({part.Name})");}}
                     Checks.Require(size==part.Size&&Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant()==part.Sha256,"Release part checksum mismatch: "+part.Name);
                 }
                 Checks.Require(total==index.Size&&Convert.ToHexString(full.GetHashAndReset()).ToLowerInvariant()==index.Sha256,"Release ZIP checksum mismatch");output.Flush(true);
@@ -210,7 +214,7 @@ static class GitHub {
                 Checks.Require(Equals(package.M.Build,index.Build),"Release/image build identity mismatch");
                 log("Release manifest: "+package.Description+" / "+package.M.RootUuid);
             }
-            File.Move(tmp,dest);log("Downloaded and verified: "+dest);
+            OperationCancel.Check();File.Move(tmp,dest);log("Downloaded and verified: "+dest);
         }finally{if(File.Exists(tmp))File.Delete(tmp);}
     }
 }
