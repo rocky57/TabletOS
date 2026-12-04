@@ -47,11 +47,11 @@ static class Refind {
     }
     public static void Probe(Disk selected,Action<string> log){
         CheckMachine();Shell.Recheck(selected);char letter=FreeLetter();string mountvol=Shell.SystemExe("mountvol.exe");bool mounted=false;
-        try{Shell.Run(mountvol,new[]{letter+":","/s"});mounted=true;Inspect(letter,selected,log);ReportBootPaths(Path.Combine(letter+@":\","EFI"),log);log("EFI diagnostics passed. No ESP files or SD data changed.");}
+        try{Shell.Run(mountvol,new[]{letter+":","/s"});mounted=true;Inspect(letter,selected,log);ReportBootPaths(Path.Combine(letter+@":\","EFI"),log);ReportSpace(Path.Combine(letter+@":\","EFI"),log);log("EFI diagnostics passed. No ESP files or SD data changed.");}
         finally{if(mounted){try{Shell.Run(mountvol,new[]{letter+":","/d"});}catch(Exception ex){log("Cannot unmount temporary ESP drive: "+ex.Message);}}}
     }
     public static void Install(Package p,Disk selected,Action<string> log,Func<string,bool> confirm){
-        CheckMachine();using var card=new LockedDisk(selected,false,log);Shell.Recheck(selected);
+        CheckMachine();using var gate=EfiGate.Acquire();using var card=new LockedDisk(selected,false,log);Shell.Recheck(selected);
         char letter=FreeLetter();
         string mount=letter+@":\", mountvol=Shell.SystemExe("mountvol.exe");bool mounted=false;try{
             Shell.Run(mountvol,new[]{letter+":","/s"});mounted=true;
@@ -78,20 +78,34 @@ static class Refind {
             log("Compatibility loader: "+alias+"; existing="+aliasExists+"; full EXT4 scan not needed.");
             bool alreadyInstalled=exists&&aliasExists&&old.SequenceEqual(next);
             long free=new DriveInfo(mount).AvailableFreeSpace;
-            if(!alreadyInstalled)Checks.Require(free>=bytes+12L*1024*1024,"Not enough free ESP space. No files deleted.");
-            // Match the card to the boot kit using GPT and UUID only.
+            long required=checked(bytes+12L*1024*1024);
+            log($"ESP free {free/1048576.0:F2} MiB; new payload {bytes/1048576.0:F2} MiB; required with reserve {required/1048576.0:F2} MiB.");
+            // Match the card to the boot kit before offering any ESP writes, including recovery.
             card.CheckRootIdentity(p,log);Shell.Recheck(selected);
+            if(!alreadyInstalled&&free<required){
+                log("Not enough free ESP space. Checking abandoned staging directories only.");
+                RecoverMounted(letter,selected,extent,windows,espGuid,old,log,confirm);
+                free=new DriveInfo(mount).AvailableFreeSpace;
+                Checks.Require(free>=required,$"Not enough free ESP space: {free/1048576.0:F2} MiB available, {required/1048576.0:F2} MiB required. No committed slots or TOSBOOT aliases deleted. See recovery log.");
+            }
             if(alreadyInstalled){log("Boot slot and compatibility entry already installed. Select TabletOS Miix (repair ...) in rEFInd. No changes.");return;}
-            if(!confirm($"Miix internal EFI: {letter}:\nRoot UUID: {p.M.RootUuid}\nFree: {free/1048576} MiB; needed: {bytes/1048576+12} MiB with reserve.\nRoot UUID checked, full SD contents not reverified.\nUse only a successfully written matching card.\nAdd TabletOS only; preserve Windows and Ubuntu?")){log("Cancelled; no EFI changes.");return;}
+            if(!confirm($"Miix internal EFI: {letter}:\nRoot UUID: {p.M.RootUuid}\nFree: {free/1048576} MiB; needed: {bytes/1048576+12} MiB with reserve.\nRoot UUID checked, full SD contents not reverified.\nUse only a successfully written matching card.\nAdd TabletOS only; preserve Windows and Ubuntu?")){log("Boot installation cancelled; no additional EFI changes. See log for any completed recovery.");return;}
             Shell.Recheck(selected);
             // Revalidate the card identity and mount after confirmation, before the first write.
             card.CheckRootIdentity(p,log);
             var after=Inspect(letter,selected,log);
             Checks.Require(after.Extent==extent&&after.Windows==windows&&after.EspGuid==espGuid,"EFI or Windows mount changed. No changes.");
             Checks.Require(File.ReadAllBytes(conf).SequenceEqual(old),"rEFInd config changed. No changes.");
-            var stamp=DateTime.UtcNow.ToString("yyyyMMddTHHmmss")+"-"+Guid.NewGuid().ToString("N")[..8];var backupFolder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"TabletOS","Recovery",stamp);Directory.CreateDirectory(backupFolder);var saved=Path.Combine(backupFolder,"refind.conf");WriteNew(saved,old);Checks.Require(File.ReadAllBytes(saved).SequenceEqual(old),"Backup verification failed");
+            Checks.Require(new DriveInfo(mount).AvailableFreeSpace>=required,"ESP space changed before installation. No files written.");
+            var stamp=StageRecovery.Stamp();var backupFolder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"TabletOS","Recovery",stamp);Directory.CreateDirectory(backupFolder);var saved=Path.Combine(backupFolder,"refind.conf");WriteNew(saved,old);Checks.Require(File.ReadAllBytes(saved).SequenceEqual(old),"Backup verification failed");
             var backup=conf+".tabletos-"+stamp+".bak";WriteNew(backup,old);Checks.Require(File.ReadAllBytes(backup).SequenceEqual(old),"EFI backup verification failed");log("Configuration backup: "+saved);
-            if(!exists){var parent=Path.GetDirectoryName(target)!;Directory.CreateDirectory(parent);var stage=Path.Combine(parent,".stage-"+stamp);Directory.CreateDirectory(stage);foreach(var n in names)CopyVerified(p,n,Path.Combine(stage,n));Directory.Move(stage,target);}
+            // Stage only the new slot; remove incomplete staging even if a copy fails.
+            if(!exists){
+                var parent=Path.GetDirectoryName(target)!;Directory.CreateDirectory(parent);string stageName=".stage-"+stamp;var stage=Path.Combine(parent,stageName);
+                Checks.Require(!Directory.Exists(stage)&&!File.Exists(stage),"Unexpected existing staging path");Directory.CreateDirectory(stage);
+                try{foreach(var n in names)CopyVerified(p,n,Path.Combine(stage,n));Directory.Move(stage,target);}
+                finally{StageRecovery.CleanupOwnStage(parent,stageName,log);}
+            }
             if(!aliasExists){
                 Directory.CreateDirectory(Path.GetDirectoryName(alias)!);
                 var stagedAlias=alias+".stage-"+stamp;
@@ -107,6 +121,48 @@ static class Refind {
                 try{if(!File.Exists(conf)||File.ReadAllBytes(conf).SequenceEqual(next)){var restore=conf+".restore-"+stamp;WriteNew(restore,old);File.Move(restore,conf,true);Checks.Require(File.ReadAllBytes(conf).SequenceEqual(old),"Rollback verification failed");log("Original rEFInd config restored");}}catch(Exception rollback){log("Automatic rollback failed: "+rollback.Message);}
                 log("EFI configuration write failed. Keep the backup: "+saved);throw;}
             log("TabletOS boot entry installed. Original Windows, Ubuntu and rEFInd executable untouched. No NVRAM changes. Shut down with the matching SD inserted. Select TabletOS Miix (repair ...) in rEFInd.");
+        }finally{if(mounted){try{Shell.Run(mountvol,new[]{letter+":","/d"});}catch(Exception ex){log("Cannot unmount temporary ESP drive: "+ex.Message);}}}
+    }
+    // Serialize new installer instances; older versions must be closed before recovery.
+    sealed class EfiGate:IDisposable{
+        readonly System.Threading.Mutex mutex=new(false,@"Global\TabletOS-Miix-EFI-Write");bool held;
+        public static EfiGate Acquire(){var gate=new EfiGate();try{try{gate.held=gate.mutex.WaitOne(0);}catch(System.Threading.AbandonedMutexException){gate.held=true;}Checks.Require(gate.held,"Another TabletOS EFI operation is running. Close it first.");return gate;}catch{gate.Dispose();throw;}}
+        public void Dispose(){if(held){mutex.ReleaseMutex();held=false;}mutex.Dispose();}
+    }
+    static string RecoveryReferences(byte[] config){
+        Checks.Require(config.Length<1024*1024,"Unexpected rEFInd config size");string text=Checks.ReadUtf8(config).TrimStart('\uFEFF');
+        // Cannot prove an arbitrary external include does not refer to a stage; fail closed.
+        Checks.Require(!Regex.IsMatch(text,@"^\s*include(?:\s|$)",RegexOptions.IgnoreCase|RegexOptions.Multiline),"Active rEFInd include directive: automatic stage recovery refused. Inspect configuration manually.");
+        return text;
+    }
+    static void ReportSpace(string efi,Action<string> log){
+        var conf=Path.Combine(efi,"refind","refind.conf");var raw=File.ReadAllBytes(conf);string refs=Checks.ReadUtf8(raw);
+        StageRecovery.ReportDuplicates(efi,refs,log);
+        try{var stages=StageRecovery.Find(Path.Combine(efi,"TabletOS"),RecoveryReferences(raw),DateTime.UtcNow,log);log($"Potential stage recovery: {stages.Count} directories, {stages.Sum(x=>x.Bytes)/1048576.0:F2} MiB logical file bytes. Actual free space will be remeasured.");}
+        catch(InvalidDataException e){log("Automatic stage recovery unavailable: "+e.Message);}
+    }
+    static void RecoverMounted(char letter,Disk selected,VolumeExtent extent,VolumeExtent windows,Guid? espGuid,byte[] old,Action<string> log,Func<string,bool> confirm){
+        string mount=letter+@":\",efi=Path.Combine(mount,"EFI"),root=Path.Combine(efi,"TabletOS"),conf=Path.Combine(efi,"refind","refind.conf");
+        string refs=RecoveryReferences(old);var now=DateTime.UtcNow;
+        var stages=StageRecovery.Find(root,refs,now,log);
+        if(stages.Count==0){log("No eligible abandoned staging directories found. Nothing removed.");return;}
+        string windowsRoot=Path.GetPathRoot(Environment.SystemDirectory)!;
+        Checks.Require(!string.Equals(windowsRoot,mount,StringComparison.OrdinalIgnoreCase),"Recovery destination must not be the ESP");
+        string backup=Path.Combine(windowsRoot,"TabletOS-Recovery-"+StageRecovery.Stamp());
+        long needed=stages.Sum(x=>x.Bytes);Checks.Require(new DriveInfo(windowsRoot).AvailableFreeSpace>=needed+4L*1048576,"Not enough Windows space for verified recovery backup. Nothing removed.");
+        string list=string.Join("\n",stages.Take(12).Select(x=>x.Name+" ("+(x.Bytes/1048576.0).ToString("F1")+" MiB)"));
+        if(stages.Count>12)list+="\nSee log for remaining directories.";
+        if(!confirm($"Archive and remove {stages.Count} abandoned TabletOS staging directories?\n{list}\nTotal file bytes: {needed/1048576.0:F2} MiB.\nBackup: {backup}\nClose all other TabletOS installers before proceeding. No committed boot slots, TOSBOOT, Windows, Ubuntu or rEFInd files will be removed.")){log("Recovery declined. Nothing removed.");return;}
+        void Revalidate(){Shell.Recheck(selected);var identity=Inspect(letter,selected,log);Checks.Require(identity.Extent==extent&&identity.Windows==windows&&identity.EspGuid==espGuid,"EFI or Windows mount changed; recovery stopped.");Checks.Require(File.ReadAllBytes(conf).SequenceEqual(old),"rEFInd config changed; recovery stopped.");}
+        Revalidate();long before=new DriveInfo(mount).AvailableFreeSpace;
+        StageRecovery.ArchiveAndRemove(root,stages,backup,refs,now,log,Revalidate);
+        long after=new DriveInfo(mount).AvailableFreeSpace;
+        log($"ESP recovered {(after-before)/1048576.0:F2} MiB; free now {after/1048576.0:F2} MiB. Backup: {backup}");
+    }
+    public static void Recover(Disk selected,Action<string> log,Func<string,bool> confirm){
+        CheckMachine();using var gate=EfiGate.Acquire();Shell.Recheck(selected);char letter=FreeLetter();string mountvol=Shell.SystemExe("mountvol.exe");bool mounted=false;
+        try{Shell.Run(mountvol,new[]{letter+":","/s"});mounted=true;var identity=Inspect(letter,selected,log);string efi=Path.Combine(letter+@":\","EFI");var old=File.ReadAllBytes(Path.Combine(efi,"refind","refind.conf"));
+            ReportSpace(efi,log);RecoverMounted(letter,selected,identity.Extent,identity.Windows,identity.EspGuid,old,log,confirm);
         }finally{if(mounted){try{Shell.Run(mountvol,new[]{letter+":","/d"});}catch(Exception ex){log("Cannot unmount temporary ESP drive: "+ex.Message);}}}
     }
 }

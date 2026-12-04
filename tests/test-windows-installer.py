@@ -45,8 +45,8 @@ class ManifestTests(unittest.TestCase):
             self.assertIn(x,p)
     def test_installer_version_and_publication(self):
         workflow=(R/'.github/workflows/build-windows-installer.yml').read_text();program=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text();project=(R/'installers/windows/TabletOSInstaller/TabletOSInstaller.csproj').read_text()
-        self.assertIn('<Version>0.5.7</Version>',project);self.assertIn('Installer 0.5.7',program)
-        self.assertIn('installer-v0.5.7-',workflow);self.assertIn('TabletOS-Installer-v0.5.7-win-$arch.exe',workflow)
+        self.assertIn('<Version>0.5.8</Version>',project);self.assertIn('Installer 0.5.8',program)
+        self.assertIn('installer-v0.5.8-',workflow);self.assertIn('TabletOS-Installer-v0.5.8-win-$arch.exe',workflow)
         self.assertIn('needs: windows',workflow)
     def test_internal_emmc_reported_as_sd(self):
         storage=(R/'installers/windows/TabletOSInstaller/Storage.cs').read_text();program=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text();refind=(R/'installers/windows/TabletOSInstaller/Refind.cs').read_text()
@@ -65,7 +65,7 @@ class ManifestTests(unittest.TestCase):
         self.assertIn('!Boot&&!System&&!ReadOnly&&!Offline&&!Protected',storage)
         for token in ('Miix internal eMMC reported as SD accepted on Windows disk','internal eMMC reported as SD is NEVER eligible for raw image write','other SD disk rejected even with forged system flags','WindowsDiskNumber=9','DiskBoot=false','DiskReadOnly=true','DiskOffline=true','missing Storage boot flags accepted only with independent native Windows extent','wrong/overlapping native Windows extent rejected even with advisory flags'):
             self.assertIn(token,program)
-        self.assertLess(refind.index('Not enough free ESP space'),refind.index('card.CheckRootIdentity(p,log)'))
+        self.assertLess(refind.index('card.CheckRootIdentity(p,log)'),refind.index('RecoverMounted(letter,selected,extent,windows,espGuid,old,log,confirm)'))
         self.assertLess(refind.index('card.CheckRootIdentity(p,log)'),refind.index('WriteNew(saved,old)'))
     def test_quick_root_identity_no_full_scan(self):
         storage=(R/'installers/windows/TabletOSInstaller/Storage.cs').read_text();refind=(R/'installers/windows/TabletOSInstaller/Refind.cs').read_text();program=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text()
@@ -74,7 +74,7 @@ class ManifestTests(unittest.TestCase):
             self.assertIn(token,quick)
         for token in ('HashRange','RootSha256','IncrementalHash','while(','for('):self.assertNotIn(token,quick)
         self.assertNotIn('HashRange',refind);self.assertEqual(refind.count('card.CheckRootIdentity(p,log)'),2)
-        self.assertLess(refind.index('Not enough free ESP space'),refind.index('card.CheckRootIdentity(p,log)'))
+        self.assertLess(refind.index('card.CheckRootIdentity(p,log)'),refind.index('RecoverMounted(letter,selected,extent,windows,espGuid,old,log,confirm)'))
         self.assertLess(refind.rindex('card.CheckRootIdentity(p,log)'),refind.index('WriteNew(saved,old)'))
         self.assertIn('HashRange(0,spec.Size,log,"Read-back")==spec.Sha256',storage)
         for token in ('quick SD identity reads only 2048 metadata bytes','changed filesystem contents allowed by identity-only check','quick SD identity rejects wrong UUID','quick SD identity rejects invalid GPT','quick SD identity rejects wrong filesystem magic'):
@@ -119,4 +119,12 @@ class ManifestTests(unittest.TestCase):
         self.assertIn('non EFI subsystem rejected',t)
         self.assertLess(r.index('Checks.VerifyLoaderFile(stagedAlias'),r.index('File.Move(stagedAlias,alias)'))
         w=(R/'.github/workflows/build-system.yml').read_text();self.assertLess(w.index('test-refind-boot.sh'),w.index('make_manifest.py" . raw'))
+    def test_stage_recovery_058(self):
+        c=R/'installers/windows/TabletOSInstaller'; r=(c/'Refind.cs').read_text();p=(c/'Program.cs').read_text();s=(c/'StageRecovery.cs').read_text()
+        for token in ('Recover EFI space','StageRecovery.SelfTest(Test)'):self.assertIn(token,p)
+        for token in ('StageRecovery.CleanupOwnStage(parent,stageName,log)','StageRecovery.ArchiveAndRemove(root,stages,backup,refs,now,log,Revalidate)','RecoveryReferences(old)','Environment.SystemDirectory','new DriveInfo(mount).AvailableFreeSpace','EfiGate.Acquire()','StageRecovery.ReportDuplicates'):self.assertIn(token,r)
+        for token in ('AddMinutes(-10)','FileAttributes.ReparsePoint','Allowed.Contains(n)','references.Contains(name','Same(s,Inspect','revalidate?.Invoke()','Directory.Delete(path,false)','Duplicate content:','report only','verified backup before staging cleanup','changed EFI configuration blocks deletion after backup','duplicates and active alias reported without deletion'):self.assertIn(token,s)
+        self.assertLess(s.index('revalidate?.Invoke()'),s.index('File.Delete(source)'))
+        self.assertLess(s.index('HashFile(destination)==hashes[destination]'),s.index('File.Delete(source)'))
+        self.assertNotIn('Directory.Delete(path,true)',s)
 if __name__=='__main__':unittest.main(verbosity=2)

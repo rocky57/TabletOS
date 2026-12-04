@@ -1,6 +1,6 @@
-# TabletOS Windows Installer v0.5.7 (development preview)
+# TabletOS Windows Installer v0.5.8 (development preview)
 
-Windows installer component 0.5.7; image format remains 0.4.0 (image release 0.5.3) (Debian 13, Phosh,
+Windows installer component 0.5.8; image format remains 0.4.0 (image release 0.5.3) (Debian 13, Phosh,
 packaged kernel, split-boot). The monorepo's existing workflows and Linux installer
 remain available. No change to Android images or camera drivers. Requires a NEW
 successful `build-system.yml` run containing `WINDOWS-INSTALLER.json` after the
@@ -9,8 +9,8 @@ three QEMU tests. Older artifacts without that manifest are rejected.
 ## Windows
 
 Download the corresponding artifact from `build-windows-installer.yml`:
-`TabletOS-Installer-v0.5.7-win-x64` for 64-bit Windows or
-`TabletOS-Installer-v0.5.7-win-x86` for 32-bit Windows (check Settings > System > About,
+`TabletOS-Installer-v0.5.8-win-x64` for 64-bit Windows or
+`TabletOS-Installer-v0.5.8-win-x86` for 32-bit Windows (check Settings > System > About,
 not the UEFI bitness). Extract the ZIP. `TabletOS-Installer.exe` is a self-contained
 .NET 10 WinForms application; no WSL or Linux required. Windows 10 support for modern
 .NET depends on the Windows release (supported LTSC/Enterprise releases; other builds
@@ -144,3 +144,6 @@ For an existing, matching SD, run Add to Miix rEFInd again. The installer preser
 
 ## Windows installer 0.5.7: boot repair
 For the existing matching SD and ZIP, use **Add / Repair TabletOS Boot**. The repair uses `EFI/TOSBOOT/R<7-hex>.EFI` and the GPT ESP GUID when available, removes only exact legacy/compatibility stanzas for this slot, and keeps other OS entries and backups. It tolerates a missing or invalid original GRUB when the remaining slot files match the ZIP. A damaged or colliding repair alias is rejected rather than overwritten. Full SD rewrite is unnecessary. The image remains 0.5.3. CI adds a real IA32 rEFInd chainloading smoke test using an equivalent generated menu stanza. Physical testing is still required.
+
+## Windows installer 0.5.8: EFI space recovery
+Close all other installer instances. With the matching SD selected, use **Check Miix EFI** to inspect space and SHA256-identical files; **Recover EFI space** archives abandoned `.stage-YYYYMMDDTHHMMSS-xxxxxxxx` directories on the Windows system volume before removing them. Only known flat staging files older than ten minutes are eligible. Active rEFInd includes, config references, unknown entries and reparse points block recovery or cause the candidate to be skipped. No committed boot slot, TOSBOOT alias or other OS file is removed by recovery. A space shortage during **Add / Repair TabletOS Boot** offers the same explicit confirmation, then rechecks actual free space. Incomplete staging from the current invocation is cleaned in `finally`. Retain the verified backup until physical boot succeeds. Duplicate reporting is diagnostic only; a matching hash does not establish that a loader is unused.
