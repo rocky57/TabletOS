@@ -63,7 +63,13 @@ python tools/TabletOS-VirtualLab.py "D:\Pobrane\TabletOS-Miix-download.json" --s
 
 All parts must be alongside the local index. Use `--offline` to disable network
 access with a local image, installed firmware and installed zstd. The local
-input can also be the joined ZIP, raw `.img` or `.img.zst`. Explicit firmware
+input can also be the joined ZIP, raw `.img` or `.img.zst`. The release ZIP
+contains the SD disk image and a separate `internal-efi-kit/.../initrd.img`
+boot file. Virtual Lab ignores the boot kit, selects the one SD payload
+listed in `WINDOWS-INSTALLER.json`, and verifies its compressed and raw
+SHA-256 hashes when the manifest supplies them. The selected filename and
+ignored boot files appear in `report.json`. Multiple real disk images are
+rejected instead of guessed. Explicit firmware
 paths remain supported. A split CODE and VARS pair must match and be IA32.
 
 ## Linux (Debian/Ubuntu)

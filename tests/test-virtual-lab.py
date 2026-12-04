@@ -75,6 +75,81 @@ class LabTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'exactly one'):
             LAB.extract_image(p, self.work)
 
+    def installer_zip(self, compressed, raw, extra=None, manifest=True, wrong_raw=False):
+        """Use exactly the path layout from installers/windows/package_release.py."""
+        name = 'TabletOS-Miix300-v0.4-SD.img.zst'
+        root = 'd40cb3a7-22cd-4c30-ba5d-0bc0b67788b7'
+        slot = root + '-' + LAB.KERNEL + '-0123456789ab'
+        base = 'internal-efi-kit/EFI/TabletOS/' + slot + '/'
+        files = {name: compressed, 'root-uuid.txt':root.encode(),
+                 'internal-efi-kit/slot.txt':slot.encode(), base+'vmlinuz':b'kernel',
+                 base+'initrd.img':b'not a disk', base+'grubia32.efi':b'loader',
+                 base+'loader.sha256':b'loader hash'}
+        m = dict(schema=1, device='MIIX-300-10IBY', systemVersion='0.4.0',
+                 rootUuid=root, slot=slot,
+                 raw=dict(size=len(raw), sha256='0'*64 if wrong_raw else hashlib.sha256(raw).hexdigest()),
+                 files={n:dict(size=len(b),sha256=hashlib.sha256(b).hexdigest()) for n,b in files.items()})
+        p=self.root/'installer.zip'
+        with zipfile.ZipFile(p, 'w') as z:
+            # Write the initrd first: selection cannot depend on ZIP entry order.
+            for n,b in sorted(files.items(),key=lambda x: not x[0].endswith('/initrd.img')): z.writestr(n,b)
+            if manifest: z.writestr('WINDOWS-INSTALLER.json',json.dumps(m))
+            if extra: z.writestr(*extra)
+        return p, name, base+'initrd.img'
+
+    def test_installer_zip_with_boot_kit(self):
+        raw=b'raw SD payload';compressed=b'compressed SD payload'
+        p,name,initrd=self.installer_zip(compressed,raw)
+        def decompress(cmd,check):
+            self.assertEqual(Path(cmd[-1]).read_bytes(),compressed)
+            Path(cmd[-2]).write_bytes(raw)
+        report={}
+        with mock.patch.object(LAB,'portable_zstd',return_value='zstd'),mock.patch.object(LAB.subprocess,'run',side_effect=decompress) as run:
+            self.assertEqual(LAB.extract_image(p,self.work,report).read_bytes(),raw)
+            run.assert_called_once()
+        self.assertEqual(report['selected_image'],name)
+        self.assertEqual(report['ignored_boot_files'],[initrd])
+        self.assertEqual(report['manifest_kernel'],LAB.KERNEL)
+        self.assertEqual(set(x.name for x in self.work.iterdir()),{'input.img.zst','disk.img'})
+
+    def test_installer_zip_wrong_raw_hash(self):
+        raw=b'raw SD payload';p,_,_=self.installer_zip(b'compressed',raw,wrong_raw=True)
+        def decompress(cmd,check): Path(cmd[-2]).write_bytes(raw)
+        with mock.patch.object(LAB,'portable_zstd',return_value='zstd'),mock.patch.object(LAB.subprocess,'run',side_effect=decompress):
+            with self.assertRaisesRegex(ValueError,'Raw image checksum mismatch'): LAB.extract_image(p,self.work)
+
+    def test_legacy_zip_boot_kit_ignored(self):
+        p,name,initrd=self.installer_zip(b'zst',b'raw',manifest=False)
+        with zipfile.ZipFile(p) as z:
+            entry,ignored=LAB.disk_zip_entry(z)
+            self.assertEqual(entry.filename,name);self.assertEqual(ignored,[initrd])
+
+    def test_boot_kit_only_rejected(self):
+        p=self.root/'boot.zip'
+        with zipfile.ZipFile(p,'w') as z: z.writestr('internal-efi-kit/EFI/TabletOS/slot/initrd.img',b'boot')
+        with self.assertRaisesRegex(ValueError,'found 0'): LAB.extract_image(p,self.work)
+
+    def test_second_real_disk_still_rejected(self):
+        p,_,_=self.installer_zip(b'zst',b'raw',extra=('other.img',b'another disk'))
+        with self.assertRaisesRegex(ValueError,'found 2'): LAB.extract_image(p,self.work)
+
+    def test_manifest_must_bind_disk(self):
+        p=self.root/'unlisted.zip'
+        with zipfile.ZipFile(p,'w') as z:
+            z.writestr('TabletOS.img',b'disk');z.writestr('WINDOWS-INSTALLER.json',json.dumps(dict(device='MIIX-300-10IBY',files={})))
+        with self.assertRaisesRegex(ValueError,'not listed'): LAB.extract_image(p,self.work)
+
+    @unittest.skipUnless(__import__('shutil').which('zstd'),'native zstd unavailable (portable tests still run)')
+    def test_real_compressed_installer(self):
+        # Real Zstandard round trip, in addition to the portable mocked case.
+        raw=b'actual compressed SD fixture'*4096
+        compressed=LAB.subprocess.run(['zstd','-q','-c'],input=raw,stdout=LAB.subprocess.PIPE,check=True).stdout
+        p,name,initrd=self.installer_zip(compressed,raw)
+        report={}
+        self.assertEqual(LAB.extract_image(p,self.work,report,offline=True).read_bytes(),raw)
+        self.assertEqual(report['selected_image'],name)
+        self.assertEqual(report['ignored_boot_files'],[initrd])
+
     def test_zip_does_not_extract_traversal(self):
         p = self.root / 'release.zip'
         with zipfile.ZipFile(p, 'w') as z:

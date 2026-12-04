@@ -59,7 +59,7 @@ def fetch(url, limit, destination=None, size=None, digest=None):
     """HTTPS only; bounded streaming, atomic destination, verified expected digest."""
     if urllib.parse.urlsplit(url).scheme != 'https':
         raise ValueError('HTTPS required')
-    request = urllib.request.Request(url, headers={'User-Agent':'TabletOS-VirtualLab/1.1','Accept':'application/vnd.github+json' if url.startswith(API+'/') else '*/*'})
+    request = urllib.request.Request(url, headers={'User-Agent':'TabletOS-VirtualLab/1.2','Accept':'application/vnd.github+json' if url.startswith(API+'/') else '*/*'})
     partial = None
     if destination:
         fd, name = tempfile.mkstemp(prefix=destination.name+'.', suffix='.partial', dir=destination.parent)
@@ -320,35 +320,71 @@ def join_parts(index, work):
     return target
 
 
+def disk_zip_entry(z, manifest=None):
+    """The installer includes initrd.img in its EFI kit; that is NOT a disk."""
+    entries = []
+    ignored = []
+    for entry in z.infolist():
+        if entry.is_dir() or not entry.filename.lower().endswith(('.img', '.img.zst')):
+            continue
+        # ZIP paths are POSIX, but tolerate Windows separators for classification.
+        path = pathlib.PurePosixPath(entry.filename.replace('\\', '/').lower())
+        if 'internal-efi-kit' in path.parts or re.match(r'^(?:initrd|initramfs|vmlinuz)(?:[.\-_]|$)', path.name):
+            ignored.append(entry.filename)
+            continue
+        entries.append(entry)
+    if len(entries) != 1:
+        names = ', '.join(i.filename for i in entries[:12]) or '(none)'
+        raise ValueError('ZIP must contain exactly one SD disk image (excluding EFI boot files); found %d: %s' % (len(entries), names))
+    entry = entries[0]
+    if manifest is not None:
+        # The release packager places the SD payload at archive root. The
+        # manifest must explicitly bind it, never guess from an EFI kit file.
+        if '/' in entry.filename or '\\' in entry.filename:
+            raise ValueError('Installer SD image must be at ZIP root')
+        files = manifest.get('files')
+        if not isinstance(files, dict) or entry.filename not in files:
+            raise ValueError('SD image is not listed in installer manifest: ' + entry.filename)
+    return entry, ignored
+
+
 def extract_image(src, work, report=None, offline=False):
     raw_spec = None
     src = regular(src)
     if src.suffix.lower() == '.json':
+        print('Joining and verifying ZIP parts:', src, flush=True)
         src = join_parts(src, work)
     if src.suffix.lower() == '.zip':
         with zipfile.ZipFile(src) as z:
-            entries = [i for i in z.infolist() if not i.is_dir() and i.filename.lower().endswith(('.img', '.img.zst'))]
-            if len(entries) != 1:
-                raise ValueError('ZIP must contain exactly one raw image or .img.zst')
-            entry = entries[0]
+            manifest = None
+            manifest_entries = [i for i in z.infolist() if i.filename == 'WINDOWS-INSTALLER.json']
+            if manifest_entries:
+                if len(manifest_entries) != 1 or manifest_entries[0].file_size > 1024**2:
+                    raise ValueError('Ambiguous or oversized installer manifest')
+                manifest = json.loads(z.read(manifest_entries[0]))
+                if not isinstance(manifest, dict) or manifest.get('device') != 'MIIX-300-10IBY':
+                    raise ValueError('Wrong installer device')
+            entry, ignored = disk_zip_entry(z, manifest)
+            print('Selected SD image:', entry.filename, flush=True)
+            if ignored:
+                print('Ignoring EFI boot files:', ', '.join(ignored), flush=True)
+            if report is not None:
+                report['selected_image'] = entry.filename
+                report['ignored_boot_files'] = ignored
             # Never extract arbitrary names from archives.
             target = work / ('input.img.zst' if entry.filename.lower().endswith('.zst') else 'input.img')
             spec = None
-            if 'WINDOWS-INSTALLER.json' in z.namelist():
-                if z.getinfo('WINDOWS-INSTALLER.json').file_size > 1024**2: raise ValueError('Manifest too large')
-                manifest = json.loads(z.read('WINDOWS-INSTALLER.json'))
-                if manifest.get('device') != 'MIIX-300-10IBY':
-                    raise ValueError('Wrong installer device')
+            if manifest is not None:
                 spec = manifest['files'][entry.filename]
                 raw_spec = manifest.get('raw')
-                if raw_spec is not None and (type(raw_spec.get('size')) is not int or not 0<raw_spec['size']<=64*GIB or not valid_digest(raw_spec.get('sha256'))): raise ValueError('Invalid raw image manifest')
+                if raw_spec is not None and (not isinstance(raw_spec, dict) or type(raw_spec.get('size')) is not int or not 0<raw_spec['size']<=64*GIB or not valid_digest(raw_spec.get('sha256'))): raise ValueError('Invalid raw image manifest')
                 if report is not None:
                     report['image_build'] = manifest.get('build')
                     root=manifest.get('rootUuid','');slot=manifest.get('slot','')
                     if re.fullmatch(r'[0-9a-f-]{36}',root) and slot.startswith(root+'-'):
                         match=re.fullmatch(r'([A-Za-z0-9.+~_-]{1,100})-[a-f0-9]{12}',slot[len(root)+1:])
                         if match: report['manifest_kernel']=match.group(1)
-                if spec['size'] != entry.file_size or not valid_digest(spec['sha256']):
+                if not isinstance(spec, dict) or type(spec.get('size')) is not int or spec['size'] != entry.file_size or not valid_digest(spec.get('sha256')):
                     raise ValueError('Image manifest mismatch')
             space(work,entry.file_size + (raw_spec['size'] if raw_spec and entry.filename.lower().endswith('.zst') else 0))
             with z.open(entry) as a, target.open('xb') as b:
@@ -359,12 +395,15 @@ def extract_image(src, work, report=None, offline=False):
     if src.name.lower().endswith('.img.zst'):
         target = work / 'disk.img'
         if raw_spec: space(work,raw_spec['size']+GIB)
+        print('Decompressing SD disk image:', src, flush=True)
         tool=executable('zstd') if offline else portable_zstd(work)
         subprocess.run([tool, '-d', '-o', str(target), str(src)], check=True)
         src = target
     if src.suffix.lower() != '.img':
         raise ValueError('Expected .img, .img.zst, ZIP or TabletOS-Miix-download.json')
-    if raw_spec and not file_matches(src,raw_spec['size'],raw_spec['sha256']): raise ValueError('Raw image checksum mismatch')
+    if raw_spec:
+        if not file_matches(src,raw_spec['size'],raw_spec['sha256']): raise ValueError('Raw image checksum mismatch')
+        print('PASS: raw SD disk size and SHA256 verified', flush=True)
     return regular(src)
 
 
