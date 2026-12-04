@@ -16,7 +16,7 @@ record Disk(int Number,string Name,string Serial,string Unique,string Path,strin
 }
 // Physical identity of a mounted volume; independent of Storage provider drive letters.
 readonly record struct VolumeExtent(uint DiskNumber,long Offset,long Length);
-record EspIdentity(int Number,bool IsSystem,string Type,string Bus,bool DiskSystem,long Size,long Offset);
+record EspIdentity(int Number,bool IsSystem,string Type,string Bus,bool DiskSystem,long Size,long Offset,int WindowsDiskNumber,bool DiskBoot,bool DiskReadOnly,bool DiskOffline);
 static class Shell {
     public static bool Admin=>new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
     public static string SystemExe(string path)=>System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),Environment.Is64BitOperatingSystem&&!Environment.Is64BitProcess?"Sysnative":"System32",path);
@@ -71,14 +71,29 @@ $n=[uint32]__DISK__; $offset=[long]__OFFSET__
 $matches=@(Get-Partition -ErrorAction Stop | Where-Object { $_.DiskNumber -eq $n -and $_.Offset -eq $offset })
 if($matches.Count -ne 1){throw ('Cannot uniquely identify mounted system ESP on physical disk '+$n+' at byte '+$offset+' (matches: '+$matches.Count+')')}
 $p=$matches[0]; $d=Get-Disk -Number $n -ErrorAction Stop
-[pscustomobject]@{Number=[int]$d.Number;IsSystem=[bool]$p.IsSystem;Type=[string]$p.GptType;Bus=[string]$d.BusType;DiskSystem=[bool]$d.IsSystem;Size=[long]$p.Size;Offset=[long]$p.Offset} | ConvertTo-Json -Compress
+# The Windows OS volume is independently resolved, not inferred from the SD bus or disk index.
+$windows=@(Get-Partition -DriveLetter ($env:SystemDrive.TrimEnd(':')) -ErrorAction Stop)
+if($windows.Count -ne 1 -or $null -eq $windows[0].DiskNumber){throw 'Cannot uniquely resolve the Windows OS disk'}
+[pscustomobject]@{Number=[int]$d.Number;IsSystem=[bool]$p.IsSystem;Type=[string]$p.GptType;Bus=[string]$d.BusType;DiskSystem=[bool]$d.IsSystem;Size=[long]$p.Size;Offset=[long]$p.Offset;WindowsDiskNumber=[int]$windows[0].DiskNumber;DiskBoot=[bool]$d.IsBoot;DiskReadOnly=[bool]$d.IsReadOnly;DiskOffline=[bool]$d.IsOffline} | ConvertTo-Json -Compress
 """;
         var culture=System.Globalization.CultureInfo.InvariantCulture;
         return cmd.Replace("__DISK__",extent.DiskNumber.ToString(culture)).Replace("__OFFSET__",extent.Offset.ToString(culture));
     }
     internal static EspIdentity ParseEspIdentity(string json)=>JsonSerializer.Deserialize<EspIdentity>(json,Checks.Json)??throw new IOException("No EFI identity returned");
     internal static void RequireInternalEsp(VolumeExtent extent,EspIdentity esp,int selectedNumber){
-        Checks.Require(esp.Number>=0&&(uint)esp.Number==extent.DiskNumber&&esp.Number!=selectedNumber&&esp.Offset==extent.Offset&&esp.Size==extent.Length&&esp.IsSystem&&esp.DiskSystem&&string.Equals(esp.Type?.Trim('{','}'),"c12a7328-f81f-11d2-ba4b-00a0c93ec93b",StringComparison.OrdinalIgnoreCase)&&!string.IsNullOrWhiteSpace(esp.Bus)&&!string.Equals(esp.Bus,"USB",StringComparison.OrdinalIgnoreCase)&&!string.Equals(esp.Bus,"SD",StringComparison.OrdinalIgnoreCase)&&esp.Size>=200L*1024*1024&&esp.Size<=1024L*1024*1024,"Unexpected internal ESP. No changes.");
+        // On Miix 300-10IBY the internal eMMC can be reported as SD, just like the spare card.
+        // Bus type alone is not evidence that a disk is removable. Require the exact mounted
+        // system ESP to be on the physical disk that contains the running Windows OS.
+        string details=$"disk={esp.Number}; windowsDisk={esp.WindowsDiskNumber}; selectedSD={selectedNumber}; bus={esp.Bus}; partitionSystem={esp.IsSystem}; diskSystem={esp.DiskSystem}; diskBoot={esp.DiskBoot}; readOnly={esp.DiskReadOnly}; offline={esp.DiskOffline}; type={esp.Type}; offset={esp.Offset}/{extent.Offset}; size={esp.Size}/{extent.Length}";
+        void Require(bool ok,string reason)=>Checks.Require(ok,"Unexpected internal ESP: "+reason+". No changes. "+details);
+        Require(esp.Number>=0&&(uint)esp.Number==extent.DiskNumber&&esp.Number!=selectedNumber,"physical disk mismatch or selected SD");
+        Require(esp.WindowsDiskNumber==esp.Number,"EFI is not on the running Windows disk");
+        Require(esp.Offset==extent.Offset&&esp.Size==extent.Length,"partition extent mismatch");
+        Require(esp.IsSystem&&esp.DiskSystem&&esp.DiskBoot,"Windows system/boot flags missing");
+        Require(!esp.DiskReadOnly&&!esp.DiskOffline,"system disk not writable/online");
+        Require(string.Equals(esp.Type?.Trim('{','}'),"c12a7328-f81f-11d2-ba4b-00a0c93ec93b",StringComparison.OrdinalIgnoreCase),"not a GPT EFI partition");
+        Require(string.Equals(esp.Bus,"MMC",StringComparison.OrdinalIgnoreCase)||string.Equals(esp.Bus,"SD",StringComparison.OrdinalIgnoreCase),"unexpected Miix storage bus");
+        Require(esp.Size>=200L*1024*1024&&esp.Size<=1024L*1024*1024,"unexpected ESP size");
     }
     public static string Model()=>PS("$a=Get-CimInstance Win32_ComputerSystem; $b=Get-CimInstance Win32_ComputerSystemProduct; Write-Output ($a.Manufacturer+' '+$a.Model+' '+$b.Name+' '+$b.Version)").Trim();
 }
@@ -280,13 +295,14 @@ sealed class LockedDisk : IDisposable {
         Seek(0);package.CopyRawTo(WriteBlock,log,"Writing + SHA256");Ok(FlushFileBuffers(disk),"Flush failed");
         Checks.Require(HashRange(0,spec.Size,log,"Read-back")==spec.Sha256,"Read-back failed. Do NOT boot this card.");log("Complete image read-back matches SHA256. Unused card capacity is not expanded.");
     }
-    public void VerifyRoot(Package package,Action<string> log){
-        var r=package.M.Raw;Checks.Require(Size>=r.Size,"Card too small");
-        // Read actual GPT entry and verify the root partition location, length, filesystem type and UUID.
-        log("Checking GPT header and root partition entry");var g=new byte[512];ReadAt(512,g,g.Length);Checks.Require(Encoding.ASCII.GetString(g,0,8)=="EFI PART"&&BitConverter.ToUInt64(g,72)==2&&BitConverter.ToUInt32(g,84)==128,"Unexpected GPT layout");
-        var entries=new byte[512];ReadAt(1024,entries,entries.Length);var type=new Guid(entries.AsSpan(128,16));var a=BitConverter.ToUInt64(entries,160);var z=BitConverter.ToUInt64(entries,168);Checks.Require(type==Guid.Parse("0fc63daf-8483-4772-8e79-3d69d8477de4")&&a==(ulong)(r.RootOffset/512)&&z>=a&&z-a+1==(ulong)(r.RootLength/512),"Root GPT entry mismatch");
-        log("Checking EXT4 superblock at byte "+(r.RootOffset+1024));var sb=new byte[1024];ReadAt(r.RootOffset+1024,sb,sb.Length);Checks.Require(sb[56]==0x53&&sb[57]==0xef&&Convert.ToHexString(sb.AsSpan(104,16)).Equals(package.M.RootUuid.Replace("-",""),StringComparison.OrdinalIgnoreCase),"Selected card root UUID mismatch");
-        Checks.Require(HashRange(r.RootOffset,r.RootLength,log,"EXT4 verification")==r.RootSha256,"Card root is not the original verified build. For an already booted/updated card, use the Linux installer.");log("SD root verified");
+    public void CheckRootIdentity(Package package,Action<string> log)=>CheckRootIdentity(Size,package.M.Raw,package.M.RootUuid,ReadAt,log);
+    internal static void CheckRootIdentity(long size,RawSpec r,string rootUuid,Action<long,byte[],int> read,Action<string> log){
+        Checks.Require(size>=r.Size&&r.RootOffset>=1536&&r.RootLength>=2048&&r.RootOffset<=size-r.RootLength,"Card too small or invalid root range");
+        // Metadata only: no partition-wide checksum on the rEFInd setup path.
+        log("Checking GPT header and root partition entry");var g=new byte[512];read(512,g,g.Length);Checks.Require(Encoding.ASCII.GetString(g,0,8)=="EFI PART"&&BitConverter.ToUInt64(g,72)==2&&BitConverter.ToUInt32(g,84)==128,"Unexpected GPT layout");
+        var entries=new byte[512];read(1024,entries,entries.Length);var type=new Guid(entries.AsSpan(128,16));var a=BitConverter.ToUInt64(entries,160);var z=BitConverter.ToUInt64(entries,168);Checks.Require(type==Guid.Parse("0fc63daf-8483-4772-8e79-3d69d8477de4")&&a==(ulong)(r.RootOffset/512)&&z>=a&&z-a+1==(ulong)(r.RootLength/512),"Root GPT entry mismatch");
+        log("Checking root UUID (metadata only)");var sb=new byte[1024];read(r.RootOffset+1024,sb,sb.Length);Checks.Require(sb[56]==0x53&&sb[57]==0xef&&Convert.ToHexString(sb.AsSpan(104,16)).Equals(rootUuid.Replace("-",""),StringComparison.OrdinalIgnoreCase),"Selected card root UUID mismatch");
+        log("SD root identity matches; full EXT4 scan skipped. Contents not reverified.");
     }
     public void Dispose(){foreach(var h in locks.Values)h.Dispose();locks.Clear();disk?.Dispose();io?.Dispose();io=null;}
 }

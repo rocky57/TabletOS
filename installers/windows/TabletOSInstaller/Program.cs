@@ -21,7 +21,7 @@ sealed class Installer : Form {
     readonly TabControl tabs=new(){Dock=DockStyle.Fill};readonly Label state=new(){AutoSize=true,Text="Ready"};
     bool busy;
     public Installer(){
-        Text="TabletOS Installer 0.5.3 - development preview";Width=900;Height=690;MinimumSize=new Size(700,570);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;Font=new Font("Segoe UI",10);
+        Text="TabletOS Installer 0.5.4 - development preview";Width=900;Height=690;MinimumSize=new Size(700,570);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;Font=new Font("Segoe UI",10);
         var root=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(12),ColumnCount=1,RowCount=4};root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.Percent,60));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.Percent,40));Controls.Add(root);
         var head=new Label{AutoSize=true,Text="TabletOS  /  Windows installer",Font=new Font("Segoe UI",18,FontStyle.Bold),Margin=new Padding(0,0,0,8)};root.Controls.Add(head,0,0);root.Controls.Add(tabs,0,1);root.Controls.Add(state,0,2);root.Controls.Add(log,0,3);
         var miix=new TabPage("Miix 300-10IBY");tabs.TabPages.Add(miix);var m=PanelFor(miix);
@@ -38,7 +38,7 @@ sealed class Installer : Form {
         var ab=new FlowLayoutPanel{AutoSize=true,Dock=DockStyle.Fill};ab.Controls.Add(Btn("Open official download page",()=>Process.Start(new ProcessStartInfo("https://developer.android.com/tools/releases/platform-tools"){UseShellExecute=true})));ab.Controls.Add(Btn("Detect Android / Fastboot",Diagnose));Add(a,ab);
         Add(a,new Label{AutoSize=true,Text="ARM64 userspace/reference kernels are NOT flashable. Enable USB debugging and accept the device prompt for ADB."});
         FormClosing+=(_,e)=>{if(busy){e.Cancel=true;MessageBox.Show(this,"Operation in progress. Do not disconnect the card or power off.");}};
-        Append("Installer 0.5.3 | image format 0.4.0 (legacy + current builds) | "+(Environment.Is64BitProcess?"x64":"x86"));Append(Shell.Admin?"Administrator: yes":"Administrator: no. Restart with Run as administrator for disk/EFI operations.");Append("No physical device tests yet. Use a spare SD and back up your EFI first.");
+        Append("Installer 0.5.4 | image format 0.4.0 (legacy + current builds) | "+(Environment.Is64BitProcess?"x64":"x86"));Append(Shell.Admin?"Administrator: yes":"Administrator: no. Restart with Run as administrator for disk/EFI operations.");Append("No physical device tests yet. Use a spare SD and back up your EFI first.");
     }
     static TableLayoutPanel PanelFor(TabPage tab){var panel=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(10),ColumnCount=1,AutoScroll=true,AutoSize=true};panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));tab.Controls.Add(panel);return panel;}
     static Button Btn(string label,Action action){var b=new Button{Text=label,AutoSize=true,Margin=new Padding(3),Padding=new Padding(5,2,5,2)};b.Click+=(_,_)=>{try{action();}catch(Exception e){MessageBox.Show(e.Message,"TabletOS",MessageBoxButtons.OK,MessageBoxIcon.Error);}};return b;}
@@ -113,20 +113,25 @@ $script:guid='\\?\Volume{12345678-1234-1234-1234-123456789abc}\'
         var espExtent=LockedDisk.ParseSingleEspExtent(espBytes,espBytes.Length);
         Test(espExtent==new VolumeExtent(0,1048576L,260L*1048576),"native EFI extent identifies disk offset and size");
         const string mockEsp="""
-function Get-Partition { [CmdletBinding()]param() [pscustomobject]@{DiskNumber=0;Offset=1048576L;Size=272629760L;IsSystem=$true;GptType='{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}';DriveLetter=$null}; [pscustomobject]@{DiskNumber=0;Offset=273678336L;Size=16777216L;IsSystem=$false}; [pscustomobject]@{DiskNumber=9;Offset=1048576L;Size=272629760L;IsSystem=$false;DriveLetter='Z'} }
-function Get-Disk { [CmdletBinding()]param([int]$Number) [pscustomobject]@{Number=$Number;IsSystem=($Number -eq 0);BusType='MMC'} }
+function Get-Partition { [CmdletBinding()]param([string]$DriveLetter) if($PSBoundParameters.ContainsKey('DriveLetter')){[pscustomobject]@{DiskNumber=0;IsBoot=$true};return}; [pscustomobject]@{DiskNumber=0;Offset=1048576L;Size=272629760L;IsSystem=$true;GptType='{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}';DriveLetter=$null}; [pscustomobject]@{DiskNumber=0;Offset=273678336L;Size=16777216L;IsSystem=$false}; [pscustomobject]@{DiskNumber=9;Offset=1048576L;Size=272629760L;IsSystem=$false;DriveLetter='Z'} }
+function Get-Disk { [CmdletBinding()]param([int]$Number) [pscustomobject]@{Number=$Number;IsSystem=($Number -eq 0);IsBoot=($Number -eq 0);IsReadOnly=$false;IsOffline=$false;BusType='SD'} }
 """;
         var espIdentity=Shell.ParseEspIdentity(Shell.PS(mockEsp+"\n"+Shell.EspPartitionQuery(espExtent)));
         Shell.RequireInternalEsp(espExtent,espIdentity,safe.Number);
         Test(espIdentity.Number==0&&espIdentity.Offset==espExtent.Offset,"hidden ESP with no drive letter resolved by physical extent");
+        Test(espIdentity.Bus=="SD"&&espIdentity.WindowsDiskNumber==0&&espIdentity.DiskBoot,"Miix internal eMMC reported as SD accepted on Windows disk");
+        Shell.RequireInternalEsp(espExtent,espIdentity with{Bus="MMC"},safe.Number);
+        Test(true,"MMC internal eMMC still accepted");
+        Test(!(safe with{Number=0,Bus="SD",Boot=true,System=true,Protected=true}).Eligible,"internal eMMC reported as SD is NEVER eligible for raw image write");
         bool espRejected=false;try{Shell.PS(mockEsp+"\n"+Shell.EspPartitionQuery(espExtent with{Offset=2097152}));}catch(IOException e){espRejected=e.Message.Contains("matches: 0");}Test(espRejected,"missing EFI partition remains fatal");
         espRejected=false;try{LockedDisk.ParseSingleEspExtent(espBytes,24);}catch(InvalidDataException){espRejected=true;}Test(espRejected,"truncated EFI extent rejected");
         var multiEsp=new byte[56];espBytes.CopyTo(multiEsp,0);BitConverter.GetBytes(2U).CopyTo(multiEsp,0);
         espRejected=false;try{LockedDisk.ParseSingleEspExtent(multiEsp,56);}catch(InvalidDataException){espRejected=true;}Test(espRejected,"spanned EFI volume rejected");
-        foreach(var badEsp in new[]{espIdentity with{Number=9},espIdentity with{Offset=0},espIdentity with{Size=1},espIdentity with{Type="other"},espIdentity with{Bus="USB"},espIdentity with{Bus="SD"},espIdentity with{IsSystem=false},espIdentity with{DiskSystem=false}}){
+        foreach(var badEsp in new[]{espIdentity with{Number=9},espIdentity with{Offset=0},espIdentity with{Size=1},espIdentity with{Type="other"},espIdentity with{Bus="USB"},espIdentity with{Bus="Unknown"},espIdentity with{IsSystem=false},espIdentity with{DiskSystem=false},espIdentity with{WindowsDiskNumber=9},espIdentity with{DiskBoot=false},espIdentity with{DiskReadOnly=true},espIdentity with{DiskOffline=true}}){
             espRejected=false;try{Shell.RequireInternalEsp(espExtent,badEsp,safe.Number);}catch(InvalidDataException){espRejected=true;}Test(espRejected,"invalid EFI metadata rejected: "+badEsp);
         }
         espRejected=false;try{Shell.RequireInternalEsp(espExtent,espIdentity,0);}catch(InvalidDataException){espRejected=true;}Test(espRejected,"selected SD cannot be used as EFI even if metadata matches");
+        espRejected=false;try{Shell.RequireInternalEsp(new VolumeExtent(9,espExtent.Offset,espExtent.Length),espIdentity with{Number=9,Bus="SD",WindowsDiskNumber=0},10);}catch(InvalidDataException e){espRejected=e.Message.Contains("not on the running Windows disk");}Test(espRejected,"other SD disk rejected even with forged system flags");
         var emptyMap=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         Test(LockedDisk.CheckNativeMap(Array.Empty<string>(),emptyMap).Length==0,"blank card no native volumes");
         var mapped=new HashSet<string>(mockedPaths,StringComparer.OrdinalIgnoreCase);
@@ -158,6 +163,16 @@ function Get-Disk { [CmdletBinding()]param([int]$Number) [pscustomobject]@{Numbe
         Guid.Parse("0fc63daf-8483-4772-8e79-3d69d8477de4").ToByteArray().CopyTo(image,1152);BitConverter.GetBytes((ulong)(rootStart/512)).CopyTo(image,1184);BitConverter.GetBytes((ulong)((rootStart+rootLen)/512-1)).CopyTo(image,1192);
         image[rootStart+1024+56]=0x53;image[rootStart+1024+57]=0xef;Convert.FromHexString(rootId.ToString("N")).CopyTo(image,rootStart+1024+104);
         var spec=new RawSpec(image.Length,Checks.Hash(image),rootStart,rootLen,Checks.Hash(image.AsSpan(rootStart,rootLen).ToArray()));
+        // Fast rEFInd identity check must never read the whole root partition.
+        int quickBytes=0,quickCalls=0;void QuickRead(long off,byte[] buf,int count){quickBytes+=count;quickCalls++;Buffer.BlockCopy(image,checked((int)off),buf,0,count);}
+        LockedDisk.CheckRootIdentity(image.Length,spec,rootId.ToString("D"),QuickRead,_=>{});
+        Test(quickBytes==2048&&quickCalls==3,"quick SD identity reads only 2048 metadata bytes");
+        image[rootStart+rootLen-1]^=1;
+        LockedDisk.CheckRootIdentity(image.Length,spec,rootId.ToString("D"),QuickRead,_=>{});
+        Test(true,"changed filesystem contents allowed by identity-only check");image[rootStart+rootLen-1]^=1;
+        reject=false;try{LockedDisk.CheckRootIdentity(image.Length,spec,"00000000-0000-0000-0000-000000000000",QuickRead,_=>{});}catch(InvalidDataException){reject=true;}Test(reject,"quick SD identity rejects wrong UUID");
+        image[512]^=1;reject=false;try{LockedDisk.CheckRootIdentity(image.Length,spec,rootId.ToString("D"),QuickRead,_=>{});}catch(InvalidDataException){reject=true;}image[512]^=1;Test(reject,"quick SD identity rejects invalid GPT");
+        image[rootStart+1024+56]^=1;reject=false;try{LockedDisk.CheckRootIdentity(image.Length,spec,rootId.ToString("D"),QuickRead,_=>{});}catch(InvalidDataException){reject=true;}image[rootStart+1024+56]^=1;Test(reject,"quick SD identity rejects wrong filesystem magic");
         using(var input=new MemoryStream(image))using(var capturedImage=new MemoryStream()){Package.CopyVerifiedRaw(input,spec,rootId.ToString("D"),(b,n)=>capturedImage.Write(b,0,n),_=>{},"Test");Test(capturedImage.ToArray().SequenceEqual(image),"streamed bytes verified without prescan");}
         var damaged=(byte[])image.Clone();damaged[^1]^=1;reject=false;try{using var input=new MemoryStream(damaged);Package.CopyVerifiedRaw(input,spec,rootId.ToString("D"),null,_=>{},"Test");}catch(InvalidDataException){reject=true;}Test(reject,"streamed corrupt raw image rejected");
         reject=false;try{using var input=new MemoryStream(image);Package.CopyVerifiedRaw(input,spec,Guid.NewGuid().ToString("D"),null,_=>{},"Test");}catch(InvalidDataException){reject=true;}Test(reject,"wrong root UUID rejected during streaming");

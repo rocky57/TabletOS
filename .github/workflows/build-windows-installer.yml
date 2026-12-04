@@ -1,5 +1,5 @@
-name: Build TabletOS Windows Installer v0.5.3
-run-name: "TabletOS Windows Installer 0.5.3 / build #${{ github.run_number }}"
+name: Build TabletOS Windows Installer v0.5.4
+run-name: "TabletOS Windows Installer 0.5.4 / build #${{ github.run_number }}"
 on:
   push:
     paths:
@@ -55,7 +55,7 @@ jobs:
           "$hash  TabletOS-Installer.exe" | Set-Content -Encoding ascii (Join-Path $out 'SHA256SUMS')
       - uses: actions/upload-artifact@v4
         with:
-          name: TabletOS-Installer-v0.5.3-${{ matrix.rid }}
+          name: TabletOS-Installer-v0.5.4-${{ matrix.rid }}
           path: ${{ runner.temp }}/publish-${{ matrix.rid }}/
           if-no-files-found: error
           retention-days: 14
@@ -68,11 +68,11 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: TabletOS-Installer-v0.5.3-win-x86
+          name: TabletOS-Installer-v0.5.4-win-x86
           path: release/x86
       - uses: actions/download-artifact@v4
         with:
-          name: TabletOS-Installer-v0.5.3-win-x64
+          name: TabletOS-Installer-v0.5.4-win-x64
           path: release/x64
       - name: Publish both tested installers
         env:
@@ -81,10 +81,10 @@ jobs:
           mkdir -p assets
           for arch in x86 x64; do
             (cd "release/$arch" && sha256sum -c SHA256SUMS)
-            cp "release/$arch/TabletOS-Installer.exe" "assets/TabletOS-Installer-v0.5.3-win-$arch.exe"
+            cp "release/$arch/TabletOS-Installer.exe" "assets/TabletOS-Installer-v0.5.4-win-$arch.exe"
           done
           (cd assets && sha256sum *.exe > SHA256SUMS)
-          tag="installer-v0.5.3-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "TabletOS Windows Installer 0.5.3 / build #$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --notes "Windows x86 and x64, EXE self-tests passed. Physical EFI identification without drive-letter Storage lookups; aligned native disk I/O retained. Unsigned development preview; physical SD and EFI writes not tested. No GitHub token needed to download public images."
+          tag="installer-v0.5.4-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "TabletOS Windows Installer 0.5.4 / build #$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --notes "Windows x86 and x64, EXE self-tests passed. Miix internal eMMC reported as SD is accepted only on the running Windows disk, with system ESP, exact extent and boot flags verified; raw-write protection retained. Fast rEFInd setup checks GPT and root UUID only, no full EXT4 hash. Full write/read-back checks remain. Unsigned development preview; physical SD and EFI writes not tested. No GitHub token needed to download public images."
           gh release upload "$tag" assets/* --repo "$GITHUB_REPOSITORY"
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false

@@ -1,6 +1,6 @@
-# TabletOS Windows Installer v0.5.2 (development preview)
+# TabletOS Windows Installer v0.5.4 (development preview)
 
-Windows installer component 0.5.2; system image remains 0.4.0 (Debian 13, Phosh,
+Windows installer component 0.5.4; image format remains 0.4.0 (image release 0.5.3) (Debian 13, Phosh,
 packaged kernel, split-boot). The monorepo's existing workflows and Linux installer
 remain available. No change to Android images or camera drivers. Requires a NEW
 successful `build-system.yml` run containing `WINDOWS-INSTALLER.json` after the
@@ -9,8 +9,8 @@ three QEMU tests. Older artifacts without that manifest are rejected.
 ## Windows
 
 Download the corresponding artifact from `build-windows-installer.yml`:
-`TabletOS-Installer-v0.5.2-win-x64` for 64-bit Windows or
-`TabletOS-Installer-v0.5.2-win-x86` for 32-bit Windows (check Settings > System > About,
+`TabletOS-Installer-v0.5.4-win-x64` for 64-bit Windows or
+`TabletOS-Installer-v0.5.4-win-x86` for 32-bit Windows (check Settings > System > About,
 not the UEFI bitness). Extract the ZIP. `TabletOS-Installer.exe` is a self-contained
 .NET 10 WinForms application; no WSL or Linux required. Windows 10 support for modern
 .NET depends on the Windows release (supported LTSC/Enterprise releases; other builds
@@ -51,9 +51,10 @@ storage actions. Make a separate backup of important data and the whole existing
 4. On the Miix itself running Windows, insert the newly written card via USB reader
    (or built-in SD if reported as eligible) and select the SAME ZIP. Click Add to
    Miix rEFInd. The program validates the small boot kit, not the compressed image, and opens the physical disk read-only without locking/dismounting its volumes,
-   then reads the actual GPT/ext4
-   root UUID and root partition SHA256 from the selected SD; this requires the
-   newly written card, not one already booted/modified. It restricts installation
+   then reads only GPT and root UUID metadata from the selected SD. It no longer
+   hashes the entire EXT4 partition at this stage. Use the same ZIP as the
+   successfully written card; matching metadata does not prove that the filesystem
+   or its kernel modules are intact. Write SD still performs full read-back. It restricts installation
    to the detected Lenovo Miix 300-10IBY with Secure Boot already off, checks the
    system ESP, existing rEFInd IA32, Ubuntu and Microsoft folders and free space.
    After confirmation it adds only a versioned EFI/TabletOS slot and manual
@@ -121,3 +122,7 @@ The old 0.4.0 image/ZIP format remains supported; new image releases and OTA
 packages are 0.5.3 with explicit image build metadata. Use the same previously
 verified ZIP and SD if repairing rEFInd. The installer still verifies the root
 partition before changing EFI. See docs/TABLETOS-v0.5.3.md.
+
+## Windows installer 0.5.4: Miix eMMC reported as SD
+
+Some Miix 300-10IBY Windows drivers report both internal eMMC and removable microSD as SD. The internal system ESP is accepted for rEFInd file installation only after matching the physical extent, GPT type, system/boot flags and the disk containing the running Windows volume. USB, unknown buses, other disks and read-only/offline disks remain rejected. The raw-image write eligibility rules are unchanged. EFI identity, existing bootloader and available space are checked first. Add to Miix rEFInd performs only a fast GPT and UUID check (2048 logical bytes, a few aligned reads), repeated after confirmation. It does not hash the EXT4 partition. Full write/read-back checks remain mandatory for new card writes. This trades re-verification of SD contents for speed; it does not certify the current filesystem or its kernel modules. No change to the Linux image, OTA or kernel; use the existing matching ZIP and card.
