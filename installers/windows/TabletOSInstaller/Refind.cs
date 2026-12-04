@@ -11,7 +11,7 @@ static class Refind {
         Checks.Require(Shell.PS("Confirm-SecureBootUEFI").Trim().Equals("False",StringComparison.OrdinalIgnoreCase),"Secure Boot must already be disabled. No firmware settings changed.");
     }
     static char FreeLetter(){var existing=DriveInfo.GetDrives().Select(d=>d.Name[0]).ToHashSet();char letter=Enumerable.Range('D',23).Select(i=>(char)i).Reverse().FirstOrDefault(c=>!existing.Contains(c));Checks.Require(letter!='\0',"No free drive letter");return letter;}
-    static void CheckBootFiles(string efi){var dir=Path.Combine(efi,"refind");Checks.Require(File.Exists(Path.Combine(dir,"refind.conf"))&&File.Exists(Path.Combine(dir,"refind_ia32.efi"))&&Directory.Exists(Path.Combine(efi,"ubuntu"))&&File.Exists(Path.Combine(efi,"Microsoft","Boot","bootmgfw.efi")),"Expected rEFInd IA32, Ubuntu and Windows boot files not found. No changes.");}
+    static void CheckBootFiles(string efi){var dir=Path.Combine(efi,"refind");Checks.Require(File.Exists(Path.Combine(dir,"refind_ia32.efi"))&&Directory.Exists(Path.Combine(efi,"ubuntu"))&&File.Exists(Path.Combine(efi,"Microsoft","Boot","bootmgfw.efi")),"Expected rEFInd IA32, Ubuntu and Windows boot files not found. No changes.");}
     static (VolumeExtent Extent,VolumeExtent Windows,Guid? EspGuid) Inspect(char letter,Disk selected,Action<string> log){
         var extent=LockedDisk.MountedEspExtent(letter);
         log($"EFI mount {letter}: physical disk {extent.DiskNumber}, offset {extent.Offset}, length {extent.Length}");
@@ -43,6 +43,7 @@ static class Refind {
             else log("Repair GRUB not installed: "+repair);
         }
         var conf=Path.Combine(efi,"refind","refind.conf");
+        if(!File.Exists(conf)){log("MISSING refind.conf. Select matching ZIP and Add / Repair TabletOS Boot to validate recovery pair.");foreach(var pending in Directory.EnumerateFiles(Path.GetDirectoryName(conf)!,"refind.conf.tabletos-*").Take(32))log("Config recovery candidate: "+pending);return;}
         foreach(var line in File.ReadLines(conf).Where(x=>x.Contains("TABLETOS-REPAIR")||x.Contains("TABLETOS-COMPAT")||x.Contains("TabletOS Miix (compat")||x.Contains(@"\EFI\TOSBOOT\")||x.Contains(@"\EFI\TabletOS\")).Take(128))log("rEFInd config: "+line);
     }
     public static void Probe(Disk selected,Action<string> log){
@@ -58,72 +59,106 @@ static class Refind {
             // Validate native disk identities and the expected existing EFI files before SD reads.
             var (extent,windows,espGuid)=Inspect(letter,selected,log);
             var efi=Path.Combine(mount,"EFI");var dir=Path.Combine(efi,"refind");var conf=Path.Combine(dir,"refind.conf");
-            // Check EFI identity/space before inspecting card metadata. No ESP files have been written.
-            var old=File.ReadAllBytes(conf);Checks.Require(old.Length<1024*1024,"Unexpected config size");var next=new UTF8Encoding(false).GetBytes(Checks.RenderRepairRefind(Checks.ReadUtf8(old),p.M.Slot,espGuid));
-            string target=Path.Combine(efi,"TabletOS",p.M.Slot);string[] names=["vmlinuz","initrd.img","grubia32.efi","loader.sha256"];
-            bool exists=Directory.Exists(target);long bytes=exists?0:names.Sum(n=>p.M.Files[p.Kit+n].Size);if(exists){foreach(var n in names){
-                string path=Path.Combine(target,n);
-                if(n=="grubia32.efi"){
-                    // The original GRUB is not the new entry point. Keep damaged bytes for diagnosis.
-                    try{Checks.VerifyLoaderFile(path,p.M.Files[p.Kit+n].Sha256);}catch(Exception ex) when(ex is IOException or InvalidDataException){log("Legacy GRUB unavailable or invalid; fresh repair alias will be used: "+ex.Message);}continue;
-                }
-                using var f=File.OpenRead(path);Checks.Require(Checks.Hash(f)==p.M.Files[p.Kit+n].Sha256,"Existing boot slot differs. No overwrite: "+n);
-            }}
-            // Keep the kernel/initramfs at their original paths referenced by embedded GRUB config.
-            // Copy only the same verified IA32 GRUB binary to a short 8.3-compatible path.
+            // All preparation is read-only until the selected card and internal ESP are verified.
+            var plan=EfiCommit.ResolveConfig(conf,p.M.Slot,espGuid,log);var old=plan.Original;var next=plan.Prepared;
+            string target=Path.Combine(efi,"TabletOS",p.M.Slot),parent=Path.GetDirectoryName(target)!;
+            var specs=EfiCommit.Names.ToDictionary(n=>n,n=>p.M.Files[p.Kit+n],StringComparer.Ordinal);
             string alias=Path.Combine(efi,"TOSBOOT",Checks.RepairLoaderName(p.M.Slot));
-            bool aliasExists=File.Exists(alias);
-            if(aliasExists){Checks.VerifyLoaderFile(alias,p.M.Files[p.Kit+"grubia32.efi"].Sha256);}
-            else bytes=checked(bytes+p.M.Files[p.Kit+"grubia32.efi"].Size);
-            log("Compatibility loader: "+alias+"; existing="+aliasExists+"; full EXT4 scan not needed.");
-            bool alreadyInstalled=exists&&aliasExists&&old.SequenceEqual(next);
+            bool exists=Directory.Exists(target),aliasExists=File.Exists(alias);
+            // Never replace an existing conflicting committed slot or alias.
+            if(exists)EfiCommit.VerifyKit(target,specs);
+            if(aliasExists)EfiCommit.VerifyAlias(alias,specs["grubia32.efi"]);
+            string? stage=exists?null:EfiCommit.FindStage(parent,specs,plan.Stamp,log);
+            string? stageStamp=stage==null?plan.Stamp:Path.GetFileName(stage)[7..];
+            string? stagedAlias=aliasExists?null:EfiCommit.FindAlias(alias,specs["grubia32.efi"],stageStamp,log);
+            if(stage!=null)log("Verified matching staged boot kit; reuse without copying it again to EFI: "+stage);
+            if(stagedAlias!=null)log("Verified matching staged short loader: "+stagedAlias);
+            long bytes=exists||stage!=null?0:specs.Values.Sum(n=>n.Size);
+            if(!aliasExists&&stagedAlias==null)bytes=checked(bytes+specs["grubia32.efi"].Size);
+            bool alreadyInstalled=exists&&aliasExists&&plan.WasPresent&&old.SequenceEqual(next);
             long free=new DriveInfo(mount).AvailableFreeSpace;
-            long required=checked(bytes+12L*1024*1024);
+            // A fully staged kit needs only small configuration/metadata writes; avoid requiring another kit-sized allocation.
+            long required=checked(bytes+(bytes==0?1L:12L)*1024*1024);
             log($"ESP free {free/1048576.0:F2} MiB; new payload {bytes/1048576.0:F2} MiB; required with reserve {required/1048576.0:F2} MiB.");
-            // Match the card to the boot kit before offering any ESP writes, including recovery.
             card.CheckRootIdentity(p,log);Shell.Recheck(selected);
-            if(!alreadyInstalled&&free<required){
+            // Re-map the temporary drive after removing/recreating it, then repeat all final hashes.
+            // mountvol /d removes a mount point, not necessarily every filesystem cache.
+            void ReopenAndVerify(byte[] expected){
+                LockedDisk.FlushMountedEsp(letter,extent,log);
+                Shell.Run(mountvol,new[]{letter+":","/d"});mounted=false;
+                Shell.Run(mountvol,new[]{letter+":","/s"});mounted=true;
+                var reopened=Inspect(letter,selected,log);
+                Checks.Require(reopened.Extent==extent&&reopened.Windows==windows&&reopened.EspGuid==espGuid,"EFI identity changed after remount; do not reboot into TabletOS.");
+                EfiCommit.VerifyFinal(target,alias,conf,specs,expected);
+                log("COMMITTED FILES VERIFIED after EFI remount (kernel, initrd, original GRUB, alias, config).");
+            }
+            if(alreadyInstalled){OperationCancel.Check();using(OperationCancel.FinishSafely())ReopenAndVerify(next);log("Boot slot already installed and verified. Select TabletOS Miix (repair ...) in rEFInd. No file changes.");return;}
+            if(free<required){
                 log("Not enough free ESP space. Checking abandoned staging directories only.");
+                Checks.Require(stage==null&&stagedAlias==null&&plan.WasPresent,"A verified pending transaction or missing config must be preserved; cannot clean it for space. Free space separately.");
                 RecoverMounted(letter,selected,extent,windows,espGuid,old,log,confirm);
                 free=new DriveInfo(mount).AvailableFreeSpace;
                 Checks.Require(free>=required,$"Not enough free ESP space: {free/1048576.0:F2} MiB available, {required/1048576.0:F2} MiB required. No committed slots or TOSBOOT aliases deleted. See recovery log.");
             }
-            if(alreadyInstalled){log("Boot slot and compatibility entry already installed. Select TabletOS Miix (repair ...) in rEFInd. No changes.");return;}
-            if(!confirm($"Miix internal EFI: {letter}:\nRoot UUID: {p.M.RootUuid}\nFree: {free/1048576} MiB; needed: {bytes/1048576+12} MiB with reserve.\nRoot UUID checked, full SD contents not reverified.\nUse only a successfully written matching card.\nAdd TabletOS only; preserve Windows and Ubuntu?")){log("Boot installation cancelled; no additional EFI changes. See log for any completed recovery.");return;}
-            Shell.Recheck(selected);
-            // Revalidate the card identity and mount after confirmation, before the first write.
-            card.CheckRootIdentity(p,log);
+            if(!confirm($"Miix internal EFI: {letter}:\nRoot UUID: {p.M.RootUuid}\nFree: {free/1048576} MiB; needed: {required/1048576} MiB with reserve.\nReuse staged kit: {stage!=null}; reuse staged loader: {stagedAlias!=null}; restore missing config: {!plan.WasPresent}.\nRoot UUID checked, full SD contents not reverified.\nClose all other TabletOS installers. Use only a successfully written matching card.\nRecover/add TabletOS only; preserve Windows and Ubuntu?")){log("Boot installation cancelled; no additional EFI changes. See log for any completed recovery.");return;}
+            Shell.Recheck(selected);card.CheckRootIdentity(p,log);
             var after=Inspect(letter,selected,log);
             Checks.Require(after.Extent==extent&&after.Windows==windows&&after.EspGuid==espGuid,"EFI or Windows mount changed. No changes.");
-            Checks.Require(File.ReadAllBytes(conf).SequenceEqual(old),"rEFInd config changed. No changes.");
+            Checks.Require(EfiCommit.ConfigUnchanged(conf,plan),"rEFInd config changed. No changes.");
             Checks.Require(new DriveInfo(mount).AvailableFreeSpace>=required,"ESP space changed before installation. No files written.");
-            OperationCancel.Check();var stamp=StageRecovery.Stamp();var backupFolder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"TabletOS","Recovery",stamp);Directory.CreateDirectory(backupFolder);var saved=Path.Combine(backupFolder,"refind.conf");WriteNew(saved,old);Checks.Require(File.ReadAllBytes(saved).SequenceEqual(old),"Backup verification failed");
+            OperationCancel.Check();var stamp=StageRecovery.Stamp();
+            string backupFolder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"TabletOS","Recovery",stamp);
+            string backupDrive=Path.GetPathRoot(backupFolder)!;
+            Checks.Require(string.Equals(backupDrive,Path.GetPathRoot(Environment.SystemDirectory),StringComparison.OrdinalIgnoreCase),"Recovery backup must reside on the running Windows volume.");
+            Checks.Require(new DriveInfo(backupDrive).AvailableFreeSpace>=specs.Values.Sum(n=>n.Size)+specs["grubia32.efi"].Size+4L*1048576,"Not enough Windows space for verified transaction backup. No changes.");
+            Directory.CreateDirectory(backupFolder);var saved=Path.Combine(backupFolder,"refind.conf");WriteNew(saved,old);Checks.Require(File.ReadAllBytes(saved).SequenceEqual(old),"Backup verification failed");
+            var savedNext=Path.Combine(backupFolder,"prepared.conf");WriteNew(savedNext,next);Checks.Require(File.ReadAllBytes(savedNext).SequenceEqual(next),"Prepared config backup verification failed");
             var backup=conf+".tabletos-"+stamp+".bak";WriteNew(backup,old);Checks.Require(File.ReadAllBytes(backup).SequenceEqual(old),"EFI backup verification failed");log("Configuration backup: "+saved);
-            // Stage only the new slot; remove incomplete staging even if a copy fails.
-            if(!exists){
-                var parent=Path.GetDirectoryName(target)!;Directory.CreateDirectory(parent);string stageName=".stage-"+stamp;var stage=Path.Combine(parent,stageName);
+            // Only incomplete files created by this operation may be cleaned. Complete matching
+            // stages remain available after cancellation or commit failure, for safe resume.
+            if(!exists&&stage==null){
+                Directory.CreateDirectory(parent);string stageName=".stage-"+stamp;stage=Path.Combine(parent,stageName);
                 Checks.Require(!Directory.Exists(stage)&&!File.Exists(stage),"Unexpected existing staging path");Directory.CreateDirectory(stage);
-                try{foreach(var n in names)CopyVerified(p,n,Path.Combine(stage,n));OperationCancel.Check();Directory.Move(stage,target);}
-                finally{using(OperationCancel.FinishSafely())StageRecovery.CleanupOwnStage(parent,stageName,log);}
+                try{foreach(var n in EfiCommit.Names)CopyVerified(p,n,Path.Combine(stage,n));EfiCommit.VerifyKit(stage,specs);}
+                catch{using(OperationCancel.FinishSafely())StageRecovery.CleanupOwnStage(parent,stageName,log);throw;}
             }
-            if(!aliasExists){
-                Directory.CreateDirectory(Path.GetDirectoryName(alias)!);
-                var stagedAlias=alias+".stage-"+stamp;
-                try{CopyVerified(p,"grubia32.efi",stagedAlias);Checks.VerifyLoaderFile(stagedAlias,p.M.Files[p.Kit+"grubia32.efi"].Sha256);OperationCancel.Check();File.Move(stagedAlias,alias);}finally{if(File.Exists(stagedAlias))File.Delete(stagedAlias);}
+            if(!aliasExists&&stagedAlias==null){
+                Directory.CreateDirectory(Path.GetDirectoryName(alias)!);stagedAlias=alias+".stage-"+stamp;
+                Checks.Require(!File.Exists(stagedAlias),"Unexpected existing staged alias");
+                try{CopyVerified(p,"grubia32.efi",stagedAlias);EfiCommit.VerifyAlias(stagedAlias,specs["grubia32.efi"]);}
+                catch{using(OperationCancel.FinishSafely()){if(File.Exists(stagedAlias))File.Delete(stagedAlias);}throw;}
             }
-            Checks.VerifyLoaderFile(alias,p.M.Files[p.Kit+"grubia32.efi"].Sha256);
-            log("Verified short EFI loader: "+alias);
+            // Archive all verified source bytes on Windows before changing their final names.
+            foreach(var n in EfiCommit.Names)EfiCommit.BackupFile(Path.Combine(stage??target,n),Path.Combine(backupFolder,n),specs[n]);
+            EfiCommit.BackupFile(stagedAlias??alias,Path.Combine(backupFolder,"alias.efi"),specs["grubia32.efi"]);
+            log("Verified recovery backup: "+backupFolder);
             OperationCancel.Check();
-            // Commit/rollback is indivisible from the user's perspective. Do not cancel between replacing the config and verifying/restoring it.
             using var commit=OperationCancel.FinishSafely();
-            Checks.Require(File.ReadAllBytes(conf).SequenceEqual(old),"rEFInd config changed; kept boot slot, did not replace config");var tmp=conf+".tabletos-new-"+stamp;WriteNew(tmp,next);
-            try{File.Move(tmp,conf,true);Checks.Require(File.ReadAllBytes(conf).SequenceEqual(next),"Config verification failed");}
-            catch{
-                // Restore only if our replacement is visible, or the config is absent.
-                // Never overwrite an unexpected concurrent change.
-                try{if(!File.Exists(conf)||File.ReadAllBytes(conf).SequenceEqual(next)){var restore=conf+".restore-"+stamp;WriteNew(restore,old);File.Move(restore,conf,true);Checks.Require(File.ReadAllBytes(conf).SequenceEqual(old),"Rollback verification failed");log("Original rEFInd config restored");}}catch(Exception rollback){log("Automatic rollback failed: "+rollback.Message);}
-                log("EFI configuration write failed. Keep the backup: "+saved);throw;}
-            log("TabletOS boot entry installed. Original Windows, Ubuntu and rEFInd executable untouched. No NVRAM changes. Shut down with the matching SD inserted. Select TabletOS Miix (repair ...) in rEFInd.");
+            Checks.Require(EfiCommit.ConfigUnchanged(conf,plan),"rEFInd config changed; kept verified staging files.");
+            // Keep a prepared config for recovery. Publish the exact active name last.
+            // Create a new pair for this attempt; never overwrite old recovery evidence.
+            var tmp=conf+".tabletos-new-"+stamp;WriteNew(tmp,next);
+            bool configTouched=false;
+            try{
+                if(!plan.WasPresent){configTouched=true;EfiCommit.WriteConfig(conf,File.ReadAllBytes(saved));}
+                if(stage!=null){EfiCommit.VerifyKit(stage,specs);Checks.Require(!Directory.Exists(target)&&!File.Exists(target),"Final slot appeared; no overwrite");Directory.Move(stage,target);}
+                if(stagedAlias!=null){EfiCommit.VerifyAlias(stagedAlias,specs["grubia32.efi"]);Checks.Require(!File.Exists(alias)&&!Directory.Exists(alias),"Final alias appeared; no overwrite");File.Move(stagedAlias,alias);}
+                EfiCommit.VerifyKit(target,specs);EfiCommit.VerifyAlias(alias,specs["grubia32.efi"]);
+                Checks.Require((stage==null||!Directory.Exists(stage))&&(stagedAlias==null||!File.Exists(stagedAlias)),"Staged names still present after promotion");
+                Checks.Require(EfiCommit.ReadConfig(conf).SequenceEqual(old),"Unexpected rEFInd change before final write");
+                configTouched=true;EfiCommit.WriteConfig(conf,File.ReadAllBytes(savedNext));
+                EfiCommit.VerifyFinal(target,alias,conf,specs,next);
+                ReopenAndVerify(next);
+            }catch{
+                if(configTouched){try{
+                    if(!mounted){Shell.Run(mountvol,new[]{letter+":","/s"});mounted=true;}
+                    var rollbackIdentity=Inspect(letter,selected,log);
+                    Checks.Require(rollbackIdentity.Extent==extent&&rollbackIdentity.Windows==windows&&rollbackIdentity.EspGuid==espGuid,"EFI identity changed; cannot roll back automatically");
+                    EfiCommit.RestoreConfig(conf,plan,log);LockedDisk.FlushMountedEsp(letter,extent,log);
+                }catch(Exception rollback){log("Automatic rollback failed: "+rollback.Message);}}
+                log("EFI COMMIT NOT VERIFIED. Do not select TabletOS at reboot. Keep the Windows backup: "+backupFolder);throw;
+            }
+            log("TabletOS boot entry installed and verified after remount. Original Windows, Ubuntu and rEFInd executable untouched. No NVRAM changes. Shut down with the matching SD inserted. Select TabletOS Miix (repair ...) in rEFInd.");
         }finally{if(mounted){try{using(OperationCancel.FinishSafely())Shell.Run(mountvol,new[]{letter+":","/d"});}catch(Exception ex){log("Cannot unmount temporary ESP drive: "+ex.Message);}}}
     }
     // Serialize new installer instances; older versions must be closed before recovery.
@@ -139,14 +174,14 @@ static class Refind {
         return text;
     }
     static void ReportSpace(string efi,Action<string> log){
-        var conf=Path.Combine(efi,"refind","refind.conf");var raw=File.ReadAllBytes(conf);string refs=Checks.ReadUtf8(raw);
+        var conf=Path.Combine(efi,"refind","refind.conf");if(!File.Exists(conf)){StageRecovery.ReportDuplicates(efi,"",log);log("Missing active config: cleanup disabled until matching recovery or manual restore.");return;}var raw=File.ReadAllBytes(conf);string refs=Checks.ReadUtf8(raw);
         StageRecovery.ReportDuplicates(efi,refs,log);
-        try{var stages=StageRecovery.Find(Path.Combine(efi,"TabletOS"),RecoveryReferences(raw),DateTime.UtcNow,log);log($"Potential stage recovery: {stages.Count} directories, {stages.Sum(x=>x.Bytes)/1048576.0:F2} MiB logical file bytes. Actual free space will be remeasured.");}
+        try{var stages=StageRecovery.Find(Path.Combine(efi,"TabletOS"),EfiCommit.ProtectPendingStages(Path.Combine(efi,"TabletOS"),conf,RecoveryReferences(raw),log),DateTime.UtcNow,log);log($"Potential stage recovery: {stages.Count} directories, {stages.Sum(x=>x.Bytes)/1048576.0:F2} MiB logical file bytes. Actual free space will be remeasured.");}
         catch(InvalidDataException e){log("Automatic stage recovery unavailable: "+e.Message);}
     }
     static void RecoverMounted(char letter,Disk selected,VolumeExtent extent,VolumeExtent windows,Guid? espGuid,byte[] old,Action<string> log,Func<string,bool> confirm){
         string mount=letter+@":\",efi=Path.Combine(mount,"EFI"),root=Path.Combine(efi,"TabletOS"),conf=Path.Combine(efi,"refind","refind.conf");
-        string refs=RecoveryReferences(old);var now=DateTime.UtcNow;
+        string refs=EfiCommit.ProtectPendingStages(root,conf,RecoveryReferences(old),log);var now=DateTime.UtcNow;
         var stages=StageRecovery.Find(root,refs,now,log);
         if(stages.Count==0){log("No eligible abandoned staging directories found. Nothing removed.");return;}
         string windowsRoot=Path.GetPathRoot(Environment.SystemDirectory)!;
@@ -156,7 +191,7 @@ static class Refind {
         string list=string.Join("\n",stages.Take(12).Select(x=>x.Name+" ("+(x.Bytes/1048576.0).ToString("F1")+" MiB)"));
         if(stages.Count>12)list+="\nSee log for remaining directories.";
         if(!confirm($"Archive and remove {stages.Count} abandoned TabletOS staging directories?\n{list}\nTotal file bytes: {needed/1048576.0:F2} MiB.\nBackup: {backup}\nClose all other TabletOS installers before proceeding. No committed boot slots, TOSBOOT, Windows, Ubuntu or rEFInd files will be removed.")){log("Recovery declined. Nothing removed.");return;}
-        void Revalidate(){Shell.Recheck(selected);var identity=Inspect(letter,selected,log);Checks.Require(identity.Extent==extent&&identity.Windows==windows&&identity.EspGuid==espGuid,"EFI or Windows mount changed; recovery stopped.");Checks.Require(File.ReadAllBytes(conf).SequenceEqual(old),"rEFInd config changed; recovery stopped.");}
+        void Revalidate(){Shell.Recheck(selected);var identity=Inspect(letter,selected,log);Checks.Require(identity.Extent==extent&&identity.Windows==windows&&identity.EspGuid==espGuid,"EFI or Windows mount changed; recovery stopped.");Checks.Require(File.ReadAllBytes(conf).SequenceEqual(old),"rEFInd config changed; recovery stopped.");Checks.Require(EfiCommit.ProtectPendingStages(root,conf,RecoveryReferences(old),log)==refs,"Pending EFI transactions changed; recovery stopped.");}
         Revalidate();long before=new DriveInfo(mount).AvailableFreeSpace;
         StageRecovery.ArchiveAndRemove(root,stages,backup,refs,now,log,Revalidate);
         long after=new DriveInfo(mount).AvailableFreeSpace;
@@ -164,7 +199,7 @@ static class Refind {
     }
     public static void Recover(Disk selected,Action<string> log,Func<string,bool> confirm){
         CheckMachine();using var gate=EfiGate.Acquire();Shell.Recheck(selected);char letter=FreeLetter();string mountvol=Shell.SystemExe("mountvol.exe");bool mounted=false;
-        try{OperationCancel.Check();using(OperationCancel.FinishSafely()){Shell.Run(mountvol,new[]{letter+":","/s"});mounted=true;}OperationCancel.Check();var identity=Inspect(letter,selected,log);string efi=Path.Combine(letter+@":\","EFI");var old=File.ReadAllBytes(Path.Combine(efi,"refind","refind.conf"));
+        try{OperationCancel.Check();using(OperationCancel.FinishSafely()){Shell.Run(mountvol,new[]{letter+":","/s"});mounted=true;}OperationCancel.Check();var identity=Inspect(letter,selected,log);string efi=Path.Combine(letter+@":\","EFI");var conf=Path.Combine(efi,"refind","refind.conf");Checks.Require(File.Exists(conf),"Missing refind.conf: use matching ZIP and Add / Repair TabletOS Boot before cleanup.");var old=EfiCommit.ReadConfig(conf);
             ReportSpace(efi,log);RecoverMounted(letter,selected,identity.Extent,identity.Windows,identity.EspGuid,old,log,confirm);
         }finally{if(mounted){try{using(OperationCancel.FinishSafely())Shell.Run(mountvol,new[]{letter+":","/d"});}catch(Exception ex){log("Cannot unmount temporary ESP drive: "+ex.Message);}}}
     }

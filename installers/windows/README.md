@@ -164,3 +164,37 @@ retained for reuse, even if cancellation occurs before the rEFInd config
 commit. A stuck Windows storage driver, kernel I/O or flush cannot be safely
 forced to return; cancellation is cooperative, not a hard process kill.
 Existing disk identity, volume lock and EFI safeguards remain mandatory.
+
+
+## Windows installer 0.5.10: verified EFI transaction completion
+
+On a physical Miix, the old installer left `.stage-*` boot files, a staged
+TOSBOOT alias and `refind.conf.tabletos-new-*` without the final names. A
+manual repair promoted the verified files and wrote `refind.conf` directly;
+GRUB 2.12 then started. This update transfers that procedure into **Add /
+Repair TabletOS Boot**. The exact cause of the earlier incomplete commit is
+not established.
+
+Close older installers. Select the same matching ZIP and already correctly
+written SD card. A fully staged kit reserves 1 MiB for config/metadata; fresh
+payloads retain the 12 MiB reserve. The installer checks the internal ESP identity and card UUID,
+validates the package boot kit, and reuses an unambiguous complete staged kit
+and alias only when their sizes, SHA256 and IA32 loader match the ZIP. A
+missing active config can be recovered only from a prior prepared/backup
+pair with unambiguous contents whose generated entry matches the selected slot and ESP. Otherwise restore
+a known working config manually; it does not guess. Existing conflicting
+committed files are refused, not overwritten. A verified Windows-volume backup
+of every kit file, alias, original and prepared config is kept before promotion.
+The active config is written last via FileStream and Flush(true), with read-back
+and best-effort rollback on error, not File.Move(overwrite). A native volume
+flush is attempted; a driver denial is logged. The temporary mount point is
+removed and recreated and the ESP identity and all final SHA256 values checked
+again. Only then is COMMITTED FILES VERIFIED logged. This is not a power-loss
+atomic guarantee: the Windows backup remains essential. Pending complete files
+are retained on cancellation or failure, incomplete newly written files cleaned.
+Windows/Ubuntu bootloaders, NVRAM, the SD contents and Linux image are unchanged.
+No new SD write is necessary for the matching existing card. Check Miix EFI
+reports missing config and recovery candidates; Recover EFI space refuses to
+clean without an active config. Safe Cancel remains cooperative. The packaged
+EXE self-tests use temporary directories, not a physical FAT32 ESP. Physical
+boot and durability tests of this C# implementation still required.

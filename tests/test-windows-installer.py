@@ -45,8 +45,8 @@ class ManifestTests(unittest.TestCase):
             self.assertIn(x,p)
     def test_installer_version_and_publication(self):
         workflow=(R/'.github/workflows/build-windows-installer.yml').read_text();program=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text();project=(R/'installers/windows/TabletOSInstaller/TabletOSInstaller.csproj').read_text()
-        self.assertIn('<Version>0.5.9</Version>',project);self.assertIn('Installer 0.5.9',program)
-        self.assertIn('installer-v0.5.9-',workflow);self.assertIn('TabletOS-Installer-v0.5.9-win-$arch.exe',workflow)
+        self.assertIn('<Version>0.5.10</Version>',project);self.assertIn('Installer 0.5.10',program)
+        self.assertIn('installer-v0.5.10-',workflow);self.assertIn('TabletOS-Installer-v0.5.10-win-$arch.exe',workflow)
         self.assertIn('needs: windows',workflow)
     def test_internal_emmc_reported_as_sd(self):
         storage=(R/'installers/windows/TabletOSInstaller/Storage.cs').read_text();program=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text();refind=(R/'installers/windows/TabletOSInstaller/Refind.cs').read_text()
@@ -92,9 +92,9 @@ class ManifestTests(unittest.TestCase):
         for token in ('CompatLoaderName','RenderCompatRefind','TABLETOS-COMPAT','volume '+ '"+guid.ToString','TOSBOOT','RenderRefind(old,slot)','Conflicting existing TabletOS compatibility entry'):
             self.assertIn(token,p)
         for token in ('PartitionGuid=[string]$p.Guid','string? PartitionGuid=null'):self.assertIn(token,s)
-        for token in ('aliasExists&&old.SequenceEqual(next)','Checks.VerifyLoaderFile(alias,','CopyVerified(p,"grubia32.efi",stagedAlias)','File.Move(stagedAlias,alias)','after.EspGuid==espGuid','Checks.VerifyLoaderFile(alias,p.M.Files','Select TabletOS Miix (repair ...)'):
+        for token in ('aliasExists&&plan.WasPresent&&old.SequenceEqual(next)','EfiCommit.VerifyAlias(alias,','CopyVerified(p,"grubia32.efi",stagedAlias)','File.Move(stagedAlias,alias)','after.EspGuid==espGuid','EfiCommit.VerifyKit(target,specs)','Select TabletOS Miix (repair ...)'):
             self.assertIn(token,r)
-        self.assertLess(r.index('WriteNew(saved,old)'),r.index('File.Move(stagedAlias,alias)'));self.assertLess(r.rindex('Checks.VerifyLoaderFile(alias,p.M.Files'),r.index('File.Move(tmp,conf,true)'))
+        self.assertLess(r.index('WriteNew(saved,old)'),r.index('File.Move(stagedAlias,alias)'));self.assertLess(r.index('File.Move(stagedAlias,alias)'),r.index('EfiCommit.WriteConfig(conf,File.ReadAllBytes(savedNext))'))
         self.assertNotIn('HashRange',r)
         for token in ('short 8.3-compatible loader filename','compatibility stanza uses explicit ESP and short path','legacy config preserved and compatibility stanza idempotent','partial compatibility stanza rejected'):self.assertIn(token,t)
     def test_csharp_name_conflicts(self):
@@ -111,13 +111,13 @@ class ManifestTests(unittest.TestCase):
         r=(R/'installers/windows/TabletOSInstaller/Refind.cs').read_text();p=(R/'installers/windows/TabletOSInstaller/Package.cs').read_text();t=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text()
         for token in ('RenderRepairRefind','RepairLoaderName','TABLETOS-REPAIR','VerifyIa32Loader','Modified legacy TabletOS entry','Modified compatibility entry'):
             self.assertIn(token,p)
-        self.assertIn('Checks.RenderRepairRefind(Checks.ReadUtf8(old)',r)
-        self.assertIn('Legacy GRUB unavailable or invalid',r)
+        self.assertIn('Checks.RenderRepairRefind(Checks.ReadUtf8(old)',(R/'installers/windows/TabletOSInstaller/EfiCommit.cs').read_text())
+        self.assertIn('if(exists)EfiCommit.VerifyKit(target,specs)',r)
         self.assertIn('Add / Repair TabletOS Boot',t)
         self.assertIn('repair migrates both old entries',t)
         self.assertIn('repair idempotent and preserves other entries',t)
         self.assertIn('non EFI subsystem rejected',t)
-        self.assertLess(r.index('Checks.VerifyLoaderFile(stagedAlias'),r.index('File.Move(stagedAlias,alias)'))
+        self.assertLess(r.index('EfiCommit.VerifyAlias(stagedAlias'),r.index('File.Move(stagedAlias,alias)'))
         w=(R/'.github/workflows/build-system.yml').read_text();self.assertLess(w.index('test-refind-boot.sh'),w.index('make_manifest.py" . raw'))
     def test_stage_recovery_058(self):
         c=R/'installers/windows/TabletOSInstaller'; r=(c/'Refind.cs').read_text();p=(c/'Program.cs').read_text();s=(c/'StageRecovery.cs').read_text()
@@ -144,9 +144,30 @@ class ManifestTests(unittest.TestCase):
     def test_cancel_storage_and_efi_safety(self):
         c=R/'installers/windows/TabletOSInstaller';s=(c/'Storage.cs').read_text();r=(c/'Refind.cs').read_text();a=(c/'StageRecovery.cs').read_text()
         for token in ('while(!p.WaitForExit(100))','OperationCancel.Delay(1000)','Flush after cancellation failed','Card is NOT verified','catch(OperationCanceledException)'):self.assertIn(token,s)
-        self.assertIn('OperationCancel.Check();Directory.Move(stage,target)',r)
+        self.assertLess(r.index('using var commit=OperationCancel.FinishSafely()'),r.index('Directory.Move(stage,target)'))
         self.assertIn('using(OperationCancel.FinishSafely())StageRecovery.CleanupOwnStage',r)
         self.assertEqual(r.count('using(OperationCancel.FinishSafely())Shell.Run(mountvol,new[]{letter+":","/d"})'),3)
-        self.assertLess(r.index('using var commit=OperationCancel.FinishSafely()'),r.index('File.Move(tmp,conf,true)'))
+        self.assertLess(r.index('using var commit=OperationCancel.FinishSafely()'),r.index('EfiCommit.WriteConfig(conf,File.ReadAllBytes(savedNext))'))
         self.assertLess(a.index('revalidate?.Invoke()'),a.index('using var commit=OperationCancel.FinishSafely()'));self.assertLess(a.index('using var commit=OperationCancel.FinishSafely()'),a.index('File.Delete(source)'))
+    def test_efi_transaction_reuses_verified_stage(self):
+        c=R/'installers/windows/TabletOSInstaller';r=(c/'Refind.cs').read_text();e=(c/'EfiCommit.cs').read_text()
+        for token in ('FindStage(parent,specs,plan.Stamp,log)','FindAlias(alias,specs["grubia32.efi"],stageStamp,log)','exists||stage!=null?0','if(!exists&&stage==null)','if(!aliasExists&&stagedAlias==null)','EfiCommit.BackupFile(Path.Combine(stage??target,n)','EfiCommit.ProtectPendingStages'):
+            self.assertIn(token,r)
+        self.assertLess(r.index('EfiCommit.BackupFile(Path.Combine(stage??target,n)'),r.index('Directory.Move(stage,target)'))
+        self.assertIn('Checks.Hash(f)==spec.Sha256',e);self.assertIn('Checks.VerifyLoaderFile',e)
+        self.assertIn('corrupt pending kit never promoted',e);self.assertIn('ambiguous matching stages require explicit recovery pair',e)
+    def test_efi_transaction_direct_config_and_recovery(self):
+        c=R/'installers/windows/TabletOSInstaller';r=(c/'Refind.cs').read_text();e=(c/'EfiCommit.cs').read_text();p=(c/'Program.cs').read_text()
+        self.assertNotIn('File.Move(tmp,conf,true)',r);self.assertIn('FileMode.Create,FileAccess.Write,FileShare.None',e);self.assertIn('f.Flush(true)',e)
+        self.assertIn('next.SequenceEqual(rendered)',e);self.assertIn('ConfigUnchanged(conf,plan)',r);self.assertIn('EfiCommit.RestoreConfig(conf,plan,log)',r)
+        self.assertIn('wrong ZIP cannot recover missing config',e);self.assertIn('partial config write rolls back to original',e);self.assertIn('unexpected config is never overwritten by rollback',e)
+        self.assertIn('EfiCommit.SelfTest(Test)',p);self.assertIn('Missing refind.conf: use matching ZIP',r)
+    def test_efi_transaction_requires_remount_readback(self):
+        c=R/'installers/windows/TabletOSInstaller';r=(c/'Refind.cs').read_text();e=(c/'EfiCommit.cs').read_text();s=(c/'Storage.cs').read_text()
+        remount=r[r.index('void ReopenAndVerify'):r.index('if(alreadyInstalled)')]
+        for token in ('FlushMountedEsp(letter,extent,log)','reopened.Extent==extent&&reopened.Windows==windows&&reopened.EspGuid==espGuid','EfiCommit.VerifyFinal(target,alias,conf,specs,expected)','COMMITTED FILES VERIFIED'):
+            self.assertIn(token,remount)
+        self.assertLess(remount.index('"/d"'),remount.index('"/s"'));self.assertLess(remount.index('EfiCommit.VerifyFinal'),remount.index('COMMITTED FILES VERIFIED'))
+        self.assertLess(r.rindex('ReopenAndVerify(next)'),r.index('TabletOS boot entry installed and verified after remount'))
+        self.assertIn('missing final loader prevents success',e);self.assertIn('MountedEspExtent(letter)==expected',s);self.assertIn('EFI COMMIT NOT VERIFIED',r)
 if __name__=='__main__':unittest.main(verbosity=2)

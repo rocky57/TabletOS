@@ -210,6 +210,13 @@ sealed class LockedDisk : IDisposable {
         Checks.Require(letter is >= 'D' and <= 'Z',"Invalid temporary EFI drive letter");
         return MountedVolumeExtent(letter);
     }
+    internal static void FlushMountedEsp(char letter,VolumeExtent expected,Action<string> log){
+        Checks.Require(MountedEspExtent(letter)==expected,"EFI extent changed before flush");
+        // Request a native volume flush as well as each file's Flush(true). Some system
+        // volumes/drivers deny this handle; still require a successful mount/read-back.
+        try{using var h=Open(@"\\.\"+letter+":",Write,0);Ok(FlushFileBuffers(h),"ESP volume flush failed");log("ESP native volume flush OK");}
+        catch(Win32Exception ex){log("WARNING: native ESP flush unavailable; remount/read-back still required: "+ex.Message);}
+    }
     internal static VolumeExtent WindowsVolumeExtent(){
         string? root=Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.Windows));
         Checks.Require(root!=null&&root.Length==3&&root[1]==':'&&root[2]=='\\',"Cannot resolve running Windows volume");
