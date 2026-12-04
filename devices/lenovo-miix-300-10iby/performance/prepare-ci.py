@@ -28,6 +28,13 @@ if [[ -f $root/usr/share/tabletos/miix-performance-kernel ]]; then
   k=vmlinuz-$v
 fi
 v=${k#vmlinuz-}; [[ -f $root/boot/$k && -f $root/boot/initrd.img-$v ]]''')
+    rootfs = root/'common/system/build-rootfs.sh'
+    fs = rootfs.read_text()
+    fs = replace_once(fs, 'phosh phoc greetd squeekboard',
+                      'phosh-core phosh phoc greetd squeekboard libglib2.0-bin gsettings-desktop-schemas gnome-session-common libpam-systemd kbd wayland-utils')
+    # Install after base service assertions and before cleaning the rootfs.
+    fs = replace_once(fs, '# Assert the session entrypoints exist before publishing the rootfs.',
+                      'bash "$repo/devices/lenovo-miix-300-10iby/performance/install-graphics.sh" "$root"\n# Assert the session entrypoints exist before publishing the rootfs.')
     version = root/'TABLETOS_VERSION'
     if version.read_text().strip() != '0.5.3':
         raise ValueError('Review experimental integration for changed base image version')
@@ -36,11 +43,12 @@ v=${k#vmlinuz-}; [[ -f $root/boot/$k && -f $root/boot/initrd.img-$v ]]''')
     if launcher.is_file():
         tile = replace_once(launcher.read_text(), "    ('Diagnostyka', 'utilities-system-monitor', None),", "    ('Wydajnosc', 'utilities-system-monitor', ('tabletos-performance-center',)),\n    ('Diagnostyka', 'utilities-system-monitor', None),")
         compile(tile, str(launcher), 'exec')
+    rootfs.write_text(fs)
     installer.write_text(source)
     image.write_text(img)
     if tile is not None:
         launcher.write_text(tile)
-    version.write_text('0.6.1\n')
+    version.write_text('0.6.2\n')
 
 if __name__ == '__main__':
     prepare(pathlib.Path(sys.argv[1]).resolve())

@@ -298,6 +298,29 @@ class LabTests(unittest.TestCase):
             self.assertEqual(LAB.main(['unused.img','--output',str(out)]),0)
         r = json.loads((out/'report.json').read_text());self.assertEqual(r['result'],'PASS');self.assertFalse(r['desktop_verified'])
 
+    def test_gui_marker_exact_line(self):
+        self.assertTrue(LAB.gui_status('TABLETOS_GUI_OK\r\n'))
+        self.assertFalse(LAB.gui_status('echo TABLETOS_GUI_OK\n'))
+
+    def test_gui_gate_rejects_boot_only_and_pre_gui_capture(self):
+        for i, evidence in enumerate(({}, {'gui_marker_seen':True}, {'post_gui_capture':True})):
+            def fake_run(a,out,r):
+                (out/'screen.png').write_bytes(b'fixture only')
+                r.update(kernel_seen=True,boot_marker_seen=True,post_boot_capture=True,**evidence)
+            out=self.root/('gui'+str(i))
+            with mock.patch.object(LAB,'run_vm',side_effect=fake_run),contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(LAB.main(['unused.img','--require-gui','--output',str(out)]),2)
+            self.assertFalse(json.loads((out/'report.json').read_text())['gui_ready'])
+
+    def test_gui_gate_accepts_post_gui_capture(self):
+        def fake_run(a,out,r):
+            (out/'screen.png').write_bytes(b'fixture only')
+            r.update(kernel_seen=True,boot_marker_seen=True,post_boot_capture=True,gui_marker_seen=True,post_gui_capture=True)
+        out=self.root/'gui-pass'
+        with mock.patch.object(LAB,'run_vm',side_effect=fake_run),contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(LAB.main(['unused.img','--require-gui','--output',str(out)]),0)
+        r=json.loads((out/'report.json').read_text()); self.assertTrue(r['gui_ready']);self.assertFalse(r['desktop_verified'])
+
     def test_reject_old_output(self):
         (self.work/'screen.png').write_bytes(b'stale')
         with contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit) as exc:
@@ -311,7 +334,8 @@ class LabTests(unittest.TestCase):
         for gate in ('test-uefi.sh','test-split-boot.sh','test-refind-boot.sh'):
             self.assertLess(s.index(gate),lab)
         self.assertLess(lab,s.index('make_manifest.py'))
-        self.assertIn('continue-on-error: true',s[lab:s.index('make_manifest.py')])
+        self.assertNotIn('continue-on-error: true',s[lab:s.index('make_manifest.py')])
+        self.assertIn('--require-gui',s[lab:s.index('make_manifest.py')])
         self.assertIn('miix-virtual-lab-${{ github.run_id }}-${{ github.run_attempt }}',s)
         self.assertIn('python3 tests/test-virtual-lab.py',s)
 

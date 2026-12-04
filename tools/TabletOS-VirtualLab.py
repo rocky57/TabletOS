@@ -24,6 +24,7 @@ import zlib
 
 KERNEL = '6.12.120-tabletos-miix-p1'
 MARKER = 'TABLETOS_BOOT_OK'
+GUI_MARKER = 'TABLETOS_GUI_OK'
 API = 'https://api.github.com'
 REPO = 'rocky57/TabletOS'
 INDEX = 'TabletOS-Miix-download.json'
@@ -473,6 +474,10 @@ def boot_status(serial, expected):
     return kernel, marker
 
 
+def gui_status(serial):
+    return any(line.strip() == GUI_MARKER for line in serial.splitlines())
+
+
 def ppm_to_png(source, target):
     """QEMU emits binary P6 PPM; convert without third-party dependencies."""
     with source.open('rb') as f:
@@ -534,7 +539,7 @@ def drive_path(path):
 def vm_command(qemu, disk, code, vars_file, work, out, port, args):
     cmd = [qemu, '-machine', 'q35', '-accel', args.accel, '-cpu', 'max' if args.accel == 'tcg' else 'host', '-smp', '4', '-m', '2048',
            '-drive', f'if=none,id=sd,format=qcow2,file={drive_path(disk)}', '-device', 'virtio-blk-pci,drive=sd,bootindex=1',
-           '-vga', 'std', '-device', 'qemu-xhci', '-device', 'usb-tablet', '-nic', 'none', '-monitor', 'none',
+           '-vga', 'virtio' if getattr(args, 'require_gui', False) else 'std', '-device', 'qemu-xhci', '-device', 'usb-tablet', '-nic', 'none', '-monitor', 'none',
            '-serial', f'file:{out / "serial.log"}', '-qmp', f'tcp:127.0.0.1:{port},server=on,wait=off', '-no-reboot']
     if vars_file:
         var = work / 'vars.fd'
@@ -607,11 +612,14 @@ def run_vm(args, out, report):
                         after = None
                         while time.monotonic() < deadline and proc.poll() is None:
                             report['vm_running'] = bool(qmp.call('query-status')['running'])
-                            kernel, marker = boot_status(read_serial(out), args.expect)
-                            report.update(kernel_seen=kernel, boot_marker_seen=marker)
-                            if kernel and marker and after is None:
+                            serial = read_serial(out)
+                            kernel, marker = boot_status(serial, args.expect)
+                            gui = gui_status(serial)
+                            report.update(kernel_seen=kernel, boot_marker_seen=marker, gui_marker_seen=gui)
+                            ready = kernel and marker and (gui or not args.require_gui)
+                            if ready and after is None:
                                 after = time.monotonic()
-                                print('PASS: expected kernel and guest boot marker', flush=True)
+                                print('PASS: expected kernel and guest ' + ('GUI and boot markers' if args.require_gui else 'boot marker'), flush=True)
                                 if args.after_boot is not None:
                                     deadline = min(deadline, after + args.after_boot)
                                 try:
@@ -622,6 +630,8 @@ def run_vm(args, out, report):
                                 report['screenshot_size'] = capture(qmp, out, 'screen')
                                 if kernel and marker:
                                     report['post_boot_capture'] = True
+                                if ready and gui:
+                                    report['post_gui_capture'] = True
                                 report.pop('screenshot_error', None)
                             except (QMPError, ValueError, OSError) as exc:
                                 report['screenshot_error'] = str(exc)
@@ -637,7 +647,9 @@ def run_vm(args, out, report):
                     except subprocess.TimeoutExpired:
                         proc.kill()
                         proc.wait()
-                report['kernel_seen'], report['boot_marker_seen'] = boot_status(read_serial(out), args.expect)
+                serial = read_serial(out)
+                report['kernel_seen'], report['boot_marker_seen'] = boot_status(serial, args.expect)
+                report['gui_marker_seen'] = gui_status(serial)
 
 
 def main(argv=None):
@@ -654,6 +666,7 @@ def main(argv=None):
     p.add_argument('--seconds', type=int, default=540, help='Maximum VM run time, excluding extraction')
     p.add_argument('--after-boot', type=int, help='Optionally stop this many seconds after confirmed boot, within the total time limit')
     p.add_argument('--headless', action='store_true')
+    p.add_argument('--require-gui', action='store_true', help='Require VM guest Phosh/Wayland/D-Bus marker and subsequent real framebuffer capture (v0.6.2+)')
     p.add_argument('--accel', choices=['tcg', 'kvm'], default='tcg', help='Portable TCG default; Linux KVM optional')
     p.add_argument('--expect', help='Exact expected kernel; otherwise read image manifest (raw/local legacy default: '+KERNEL+')')
     a = p.parse_args(argv)
@@ -675,7 +688,7 @@ def main(argv=None):
         base.mkdir(parents=True, exist_ok=True)
         out = pathlib.Path(tempfile.mkdtemp(prefix='run-', dir=base))
     report = {'expected_kernel': a.expect or KERNEL, 'kernel_seen': False, 'boot_marker_seen': False, 'vm_running': False,
-              'desktop_verified': False, 'post_boot_capture': False, 'topology': 'single virtual SD image, IA32 UEFI, not physical Miix/rEFInd split boot'}
+              'desktop_verified': False, 'gui_marker_seen': False, 'post_gui_capture': False, 'require_gui': a.require_gui, 'post_boot_capture': False, 'topology': 'single virtual SD image, IA32 UEFI, not physical Miix/rEFInd split boot'}
     try:
         run_vm(a, out, report)
     except KeyboardInterrupt:
@@ -685,11 +698,12 @@ def main(argv=None):
     finally:
         report['screenshot_saved'] = (out / 'screen.png').is_file()
         report['boot_ok'] = bool(report['kernel_seen'] and report['boot_marker_seen'])
+        report['gui_ready'] = bool(report['gui_marker_seen'] and report['post_gui_capture'] and report['screenshot_saved'] and report['boot_ok'])
         premature_exit = report.get('qemu_exit_before_cleanup') is not None
-        report['result'] = 'ERROR' if report.get('error') or report.get('interrupted') or premature_exit else ('PASS' if report['boot_ok'] and report['screenshot_saved'] and report['post_boot_capture'] else 'INCONCLUSIVE')
+        report['result'] = 'ERROR' if report.get('error') or report.get('interrupted') or premature_exit else ('PASS' if report['boot_ok'] and report['screenshot_saved'] and report['post_boot_capture'] and (not a.require_gui or report['gui_ready']) else 'INCONCLUSIVE')
         (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
         print(json.dumps(report, indent=2))
-        print('Results:', out, '\nInspect screen.png manually: PASS checks kernel, guest marker and capture, not the desktop itself.')
+        print('Results:', out, '\nInspect screen.png manually: GUI PASS verifies shell readiness and framebuffer capture, not visual layout.' if a.require_gui else '\nInspect screen.png manually: boot-only PASS does not verify desktop.')
     return 0 if report['result'] == 'PASS' else 2
 
 

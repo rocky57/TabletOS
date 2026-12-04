@@ -1,0 +1,11 @@
+[Unit]
+Description=TabletOS VM graphical-session smoke check
+ConditionVirtualization=vm
+ConditionPathExists=/dev/ttyS0
+After=phosh.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/tabletos/gui-probe
+TimeoutStartSec=260
+[Install]
+WantedBy=graphical.target

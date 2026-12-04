@@ -59,13 +59,20 @@ k=${kernels[-1]}; v=${k#vmlinuz-}; [[ -f $root/boot/initrd.img-$v ]]
             source=ROOT/'devices/lenovo-miix-300-10iby/boot'/name
             if source.is_file():shutil.copyfile(source,boot/name)
             else:(boot/name).write_text(fallback)
+        fs=self.p/'common/system/build-rootfs.sh';fs.parent.mkdir(parents=True)
+        source=ROOT/'common/system/build-rootfs.sh'
+        if source.is_file():shutil.copyfile(source,fs)
+        else:fs.write_text('#!/bin/bash\npackages=(phosh phoc greetd squeekboard)\n# Assert the session entrypoints exist before publishing the rootfs.\n')
         return boot
     def test_prepare_selects_custom_and_preserves_base(self):
         b=self.fixture();P.prepare(self.p)
-        self.assertEqual((self.p/'TABLETOS_VERSION').read_text(),'0.6.1\n')
+        self.assertEqual((self.p/'TABLETOS_VERSION').read_text(),'0.6.2\n')
         for name in ('Install-TabletOS-Miix.sh','build-sd-image.sh'):
             self.assertIn('miix-performance-kernel',(b/name).read_text());subprocess.run(['bash','-n',str(b/name)],check=True)
         self.assertIn('set default=1',(b/'Install-TabletOS-Miix.sh').read_text())
+        fs=(self.p/'common/system/build-rootfs.sh').read_text()
+        self.assertIn('phosh-core',fs); self.assertIn('install-graphics.sh',fs)
+        subprocess.run(['bash','-n',str(self.p/'common/system/build-rootfs.sh')],check=True)
     def test_prepare_rejects_unknown_anchor_without_writing(self):
         b=self.fixture();f=b/'build-sd-image.sh';f.write_text('# incompatible\n');before=(b/'Install-TabletOS-Miix.sh').read_bytes()
         with self.assertRaises(ValueError):P.prepare(self.p)
@@ -78,9 +85,18 @@ k=${kernels[-1]}; v=${k#vmlinuz-}; [[ -f $root/boot/initrd.img-$v ]]
         w=(ROOT/'.github/workflows/build-miix-performance.yml').read_text();s=(HERE/'install-rootfs.sh').read_text()
         for test in ('test-uefi.sh','test-split-boot.sh','test-refind-boot.sh'):
             self.assertLess(w.index(test),w.index('make_manifest.py'))
-        self.assertIn('needs: image',w);self.assertIn('--prerelease --latest=false',w);self.assertIn('miix-performance-v0.6.1-',w)
+        self.assertIn('needs: image',w);self.assertIn('--prerelease --latest=false',w);self.assertIn('miix-performance-v0.6.2-',w)
         self.assertIn('$(uname -r)',s);self.assertIn('/proc/pressure/memory',s);self.assertIn('/sys/kernel/mm/lru_gen/enabled',s)
         self.assertNotIn('grub-install ',s);self.assertNotIn('efibootmgr ',s);self.assertNotIn('mitigations=off',s)
+    def test_gui_integration(self):
+        s=(HERE/'install-graphics.sh').read_text(); probe=(HERE/'gui-probe.sh').read_text()
+        unit=(HERE/'tabletos-gui-check.service').read_text()
+        for item in ('libglib2.0-bin','phosh-core','PAMName=login','XDG_SESSION_TYPE=wayland','offline mask greetd.service','offline enable phosh.service'):
+            self.assertIn(item,s)
+        for item in ('systemd-detect-virt --vm','mobi.phosh.Shell.service','wayland-info','org.gnome.Shell.Screenshot','TABLETOS_GUI_OK','TABLETOS_GUI_FAILED'):
+            self.assertIn(item,probe)
+        self.assertIn('ConditionVirtualization=vm',unit); self.assertIn('After=phosh.service',unit)
+        self.assertNotIn('start mobi.phosh.Shell.service',probe)
     def test_source_pinned(self):
         s=(HERE/'build-kernel.sh').read_text();self.assertIn('fa3ff5a9ce6f5ada4510bda0d8b891018a0be4b7',s);self.assertIn('FETCH_HEAD^{commit}',s);self.assertIn('KCFLAGS=-mtune=silvermont',s);self.assertNotIn('KCFLAGS=-march=native',s)
 

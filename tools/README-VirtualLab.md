@@ -123,3 +123,5 @@ and inspect `screen.png` and `report.json`. For the Performance Center, open
 until the final capture. No screenshot is simulated or generated in advance.
 
 Run portable tests without QEMU: `python3 tests/test-virtual-lab.py`.
+
+For v0.6.2 and newer: `python tools/TabletOS-VirtualLab.py --channel performance --require-gui --seconds 840`. The strict mode uses a virtio VGA adapter and waits for TABLETOS_GUI_OK before taking a post-GUI screenshot. Older images without the probe should be tested without --require-gui. A successful result is a guest readiness test plus a real screenshot, not a visual-layout assertion.

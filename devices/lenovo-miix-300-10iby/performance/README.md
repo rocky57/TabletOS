@@ -1,4 +1,4 @@
-# TabletOS Miix Performance v0.6.1 (experimental)
+# TabletOS Miix Performance v0.6.2 (experimental)
 
 Target: Lenovo Miix 300-10IBY, Intel Atom Z3735F, x86-64 kernel / IA32 UEFI.
 Includes the Silvermont kernel and the new GTK3 Performance Center. This is a separate preview, not a stable image or an OTA update. Use a spare
@@ -21,7 +21,7 @@ is omitted to reduce build size; module signing remains enabled (new key).
 Debian's distro key is not available; the custom kernel is not Secure Boot
 signed. Existing Secure Boot requirements do not change automatically.
 
-The experimental CI checkout alone selects image version 0.6.1 and adds an
+The experimental CI checkout alone selects image version 0.6.2 and adds an
 explicit custom-kernel selector to the existing image/GRUB scripts. The
 standard Debian kernel and its initramfs remain on the experimental card.
 They are not automatically exposed as a second internal ESP menu entry;
@@ -40,7 +40,7 @@ Do not use the raw kernel payload as an installer.
 ## Download the experimental ZIP (public release, no token)
 
 Download **all** `TabletOS-Miix.zip.partNNN` and `TabletOS-Miix-download.json`
-from the *same* `miix-performance-v0.6.1-...` GitHub prerelease. Do not mix
+from the *same* `miix-performance-v0.6.2-...` GitHub prerelease. Do not mix
 parts from different runs. The stable Windows installer's automatic download
 intentionally does not select this preview. In Termux, go to the directory
 containing only those files and run the following Python program. It checks
@@ -50,7 +50,7 @@ all part hashes, size and whole ZIP hash before publishing the local ZIP.
 python3 - <<'PY'
 import hashlib,json,pathlib,re,os
 p=pathlib.Path('.'); j=json.loads((p/'TabletOS-Miix-download.json').read_text())
-assert j['device']=='MIIX-300-10IBY' and j['build']['imageVersion']=='0.6.1'
+assert j['device']=='MIIX-300-10IBY' and j['build']['imageVersion']=='0.6.2'
 assert 1<=len(j['parts'])<=64
 out=p/'TabletOS-Miix.zip'; tmp=p/'TabletOS-Miix.zip.partial'
 assert not out.exists() and not tmp.exists(), 'Move existing ZIP/partial first'
@@ -88,7 +88,7 @@ References: https://www.kernel.org/releases.html ;
 https://kernel.googlesource.com/pub/scm/linux/kernel/git/stable/linux-stable/+/refs/tags/v6.12.120 ;
 https://docs.kernel.org/admin-guide/mm/multigen_lru.html .
 
-## Performance Center (0.6.1)
+## Performance Center (0.6.2)
 
 Open **Performance Center / Centrum wydajności** from Phosh, or **Wydajnosc**
 in TabletOS Home. It is a native GTK3 application, not a web server. The
@@ -153,3 +153,17 @@ raw image. The experimental build captures the actual QEMU framebuffer and
 uploads logs, PNG/PPM and report JSON in `miix-virtual-lab-*`. The four boot
 checks remain mandatory; screenshot capture is an additional advisory step.
 Inspect the captured desktop manually; this is not physical hardware validation.
+
+## v0.6.2 graphical-session repair
+
+The disposable Miix build installs Debian phosh-core without optional recommends,
+validates gsettings/schema and session files, and enables the packaged phosh.service
+with a Wayland PAM session on VT7. greetd is masked in this preview to avoid two
+seat owners. Initial local tablet account and console password setup are unchanged.
+The dedicated kernel and Performance Center are retained. The VM-only GUI probe
+requires a live shell service, active VT7, Wayland output and responsive shell D-Bus
+service; Virtual Lab --require-gui must also capture the actual framebuffer after
+that marker before publishing. A PASS does not prove a specific visual layout or
+physical Intel GPU operation. Optional one-boot diagnostic: append
+`tabletos.safegraphics=1` to the Linux line in GRUB (experimental software renderer).
+Use Ctrl+Alt+F3 or boot with systemd.unit=multi-user.target if necessary.
