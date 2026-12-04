@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Performance Center
+Name[pl]=Centrum wydajności
+Comment=Live hardware metrics and performance profiles
+Exec=tabletos-performance-center
+Icon=utilities-system-monitor
+Terminal=false
+Categories=System;Monitor;
+StartupNotify=true

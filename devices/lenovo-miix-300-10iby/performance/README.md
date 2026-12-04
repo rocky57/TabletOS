@@ -1,7 +1,7 @@
-# TabletOS Miix Performance v0.6.0 (experimental)
+# TabletOS Miix Performance v0.6.1 (experimental)
 
 Target: Lenovo Miix 300-10IBY, Intel Atom Z3735F, x86-64 kernel / IA32 UEFI.
-This is a separate preview, not a stable image or an OTA update. Use a spare
+Includes the Silvermont kernel and the new GTK3 Performance Center. This is a separate preview, not a stable image or an OTA update. Use a spare
 microSD; retain the old card and its matching ZIP/boot kit. Never flash eMMC.
 
 ## Build and configuration
@@ -21,7 +21,7 @@ is omitted to reduce build size; module signing remains enabled (new key).
 Debian's distro key is not available; the custom kernel is not Secure Boot
 signed. Existing Secure Boot requirements do not change automatically.
 
-The experimental CI checkout alone selects image version 0.6.0 and adds an
+The experimental CI checkout alone selects image version 0.6.1 and adds an
 explicit custom-kernel selector to the existing image/GRUB scripts. The
 standard Debian kernel and its initramfs remain on the experimental card.
 They are not automatically exposed as a second internal ESP menu entry;
@@ -30,7 +30,7 @@ kernel command line is the default in the split GRUB; the existing C-state/
 ASPM compatibility entry is retained for troubleshooting.
 
 Four existing QEMU paths must report boot success. Their marker now requires
-the exact custom `uname -r`, PSI and MGLRU sysfs. This does not emulate actual
+the exact custom `uname -r`, PSI and MGLRU sysfs plus fresh metrics from the performance service. This does not emulate actual
 Miix graphics, SD, Wi-Fi, touch or suspend behavior. No public image is
 released unless every check passes. The full corresponding upstream source,
 config, recipe, version and checksums are included in a separate source asset.
@@ -40,7 +40,7 @@ Do not use the raw kernel payload as an installer.
 ## Download the experimental ZIP (public release, no token)
 
 Download **all** `TabletOS-Miix.zip.partNNN` and `TabletOS-Miix-download.json`
-from the *same* `miix-performance-v0.6.0-...` GitHub prerelease. Do not mix
+from the *same* `miix-performance-v0.6.1-...` GitHub prerelease. Do not mix
 parts from different runs. The stable Windows installer's automatic download
 intentionally does not select this preview. In Termux, go to the directory
 containing only those files and run the following Python program. It checks
@@ -50,7 +50,7 @@ all part hashes, size and whole ZIP hash before publishing the local ZIP.
 python3 - <<'PY'
 import hashlib,json,pathlib,re,os
 p=pathlib.Path('.'); j=json.loads((p/'TabletOS-Miix-download.json').read_text())
-assert j['device']=='MIIX-300-10IBY' and j['build']['imageVersion']=='0.6.0'
+assert j['device']=='MIIX-300-10IBY' and j['build']['imageVersion']=='0.6.1'
 assert 1<=len(j['parts'])<=64
 out=p/'TabletOS-Miix.zip'; tmp=p/'TabletOS-Miix.zip.partial'
 assert not out.exists() and not tmp.exists(), 'Move existing ZIP/partial first'
@@ -87,3 +87,59 @@ preview is faster before measurement.
 References: https://www.kernel.org/releases.html ;
 https://kernel.googlesource.com/pub/scm/linux/kernel/git/stable/linux-stable/+/refs/tags/v6.12.120 ;
 https://docs.kernel.org/admin-guide/mm/multigen_lru.html .
+
+## Performance Center (0.6.1)
+
+Open **Performance Center / Centrum wydajności** from Phosh, or **Wydajnosc**
+in TabletOS Home. It is a native GTK3 application, not a web server. The
+low-priority `tabletos-performance.service` samples real metrics every five
+seconds. The GUI reads the snapshot only while open. Missing hardware or
+sensor data is marked N/A, not fabricated. The control socket is root-owned,
+accessible only to the local `tablet` user and root, with four allowlisted
+profile strings; it never executes caller-supplied commands.
+
+- Balanced (default): schedutil/ondemand/powersave, adaptive performance
+  governor on AC only during high CPU load and with known safe temperature.
+- Eco: powersave if available. Turbo: performance governor if available, only
+  with known CPU temperature below 75 C and adequate power. At 78 C or low
+  battery the policy falls back to Eco with hysteresis. No changes to voltage,
+  clock limits, thermal protection, security mitigations or C-states.
+- With exclusively ZRAM swap: swappiness 110, rising to 145 under memory
+  pressure, and page-cluster 0. Existing LZ4 ZRAM is kept, not resized or reset.
+  MGLRU and PSI are checked in the kernel. No application is killed or given
+  special foreground privileges. If disk swap appears, original values are
+  restored. Numbers are conservative experimental defaults, not measured optima.
+- Detects `/` via mountinfo and verifies physical MMC device type `SD` before
+  choosing BFQ (mq-deadline fallback) and 128 KiB read-ahead. Does not tune
+  eMMC or unrelated disks. Only when root is SD and PSI is low, applies system-wide
+  dirty writeback limits (8/32 MiB); no disabling fsync or journaling. Journal
+  size is capped at 32 MiB persistent / 16 MiB runtime, not disabled.
+- A distribution default disables desktop animations if the GNOME settings
+  schema exists. The GUI has a user-controlled animation toggle.
+- The unprivileged GUI checks Wayland EGL and H.264 VA-API support on opening;
+  repeat with the GPU button. Reports are saved under the user's XDG state
+  directory. An i915 driver alone is not proof of compositor acceleration;
+  unknown GPU utilization is not reported as zero. Existing MPV auto-safe
+  hardware decoding remains; `mpv --profile=tabletos-stream URL` prefers 720p
+  AVC/H.264 if a working yt-dlp is installed. No claim about browser/Netflix
+  hardware decoding. No forced Mesa driver override or unofficial ACPI patches.
+- Benchmark: CPU SHA256, memory copy, 8 MiB sequential file write + fsync,
+  cached read; compares with the last GUI result. Repeat with the same power,
+  temperature and workload, on the same SD. Cached read is not SD throughput.
+  The GUI refuses to start under low available RAM or high temperature.
+- Stock restores the service's original runtime knobs on clean operation;
+  journal cap and preinstalled modules remain image defaults. `sudo systemctl
+  disable --now tabletos-performance.service` stops the engine and restores
+  settings on a clean stop. After a hard crash reboot to reset runtime knobs.
+  Keep the original SD/boot kit for full rollback. The standard image and OTA
+  release paths are untouched.
+
+CLI: `tabletos-performance status`, `tabletos-performance profile eco`,
+`tabletos-performance profile balanced`, `tabletos-performance profile turbo`,
+`tabletos-performance profile stock`, `tabletos-performance benchmark`.
+
+References for experimental runtime settings:
+https://docs.kernel.org/admin-guide/sysctl/vm.html ;
+https://docs.kernel.org/admin-guide/pm/cpufreq.html ;
+https://docs.kernel.org/admin-guide/pm/intel_pstate.html ;
+https://docs.kernel.org/accounting/psi.html .

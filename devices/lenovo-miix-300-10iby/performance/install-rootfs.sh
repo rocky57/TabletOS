@@ -4,7 +4,7 @@ set -Eeuo pipefail
 export LC_ALL=C
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 root=$(realpath "${1:?CI rootfs}"); payload=$(realpath "${2:?kernel artifact}")
-[[ $EUID == 0 && $root != / && -f $root/usr/share/tabletos/image-version && $(cat "$root/usr/share/tabletos/image-version") == 0.6.0 ]]
+[[ $EUID == 0 && $root != / && -f $root/usr/share/tabletos/image-version && $(cat "$root/usr/share/tabletos/image-version") == 0.6.1 ]]
 [[ -d $root/boot && -d $root/lib/modules && -x $root/usr/sbin/update-initramfs ]]
 for p in dev proc sys run; do ! mountpoint -q "$root/$p"; done
 (cd "$payload"; sha256sum -c SHA256SUMS)
@@ -52,3 +52,4 @@ UNIT
 install -D -m755 "$here/kernel-report.sh" "$root/usr/local/bin/tabletos-miix-kernel-report"
 cleanup; trap - EXIT
 for p in dev proc sys run; do ! mountpoint -q "$root/$p"; done
+bash "$here/install-userspace.sh" "$root"

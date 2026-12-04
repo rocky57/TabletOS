@@ -31,9 +31,16 @@ v=${k#vmlinuz-}; [[ -f $root/boot/$k && -f $root/boot/initrd.img-$v ]]''')
     version = root/'TABLETOS_VERSION'
     if version.read_text().strip() != '0.5.3':
         raise ValueError('Review experimental integration for changed base image version')
+    launcher = root/'common/tablet-shell/tabletos-launcher'
+    tile = None
+    if launcher.is_file():
+        tile = replace_once(launcher.read_text(), "    ('Diagnostyka', 'utilities-system-monitor', None),", "    ('Wydajnosc', 'utilities-system-monitor', ('tabletos-performance-center',)),\n    ('Diagnostyka', 'utilities-system-monitor', None),")
+        compile(tile, str(launcher), 'exec')
     installer.write_text(source)
     image.write_text(img)
-    version.write_text('0.6.0\n')
+    if tile is not None:
+        launcher.write_text(tile)
+    version.write_text('0.6.1\n')
 
 if __name__ == '__main__':
     prepare(pathlib.Path(sys.argv[1]).resolve())
