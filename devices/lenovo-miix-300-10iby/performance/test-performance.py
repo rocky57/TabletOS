@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+import contextlib, importlib.util, io, pathlib, shutil, subprocess, tempfile, unittest
+
+HERE=pathlib.Path(__file__).resolve().parent
+ROOT=HERE.parents[2]
+def load(name):
+    s=importlib.util.spec_from_file_location(name,HERE/(name+'.py')); m=importlib.util.module_from_spec(s);s.loader.exec_module(m);return m
+A=load('audit-config'); P=load('prepare-ci')
+
+class Performance(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.p=pathlib.Path(self.tmp.name)
+    def test_fragment_contains_boot_and_performance(self):
+        c=A.config(HERE/'kernel.config')
+        for k in ('EFI_MIXED','EFI_HANDOVER_PROTOCOL','LRU_GEN','LRU_GEN_ENABLED','PREEMPT_DYNAMIC','PREEMPT','PSI','ZRAM_BACKEND_LZ4','CPU_FREQ_GOV_SCHEDUTIL','HZ_250','NO_HZ_IDLE','MODULE_SIG'):
+            self.assertEqual(c['CONFIG_'+k],'y',k)
+        for k in ('DRM_I915','RTL8723BS','PWM_LPSS_PLATFORM','MMC_SDHCI_ACPI','SND_SOC_INTEL_BYTCR_RT5640_MACH','EXT4_FS','HID_MULTITOUCH'):
+            self.assertEqual(c['CONFIG_'+k],'m',k)
+        self.assertEqual(c['CONFIG_LOCALVERSION'],'"-tabletos-miix-p1"')
+    def make_config(self):
+        f=self.p/'config';f.write_text((HERE/'kernel.config').read_text()+''.join('CONFIG_'+k+'=y\n' for k in ('CPU_MITIGATIONS','STACKPROTECTOR','SECCOMP','USER_NS','CGROUPS','MEMCG')));return f
+    def test_config_audit_accepts_matching_fixture(self):
+        with contextlib.redirect_stdout(io.StringIO()): A.audit(HERE/'kernel.config',self.make_config())
+    def test_config_audit_rejects_missing_efi(self):
+        f=self.make_config();f.write_text(f.read_text().replace('CONFIG_EFI_MIXED=y','# CONFIG_EFI_MIXED is not set'))
+        with contextlib.redirect_stdout(io.StringIO()),self.assertRaisesRegex(ValueError,'EFI_MIXED'): A.audit(HERE/'kernel.config',f)
+    def test_config_audit_rejects_wrong_preemption(self):
+        f=self.make_config();f.write_text(f.read_text().replace('CONFIG_PREEMPT=y','# CONFIG_PREEMPT is not set'))
+        with contextlib.redirect_stdout(io.StringIO()),self.assertRaisesRegex(ValueError,'PREEMPT'): A.audit(HERE/'kernel.config',f)
+    def test_config_audit_rejects_missing_security(self):
+        f=self.make_config();f.write_text(f.read_text().replace('CONFIG_CPU_MITIGATIONS=y','CONFIG_CPU_MITIGATIONS=n'))
+        with contextlib.redirect_stdout(io.StringIO()),self.assertRaisesRegex(ValueError,'CPU_MITIGATIONS'): A.audit(HERE/'kernel.config',f)
+    def test_bash_syntax(self):
+        for f in HERE.glob('*.sh'): subprocess.run(['bash','-n',str(f)],check=True)
+    def fixture(self):
+        boot=self.p/'devices/lenovo-miix-300-10iby/boot';boot.mkdir(parents=True)
+        (self.p/'TABLETOS_VERSION').write_text('0.5.3\n')
+        # Prefer actual source. A minimal fixture is used only when reviewing the
+        # portable updater without the full repository. CI always checks actual source.
+        for name,fallback in {
+            'Install-TabletOS-Miix.sh': '''#!/bin/bash
+select_kernel(){
+  local r=$1 v
+  local -a ks=(vmlinuz-6.12.999-amd64)
+  v=${ks[-1]#vmlinuz-}; valid_kernel "$v" || fail 'bad'
+  printf '%s\\n' "$v"
+}
+cat <<GRUB
+set default=0
+set timeout=3
+menuentry 'compat' {
+}
+GRUB
+''',
+            'build-sd-image.sh': '''#!/bin/bash
+k=${kernels[-1]}; v=${k#vmlinuz-}; [[ -f $root/boot/initrd.img-$v ]]
+'''
+        }.items():
+            source=ROOT/'devices/lenovo-miix-300-10iby/boot'/name
+            if source.is_file():shutil.copyfile(source,boot/name)
+            else:(boot/name).write_text(fallback)
+        return boot
+    def test_prepare_selects_custom_and_preserves_base(self):
+        b=self.fixture();P.prepare(self.p)
+        self.assertEqual((self.p/'TABLETOS_VERSION').read_text(),'0.6.0\n')
+        for name in ('Install-TabletOS-Miix.sh','build-sd-image.sh'):
+            self.assertIn('miix-performance-kernel',(b/name).read_text());subprocess.run(['bash','-n',str(b/name)],check=True)
+        self.assertIn('set default=1',(b/'Install-TabletOS-Miix.sh').read_text())
+    def test_prepare_rejects_unknown_anchor_without_writing(self):
+        b=self.fixture();f=b/'build-sd-image.sh';f.write_text('# incompatible\n');before=(b/'Install-TabletOS-Miix.sh').read_bytes()
+        with self.assertRaises(ValueError):P.prepare(self.p)
+        self.assertEqual((self.p/'TABLETOS_VERSION').read_text(),'0.5.3\n');self.assertEqual((b/'Install-TabletOS-Miix.sh').read_bytes(),before)
+    def test_prepare_rejects_unreviewed_base_version(self):
+        b=self.fixture();v=self.p/'TABLETOS_VERSION';v.write_text('0.7.0\n');before=(b/'Install-TabletOS-Miix.sh').read_bytes()
+        with self.assertRaises(ValueError):P.prepare(self.p)
+        self.assertEqual((b/'Install-TabletOS-Miix.sh').read_bytes(),before)
+    def test_ci_gates_and_exact_kernel_marker(self):
+        w=(ROOT/'.github/workflows/build-miix-performance.yml').read_text();s=(HERE/'install-rootfs.sh').read_text()
+        for test in ('test-uefi.sh','test-split-boot.sh','test-refind-boot.sh'):
+            self.assertLess(w.index(test),w.index('make_manifest.py'))
+        self.assertIn('needs: image',w);self.assertIn('--prerelease --latest=false',w);self.assertIn('miix-performance-v0.6.0-',w)
+        self.assertIn('$(uname -r)',s);self.assertIn('/proc/pressure/memory',s);self.assertIn('/sys/kernel/mm/lru_gen/enabled',s)
+        self.assertNotIn('grub-install ',s);self.assertNotIn('efibootmgr ',s);self.assertNotIn('mitigations=off',s)
+    def test_source_pinned(self):
+        s=(HERE/'build-kernel.sh').read_text();self.assertIn('fa3ff5a9ce6f5ada4510bda0d8b891018a0be4b7',s);self.assertIn('FETCH_HEAD^{commit}',s);self.assertIn('KCFLAGS=-mtune=silvermont',s);self.assertNotIn('KCFLAGS=-march=native',s)
+
+if __name__=='__main__':unittest.main(verbosity=2)

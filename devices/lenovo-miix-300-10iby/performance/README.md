@@ -1,0 +1,89 @@
+# TabletOS Miix Performance v0.6.0 (experimental)
+
+Target: Lenovo Miix 300-10IBY, Intel Atom Z3735F, x86-64 kernel / IA32 UEFI.
+This is a separate preview, not a stable image or an OTA update. Use a spare
+microSD; retain the old card and its matching ZIP/boot kit. Never flash eMMC.
+
+## Build and configuration
+
+`Build TabletOS Miix Performance (experimental)` compiles upstream Linux
+6.12.120 at commit `fa3ff5a9ce6f5ada4510bda0d8b891018a0be4b7` against a
+Debian 13 amd64 baseline configuration extracted via signed APT metadata.
+The resulting release is `6.12.120-tabletos-miix-p1`. The CPU instruction set
+remains generic x86-64; `-mtune=silvermont` tunes compiler scheduling without
+requiring the host CPU's instruction set. Full preemption with dynamic mode,
+250 Hz tick, idle tick suppression, PSI, MGLRU, LZ4 ZRAM, BFQ/mq-deadline,
+EFI mixed-mode, MMC, i915, PWM, I2C HID, RTL8723BS, Intel SST/Realtek and
+virtio support are required by the config audit. Some already exist in Debian;
+no measured performance gain is asserted. No unofficial ACPI patches, no
+forced overclock, no disabling mitigations or thermal protection. Debug info
+is omitted to reduce build size; module signing remains enabled (new key).
+Debian's distro key is not available; the custom kernel is not Secure Boot
+signed. Existing Secure Boot requirements do not change automatically.
+
+The experimental CI checkout alone selects image version 0.6.0 and adds an
+explicit custom-kernel selector to the existing image/GRUB scripts. The
+standard Debian kernel and its initramfs remain on the experimental card.
+They are not automatically exposed as a second internal ESP menu entry;
+the practical rollback is the original SD and its matching boot kit. Standard
+kernel command line is the default in the split GRUB; the existing C-state/
+ASPM compatibility entry is retained for troubleshooting.
+
+Four existing QEMU paths must report boot success. Their marker now requires
+the exact custom `uname -r`, PSI and MGLRU sysfs. This does not emulate actual
+Miix graphics, SD, Wi-Fi, touch or suspend behavior. No public image is
+released unless every check passes. The full corresponding upstream source,
+config, recipe, version and checksums are included in a separate source asset.
+Rebuild the custom kernel for security updates; Debian APT will not patch it.
+Do not use the raw kernel payload as an installer.
+
+## Download the experimental ZIP (public release, no token)
+
+Download **all** `TabletOS-Miix.zip.partNNN` and `TabletOS-Miix-download.json`
+from the *same* `miix-performance-v0.6.0-...` GitHub prerelease. Do not mix
+parts from different runs. The stable Windows installer's automatic download
+intentionally does not select this preview. In Termux, go to the directory
+containing only those files and run the following Python program. It checks
+all part hashes, size and whole ZIP hash before publishing the local ZIP.
+
+```bash
+python3 - <<'PY'
+import hashlib,json,pathlib,re,os
+p=pathlib.Path('.'); j=json.loads((p/'TabletOS-Miix-download.json').read_text())
+assert j['device']=='MIIX-300-10IBY' and j['build']['imageVersion']=='0.6.0'
+assert 1<=len(j['parts'])<=64
+out=p/'TabletOS-Miix.zip'; tmp=p/'TabletOS-Miix.zip.partial'
+assert not out.exists() and not tmp.exists(), 'Move existing ZIP/partial first'
+full=hashlib.sha256(); size=0
+try:
+    with tmp.open('xb') as f:
+        for i,part in enumerate(j['parts'],1):
+            name=f'TabletOS-Miix.zip.part{i:03}'
+            assert part['name']==name and re.fullmatch('[a-f0-9]{64}',part['sha256'])
+            h=hashlib.sha256(); n=0
+            with (p/name).open('rb') as g:
+                for block in iter(lambda:g.read(1024*1024),b''):
+                    h.update(block); full.update(block); f.write(block); n+=len(block)
+            assert n==part['size'] and h.hexdigest()==part['sha256'],name
+            size+=n
+    assert size==j['size'] and full.hexdigest()==j['sha256']
+    os.replace(tmp,out)
+except BaseException:
+    tmp.unlink(missing_ok=True); raise
+print('PASS: verified',out)
+PY
+```
+
+Open the joined ZIP manually in Windows Installer 0.5.7 (or later compatible
+version). Write a **spare** SD and use its matching Add/Repair TabletOS Boot
+entry. This creates a new image; the original card is not updated in-place.
+Keep existing Windows/Ubuntu entries and backup the internal EFI as usual.
+
+After boot, run `uname -r` and `tabletos-miix-kernel-report`. Test graphics,
+Wi-Fi, audio, touch, rotation, suspend and battery on actual hardware. For
+comparison, run the same workload on the original card. Do not assume the
+preview is faster before measurement.
+
+References: https://www.kernel.org/releases.html ;
+https://kernel.googlesource.com/pub/scm/linux/kernel/git/stable/linux-stable/+/refs/tags/v6.12.120 ;
+https://docs.kernel.org/admin-guide/mm/multigen_lru.html .
