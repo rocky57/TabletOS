@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Portable Virtual Lab tests: no QEMU, firmware, network or device writes."""
 import argparse
+import bz2
 import contextlib
 import hashlib
 import importlib.util
@@ -238,6 +239,110 @@ class LabTests(unittest.TestCase):
         self.assertIn('continue-on-error: true',s[lab:s.index('make_manifest.py')])
         self.assertIn('miix-virtual-lab-${{ github.run_id }}-${{ github.run_attempt }}',s)
         self.assertIn('python3 tests/test-virtual-lab.py',s)
+
+
+    def release(self, tag='miix-performance-v0.6.1-100-1', published='2026-12-04T10:00:00Z', ident=42):
+        index,_=self.parts(); j=json.loads(index.read_text())
+        assets=[]
+        for name in [LAB.INDEX]+[p['name'] for p in j['parts']]:
+            b=(self.root/name).read_bytes()
+            assets.append(dict(name=name,size=len(b),digest='sha256:'+hashlib.sha256(b).hexdigest(),browser_download_url=f'https://github.com/{LAB.REPO}/releases/download/{tag}/{name}'))
+        return dict(tag_name=tag,published_at=published,id=ident,draft=False,prerelease=True,assets=assets),j,index.read_bytes()
+
+    def test_latest_uses_publish_date_and_includes_prerelease(self):
+        newest,_,_=self.release()
+        older,_,_=self.release('miix-v0.5.3-200-1','2026-12-03T10:00:00Z',43)
+        installer=dict(newest,tag_name='windows-installer-v0.5.8',published_at='2026-12-05T00:00:00Z')
+        draft=dict(newest,draft=True,published_at='2026-12-06T00:00:00Z')
+        with mock.patch.object(LAB,'api',return_value=[older,installer,draft,newest]):
+            self.assertEqual(LAB.choose_release(),newest)
+            self.assertEqual(LAB.choose_release('standard'),older)
+            self.assertEqual(LAB.choose_release('performance'),newest)
+
+    def test_release_explicit_tag(self):
+        r,_,_=self.release()
+        with mock.patch.object(LAB,'api',return_value=r) as api:
+            self.assertEqual(LAB.choose_release(tag=r['tag_name']),r)
+            self.assertIn('/releases/tags/',api.call_args.args[0])
+
+    def test_release_plan_validates_assets(self):
+        r,j,data=self.release()
+        with mock.patch.object(LAB,'choose_release',return_value=r),mock.patch.object(LAB,'fetch',return_value=data):
+            self.assertEqual(LAB.release_plan('latest',None),(r,j,data))
+            r['assets'].pop()
+            with self.assertRaisesRegex(ValueError,'Incomplete'):
+                LAB.release_plan('latest',None)
+
+    def test_release_wrong_build_identity_rejected(self):
+        r,j,data=self.release()
+        j['build']={'imageVersion':'9.9.9','runId':5,'buildAttempt':1}
+        with mock.patch.object(LAB,'choose_release',return_value=r),mock.patch.object(LAB,'fetch',return_value=json.dumps(j).encode()):
+            with self.assertRaisesRegex(ValueError,'build identity'): LAB.release_plan('latest',None)
+
+    def test_cache_reuses_valid_parts_and_replaces_corrupt(self):
+        r,j,data=self.release()
+        def download(url,limit,destination,size,digest):
+            b=(self.root/destination.name).read_bytes()
+            self.assertEqual(hashlib.sha256(b).hexdigest(),digest)
+            destination.write_bytes(b)
+            return destination
+        with mock.patch.object(LAB,'fetch',side_effect=download) as f, mock.patch.object(LAB,'space'):
+            path=LAB.download_image((r,j,data),self.work)
+            self.assertEqual(f.call_count,2)
+            self.assertEqual(LAB.download_image((r,j,data),self.work),path)
+            self.assertEqual(f.call_count,2)
+            (path.parent/j['parts'][0]['name']).write_bytes(b'bad')
+            LAB.download_image((r,j,data),self.work)
+            self.assertEqual(f.call_count,3)
+
+    def test_fetch_atomic_digest_rejection(self):
+        class Response(io.BytesIO):
+            def geturl(self): return 'https://github.com/asset'
+        target=self.work/'asset';target.write_bytes(b'old')
+        with mock.patch.object(LAB.urllib.request,'urlopen',return_value=Response(b'new')):
+            with self.assertRaisesRegex(ValueError,'SHA256'):
+                LAB.fetch('https://github.com/asset',3,target,3,'0'*64)
+        self.assertEqual(target.read_bytes(),b'old')
+        self.assertEqual(list(self.work.iterdir()),[target])
+
+    def test_firmware_download_pair_verified(self):
+        names=LAB.FIRMWARE_PAIRS[-1]
+        raw={names[0]:bz2.compress(b'C'*3653632),names[1]:bz2.compress(b'V'*540672)}
+        def api(path):
+            name=next(n for n in names if n+'.bz2' in path); b=raw[name]
+            return dict(type='file',path='pc-bios/'+name+'.bz2',sha=hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest(),size=len(b))
+        def fetch(url,*a,**kw): return raw[next(n for n in names if n+'.bz2' in url)]
+        with mock.patch.object(LAB,'api',side_effect=api),mock.patch.object(LAB,'fetch',side_effect=fetch):
+            c,v=LAB.fetch_firmware(self.work)
+            self.assertEqual(c.stat().st_size+v.stat().st_size,4*1024**2)
+            self.assertEqual(c.read_bytes()[:1],b'C')
+        with mock.patch.object(LAB,'api',side_effect=api),mock.patch.object(LAB,'fetch',return_value=b'wrong'):
+            with self.assertRaisesRegex(ValueError,'blob mismatch'): LAB.fetch_firmware(self.work)
+
+    def test_edk2_companion_auto(self):
+        c=self.root/'edk2-i386-code.fd';v=self.root/'edk2-i386-vars.fd';c.write_bytes(b'code');v.write_bytes(b'vars')
+        self.assertEqual(LAB.firmware_paths(c,None),(c,v))
+
+    def test_work_dir_and_space_check(self):
+        with mock.patch.object(LAB.shutil,'disk_usage',return_value=LAB.shutil._ntuple_diskusage(20,5,15)):
+            self.assertEqual(LAB.select_storage(self.work,10),self.work)
+            with self.assertRaisesRegex(RuntimeError,'Insufficient'): LAB.select_storage(self.work,16)
+
+    def test_manifest_kernel_detected_and_raw_verified(self):
+        data=b'raw image';p=self.root/'image.zip';root='abcd1234-1234-1234-1234-123456789012';kernel='6.13.4-tabletos-miix-p2';digest=hashlib.sha256(data).hexdigest()
+        manifest=dict(device='MIIX-300-10IBY',rootUuid=root,slot=root+'-'+kernel+'-0123456789ab',raw=dict(size=len(data),sha256=digest),files={'image.img':dict(size=len(data),sha256=digest)})
+        with zipfile.ZipFile(p,'w') as z: z.writestr('image.img',data);z.writestr('WINDOWS-INSTALLER.json',json.dumps(manifest))
+        report={}; self.assertEqual(LAB.extract_image(p,self.work,report).read_bytes(),data);self.assertEqual(report['manifest_kernel'],kernel)
+
+    def test_no_argument_defaults_to_download(self):
+        def fake_run(a,out,r):
+            self.assertIsNone(a.image);self.assertEqual(a.channel,'latest');r['error']='fixture'
+        with mock.patch.object(LAB,'run_vm',side_effect=fake_run),contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(LAB.main(['--output',str(self.root/'results')]),2)
+
+    def test_offline_cannot_download_latest(self):
+        with contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit) as exc: LAB.main(['--offline'])
+        self.assertEqual(exc.exception.code,2)
 
 
 if __name__ == '__main__':

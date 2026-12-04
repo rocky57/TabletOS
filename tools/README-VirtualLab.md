@@ -11,38 +11,72 @@ leave temporary files. Ensure free disk space for the raw image plus the overlay
 compressed image, and any joined ZIP. TCG needs no hardware virtualization but
 is slower; this is a boot/smoke test, not a physical performance benchmark.
 
-## Windows (PowerShell from repository root)
+## Quick start (Windows CMD or PowerShell, from repository root)
 
-Install Python, QEMU and zstd, and obtain a matching IA32 OVMF CODE/VARS pair
-from a trusted distributor. Add QEMU and zstd to PATH. If QEMU is installed in
-`Program Files\qemu`, the script also checks that location. Reopen PowerShell
-after PATH changes. Do not substitute x64 firmware.
+Install Python 3.9+ and QEMU from https://www.qemu.org/download/ if missing.
+Then simply run:
 
 ```powershell
-python tools/TabletOS-VirtualLab.py C:\TabletOS\TabletOS-Miix-download.json --firmware C:\OVMF\OVMF32_CODE_4M.fd --vars C:\OVMF\OVMF32_VARS_4M.fd
+python tools/TabletOS-VirtualLab.py --seconds 600
 ```
 
-The input can also be the joined `TabletOS-Miix.zip`, raw `.img`, or `.img.zst`.
-For JSON input, put all release ZIP parts alongside the index. Every part and the
-joined ZIP are checked against the index's SHA-256, and the compressed image
-against its Windows installer manifest (when present). These checks detect
-corruption, not an untrusted release source. Use assets from the intended build.
+Without an image argument, the lab enumerates the public `rocky57/TabletOS`
+GitHub releases (including prereleases), selects the newest published Miix image
+by publication time, downloads the index and all named ZIP parts, and verifies
+SHA-256 before use. Installer-only releases and drafts are excluded. It will
+fail rather than silently fall back to an older release if the selected release
+is incomplete or invalid. No token is required. The newest standard image may
+be newer than the experimental performance image; select `--channel performance`
+to require the latter. `--channel standard` selects the non-performance build
+track (which may also be a prerelease). `--release TAG` pins one exact release.
 
-## Linux (Debian/Ubuntu, from repository root)
+QEMU is detected in PATH and common Windows installation directories; use
+`--qemu-dir "C:\Program Files\qemu"` for a custom location. QEMU itself must be
+installed separately. The lab finds installed IA32 OVMF (including the QEMU
+`edk2-i386-code.fd` / `edk2-i386-vars.fd` pair), or downloads the matching IA32
+pair from the official QEMU v10.1.0 source, verifies its Git blob identifiers and
+expands it in the disposable work directory. On Windows x64 it can also fetch
+portable zstd from the official Meta zstd release if not already available,
+requiring an API SHA-256 digest. If unavailable, install zstd manually. It does
+not install software system-wide or elevate privileges.
+
+```powershell
+python tools/TabletOS-VirtualLab.py --channel performance --work-dir D:\TabletOS-VM --seconds 600
+```
+
+The lab checks writable fixed disks on Windows plus the home/current/temp
+locations (also used on Linux). It chooses the candidate with most free space
+that meets an initial estimate and rechecks space before extraction using the
+actual raw image manifest. Use `--work-dir PATH` to override. Verified download
+parts stay under `downloads/<release-id>/` in the selected storage, so complete
+parts can be reused and corrupt parts are downloaded again. The cache is not
+automatically pruned; remove old cache directories manually when not running the
+lab. Temporary joined ZIP, raw extracted image and overlay are removed normally.
+A forced kill can leave temporary/partial files. Large images may need more
+space than the initial estimate, and guest writes can grow the overlay.
+
+Local images remain supported:
+
+```powershell
+python tools/TabletOS-VirtualLab.py "D:\Pobrane\TabletOS-Miix-download.json" --seconds 600
+```
+
+All parts must be alongside the local index. Use `--offline` to disable network
+access with a local image, installed firmware and installed zstd. The local
+input can also be the joined ZIP, raw `.img` or `.img.zst`. Explicit firmware
+paths remain supported. A split CODE and VARS pair must match and be IA32.
+
+## Linux (Debian/Ubuntu)
 
 ```bash
 sudo apt-get update
 sudo apt-get install python3 qemu-system-x86 qemu-utils ovmf-ia32 zstd
-python3 tools/TabletOS-VirtualLab.py /path/to/TabletOS-Miix.zip
+python3 tools/TabletOS-VirtualLab.py --channel performance --seconds 600
 ```
 
-Package names and firmware paths depend on the distribution. If auto-detection
-fails, use `--firmware /path/to/OVMF32_CODE_4M.fd --vars /path/to/OVMF32_VARS_4M.fd`.
-For a trusted combined IA32 OVMF firmware, use `--firmware /path/to/OVMF32.fd`
-without `--vars`. Firmware bitness is the caller's responsibility when supplying
-an explicit path. Host Linux KVM is optional (`--accel kvm` on x86-64 with KVM
-permissions); TCG is the cross-platform default. A desktop window requires a
-QEMU display backend; use `--headless` on a server.
+Package names and firmware paths depend on the distribution. Host Linux KVM is
+optional (`--accel kvm` on x86-64 with KVM permissions); TCG is the cross-platform
+default. Use `--headless` on a server. Linux zstd must already be installed.
 
 ## Results
 
@@ -60,8 +94,10 @@ selects a new or empty directory. Existing results are never reused.
 - `report.json`: expected and observed kernel/boot-marker status, screenshot
   status, result, QEMU command and any error.
 
-For the 0.6.1 performance image, `PASS` requires the exact kernel version
-`6.12.120-tabletos-miix-p1`, the existing `TABLETOS_BOOT_OK` marker, and a
+For a downloaded image, the expected exact kernel version is read from the
+verified boot-slot manifest. Local raw or legacy images without this manifest
+retain the 0.6.1 default `6.12.120-tabletos-miix-p1`, or use `--expect`.
+`PASS` requires the exact kernel, the existing `TABLETOS_BOOT_OK` marker and a
 successful post-marker framebuffer capture. The guest marker also checks
 performance-engine metrics via the existing image service. `INCONCLUSIVE`
 (exit 2) or `ERROR` (exit 2) are not passes. To test a different version use

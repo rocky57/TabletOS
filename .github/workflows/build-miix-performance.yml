@@ -99,6 +99,7 @@ jobs:
           python3 tools/TabletOS-VirtualLab.py "$RUNNER_TEMP/miix-image/TabletOS-Miix300-v0.4-SD.img" \
             --firmware /usr/share/OVMF/OVMF32_CODE_4M.fd \
             --vars /usr/share/OVMF/OVMF32_VARS_4M.fd \
+            --offline --expect 6.12.120-tabletos-miix-p1 --work-dir "$RUNNER_TEMP/virtual-lab-work" \
             --headless --seconds 540 --after-boot 45 --output "$RUNNER_TEMP/virtual-lab"
       - uses: actions/upload-artifact@v4
         if: always()
