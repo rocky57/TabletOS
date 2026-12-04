@@ -80,20 +80,29 @@ if($windows.Count -ne 1 -or $null -eq $windows[0].DiskNumber){throw 'Cannot uniq
         return cmd.Replace("__DISK__",extent.DiskNumber.ToString(culture)).Replace("__OFFSET__",extent.Offset.ToString(culture));
     }
     internal static EspIdentity ParseEspIdentity(string json)=>JsonSerializer.Deserialize<EspIdentity>(json,Checks.Json)??throw new IOException("No EFI identity returned");
-    internal static void RequireInternalEsp(VolumeExtent extent,EspIdentity esp,int selectedNumber){
-        // On Miix 300-10IBY the internal eMMC can be reported as SD, just like the spare card.
-        // Bus type alone is not evidence that a disk is removable. Require the exact mounted
-        // system ESP to be on the physical disk that contains the running Windows OS.
-        string details=$"disk={esp.Number}; windowsDisk={esp.WindowsDiskNumber}; selectedSD={selectedNumber}; bus={esp.Bus}; partitionSystem={esp.IsSystem}; diskSystem={esp.DiskSystem}; diskBoot={esp.DiskBoot}; readOnly={esp.DiskReadOnly}; offline={esp.DiskOffline}; type={esp.Type}; offset={esp.Offset}/{extent.Offset}; size={esp.Size}/{extent.Length}";
+    internal static string EspDetails(VolumeExtent extent,EspIdentity esp,VolumeExtent windows,int selectedNumber)=>
+        $"disk={esp.Number}; nativeESP={extent.DiskNumber}; windowsDisk={esp.WindowsDiskNumber}; nativeWindows={windows.DiskNumber}; selectedSD={selectedNumber}; bus={esp.Bus}; partitionSystem={esp.IsSystem}; diskSystem={esp.DiskSystem}; diskBoot={esp.DiskBoot}; readOnly={esp.DiskReadOnly}; offline={esp.DiskOffline}; type={esp.Type}; offset={esp.Offset}/{extent.Offset}; size={esp.Size}/{extent.Length}; windowsOffset={windows.Offset}; windowsSize={windows.Length}";
+    internal static void RequireInternalEsp(VolumeExtent extent,EspIdentity esp,int selectedNumber,VolumeExtent windows){
+        // The caller has mounted the active ESP using mountvol /s, checked the exact Miix model,
+        // and independently resolved the physical Windows OS volume via Win32.
+        // Storage-provider flags are advisory on older Miix eMMC drivers, not identity proof.
+        string details=EspDetails(extent,esp,windows,selectedNumber);
         void Require(bool ok,string reason)=>Checks.Require(ok,"Unexpected internal ESP: "+reason+". No changes. "+details);
         Require(esp.Number>=0&&(uint)esp.Number==extent.DiskNumber&&esp.Number!=selectedNumber,"physical disk mismatch or selected SD");
-        Require(esp.WindowsDiskNumber==esp.Number,"EFI is not on the running Windows disk");
+        Require(esp.WindowsDiskNumber==esp.Number&&windows.DiskNumber==extent.DiskNumber,"EFI is not on the running Windows disk (native and Storage maps must agree)");
         Require(esp.Offset==extent.Offset&&esp.Size==extent.Length,"partition extent mismatch");
-        Require(esp.IsSystem&&esp.DiskSystem&&esp.DiskBoot,"Windows system/boot flags missing");
+        Require(extent.Offset>0&&extent.Length>0&&extent.Offset<=long.MaxValue-extent.Length&&windows.Offset>0&&windows.Length>0&&windows.Offset<=long.MaxValue-windows.Length,"invalid physical extents");
+        Require(extent.Offset+extent.Length<=windows.Offset||windows.Offset+windows.Length<=extent.Offset,"EFI overlaps Windows volume");
         Require(!esp.DiskReadOnly&&!esp.DiskOffline,"system disk not writable/online");
-        Require(string.Equals(esp.Type?.Trim('{','}'),"c12a7328-f81f-11d2-ba4b-00a0c93ec93b",StringComparison.OrdinalIgnoreCase),"not a GPT EFI partition");
-        Require(string.Equals(esp.Bus,"MMC",StringComparison.OrdinalIgnoreCase)||string.Equals(esp.Bus,"SD",StringComparison.OrdinalIgnoreCase),"unexpected Miix storage bus");
+        Require(Guid.TryParse(esp.Type,out var kind)&&kind==Guid.Parse("c12a7328-f81f-11d2-ba4b-00a0c93ec93b"),"not a GPT EFI partition");
         Require(esp.Size>=200L*1024*1024&&esp.Size<=1024L*1024*1024,"unexpected ESP size");
+        // Do not accept an unrelated external Windows installation. The known Miix layout
+        // is the fallback only for ambiguous bus metadata (not explicit USB).
+        bool expectedBus=string.Equals(esp.Bus,"MMC",StringComparison.OrdinalIgnoreCase)||string.Equals(esp.Bus,"SD",StringComparison.OrdinalIgnoreCase);
+        bool knownGeometry=extent.Offset==1048576L&&extent.Length==260L*1048576;
+        Require(expectedBus||(knownGeometry&&(string.IsNullOrWhiteSpace(esp.Bus)||string.Equals(esp.Bus,"Unknown",StringComparison.OrdinalIgnoreCase))),"unexpected Miix storage bus");
+        // A false MSFT_* system/boot flag is not an error: mountvol /s, two native volume
+        // extents, matching GPT partition, distinct selected SD and expected EFI files are stronger evidence.
     }
     public static string Model()=>PS("$a=Get-CimInstance Win32_ComputerSystem; $b=Get-CimInstance Win32_ComputerSystemProduct; Write-Output ($a.Manufacturer+' '+$a.Model+' '+$b.Name+' '+$b.Version)").Trim();
 }
@@ -194,10 +203,19 @@ sealed class LockedDisk : IDisposable {
     }
     internal static VolumeExtent MountedEspExtent(char letter){
         Checks.Require(letter is >= 'D' and <= 'Z',"Invalid temporary EFI drive letter");
+        return MountedVolumeExtent(letter);
+    }
+    internal static VolumeExtent WindowsVolumeExtent(){
+        string? root=Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.Windows));
+        Checks.Require(root!=null&&root.Length==3&&root[1]==':'&&root[2]=='\\',"Cannot resolve running Windows volume");
+        return MountedVolumeExtent(char.ToUpperInvariant(root![0]));
+    }
+    static VolumeExtent MountedVolumeExtent(char letter){
+        Checks.Require(letter is >= 'A' and <= 'Z',"Invalid local drive letter");
         // Metadata-only open, not a read/write or locked disk handle.
         using var h=Open(@"\\.\"+letter+":",0,0);
         var buf=new byte[1024];
-        Ok(DeviceIoControl(h,0x560000,IntPtr.Zero,0,buf,buf.Length,out int received,IntPtr.Zero),"Cannot map mounted EFI to a physical disk");
+        Ok(DeviceIoControl(h,0x560000,IntPtr.Zero,0,buf,buf.Length,out int received,IntPtr.Zero),"Cannot map volume "+letter+": to a physical disk");
         return ParseSingleEspExtent(buf,received);
     }
     internal static bool IsTargetVolume(uint[] ids,int number){

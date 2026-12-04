@@ -103,7 +103,7 @@ static class GitHub {
         return (v,run,attempt);
     }
     public static async Task Download(string dest,Action<string> log){
-        using var client=new HttpClient{Timeout=TimeSpan.FromHours(2)};client.DefaultRequestHeaders.UserAgent.ParseAdd("TabletOS-Installer/0.5.3");
+        using var client=new HttpClient{Timeout=TimeSpan.FromHours(2)};client.DefaultRequestHeaders.UserAgent.ParseAdd("TabletOS-Installer/0.5.5");
         string? tag=null;
         (Version Version,long Run,long Attempt)? best=null;
         for(int page=1;page<=10;page++){

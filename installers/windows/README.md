@@ -1,6 +1,6 @@
-# TabletOS Windows Installer v0.5.4 (development preview)
+# TabletOS Windows Installer v0.5.5 (development preview)
 
-Windows installer component 0.5.4; image format remains 0.4.0 (image release 0.5.3) (Debian 13, Phosh,
+Windows installer component 0.5.5; image format remains 0.4.0 (image release 0.5.3) (Debian 13, Phosh,
 packaged kernel, split-boot). The monorepo's existing workflows and Linux installer
 remain available. No change to Android images or camera drivers. Requires a NEW
 successful `build-system.yml` run containing `WINDOWS-INSTALLER.json` after the
@@ -9,8 +9,8 @@ three QEMU tests. Older artifacts without that manifest are rejected.
 ## Windows
 
 Download the corresponding artifact from `build-windows-installer.yml`:
-`TabletOS-Installer-v0.5.4-win-x64` for 64-bit Windows or
-`TabletOS-Installer-v0.5.4-win-x86` for 32-bit Windows (check Settings > System > About,
+`TabletOS-Installer-v0.5.5-win-x64` for 64-bit Windows or
+`TabletOS-Installer-v0.5.5-win-x86` for 32-bit Windows (check Settings > System > About,
 not the UEFI bitness). Extract the ZIP. `TabletOS-Installer.exe` is a self-contained
 .NET 10 WinForms application; no WSL or Linux required. Windows 10 support for modern
 .NET depends on the Windows release (supported LTSC/Enterprise releases; other builds
@@ -126,3 +126,14 @@ partition before changing EFI. See docs/TABLETOS-v0.5.3.md.
 ## Windows installer 0.5.4: Miix eMMC reported as SD
 
 Some Miix 300-10IBY Windows drivers report both internal eMMC and removable microSD as SD. The internal system ESP is accepted for rEFInd file installation only after matching the physical extent, GPT type, system/boot flags and the disk containing the running Windows volume. USB, unknown buses, other disks and read-only/offline disks remain rejected. The raw-image write eligibility rules are unchanged. EFI identity, existing bootloader and available space are checked first. Add to Miix rEFInd performs only a fast GPT and UUID check (2048 logical bytes, a few aligned reads), repeated after confirmation. It does not hash the EXT4 partition. Full write/read-back checks remain mandatory for new card writes. This trades re-verification of SD contents for speed; it does not certify the current filesystem or its kernel modules. No change to the Linux image, OTA or kernel; use the existing matching ZIP and card.
+
+
+## Windows installer 0.5.5: native Windows/EFI identity and public installer updates
+
+0.5.4 still required all three Storage-provider system/boot flags. Those flags can be incomplete on older Windows eMMC drivers. 0.5.5 resolves the active ESP using `mountvol /s`, maps both that volume and the running Windows volume via the native volume-extent IOCTL, then cross-checks the Storage-provider disk number, GPT EFI type, byte offset and size. The extents must be on the same physical disk, not overlap, and not be on the selected spare card. The exact model, Secure Boot disabled, expected rEFInd IA32/Windows/Ubuntu boot files, free space, writable/online disk and configuration backup still apply. The SD/MMC bus restriction is retained, except that an unknown/empty bus is accepted only with the known 1 MiB offset / 260 MiB Miix geometry and all other independent checks. Raw-image write protection is unchanged. Flags and both native extents are logged before any ESP file write. If a check fails, the specific reason appears in the log. This is a targeted fix for a suspected source of the recurring error, not a confirmed hardware result.
+
+Use **Refresh disks**, select the already-written spare microSD, then **Check Miix EFI** to test the EFI identity without needing a system ZIP or reading the SD filesystem. It temporarily mounts the ESP, performs checks, and removes that temporary mount; it does not change SD data or ESP files. On success, use the same matching ZIP and **Add to Miix rEFInd**. Only the quick GPT/root UUID check is performed; no full EXT4 scan. Do not write the SD again just to fix EFI.
+
+**Check installer update** looks for a newer published installer release in the public `rocky57/TabletOS` repository (including tested prereleases). It selects the Windows architecture, checks file size and SHA256 against `SHA256SUMS` and the GitHub asset digest when available, verifies PE architecture, and saves a new EXE. Same/older versions, incorrect architecture, missing/duplicate checksum and partial downloads are rejected. Close the old installer and run the new file manually; the running EXE is never replaced or launched automatically. The installer is unsigned, and HTTPS and release checksums are not an independent publisher signature. This update feature does not update the Linux image or modify EFI. The system version and existing Linux OTA remain 0.5.3.
+
+Windows CI must compile both EXEs and pass the packaged self-tests before publication. Physical Miix testing is still required.

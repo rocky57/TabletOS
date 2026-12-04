@@ -21,16 +21,17 @@ sealed class Installer : Form {
     readonly TabControl tabs=new(){Dock=DockStyle.Fill};readonly Label state=new(){AutoSize=true,Text="Ready"};
     bool busy;
     public Installer(){
-        Text="TabletOS Installer 0.5.4 - development preview";Width=900;Height=690;MinimumSize=new Size(700,570);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;Font=new Font("Segoe UI",10);
+        Text="TabletOS Installer 0.5.5 - development preview";Width=900;Height=690;MinimumSize=new Size(700,570);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;Font=new Font("Segoe UI",10);
         var root=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(12),ColumnCount=1,RowCount=4};root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.Percent,60));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.Percent,40));Controls.Add(root);
         var head=new Label{AutoSize=true,Text="TabletOS  /  Windows installer",Font=new Font("Segoe UI",18,FontStyle.Bold),Margin=new Padding(0,0,0,8)};root.Controls.Add(head,0,0);root.Controls.Add(tabs,0,1);root.Controls.Add(state,0,2);root.Controls.Add(log,0,3);
         var miix=new TabPage("Miix 300-10IBY");tabs.TabPages.Add(miix);var m=PanelFor(miix);
         Add(m,new Label{AutoSize=true,Text="1. Select the QEMU-tested Miix ZIP or download it from rocky57/TabletOS."});
         Row(m,source,Btn("Open ZIP...",PickZip));
         Row(m,new Label{AutoSize=true,Text="Public GitHub Releases - no sign-in or token"},Btn("Download latest",Download));
+        Row(m,new Label{AutoSize=true,Text="Installer updates: download the next verified EXE"},Btn("Check installer update",UpdateInstaller));
         Add(m,new Label{AutoSize=true,Text="2. Connect a SPARE microSD through a USB reader. Only eligible USB/SD disks appear."});
         Row(m,disks,Btn("Refresh disks",RefreshDisks));
-        var buttons=new FlowLayoutPanel{AutoSize=true,Dock=DockStyle.Fill,WrapContents=true};buttons.Controls.Add(Btn("Verify package (optional)",ValidatePackage));buttons.Controls.Add(Btn("Check SD access",CheckAccess));buttons.Controls.Add(Btn("Export IMG for Rufus",ExportImage));buttons.Controls.Add(Btn("Write SD (verify during write)",Write));buttons.Controls.Add(Btn("Add to Miix rEFInd",InstallRefind));Add(m,buttons);
+        var buttons=new FlowLayoutPanel{AutoSize=true,Dock=DockStyle.Fill,WrapContents=true};buttons.Controls.Add(Btn("Verify package (optional)",ValidatePackage));buttons.Controls.Add(Btn("Check SD access",CheckAccess));buttons.Controls.Add(Btn("Check Miix EFI",CheckEfi));buttons.Controls.Add(Btn("Export IMG for Rufus",ExportImage));buttons.Controls.Add(Btn("Write SD (verify during write)",Write));buttons.Controls.Add(Btn("Add to Miix rEFInd",InstallRefind));Add(m,buttons);
         Add(m,new Label{AutoSize=true,MaximumSize=new Size(760,0),Text="WARNING: writing destroys data on the selected card. Never select your Ubuntu card. Prepare SD on any PC; add the rEFInd entry only in Windows on your Miix, with the freshly written SD inserted. Do not format Linux partitions when Windows prompts."});
         var m10=new TabPage("M10 TB-X505F (diagnostics)");tabs.TabPages.Add(m10);var a=PanelFor(m10);
         Add(a,new Label{AutoSize=true,Text="Read-only diagnostics via official Android platform-tools. No unlock, flash or reboot."});
@@ -38,7 +39,7 @@ sealed class Installer : Form {
         var ab=new FlowLayoutPanel{AutoSize=true,Dock=DockStyle.Fill};ab.Controls.Add(Btn("Open official download page",()=>Process.Start(new ProcessStartInfo("https://developer.android.com/tools/releases/platform-tools"){UseShellExecute=true})));ab.Controls.Add(Btn("Detect Android / Fastboot",Diagnose));Add(a,ab);
         Add(a,new Label{AutoSize=true,Text="ARM64 userspace/reference kernels are NOT flashable. Enable USB debugging and accept the device prompt for ADB."});
         FormClosing+=(_,e)=>{if(busy){e.Cancel=true;MessageBox.Show(this,"Operation in progress. Do not disconnect the card or power off.");}};
-        Append("Installer 0.5.4 | image format 0.4.0 (legacy + current builds) | "+(Environment.Is64BitProcess?"x64":"x86"));Append(Shell.Admin?"Administrator: yes":"Administrator: no. Restart with Run as administrator for disk/EFI operations.");Append("No physical device tests yet. Use a spare SD and back up your EFI first.");
+        Append("Installer 0.5.5 | image format 0.4.0 (legacy + current builds) | "+(Environment.Is64BitProcess?"x64":"x86"));Append(Shell.Admin?"Administrator: yes":"Administrator: no. Restart with Run as administrator for disk/EFI operations.");Append("No physical device tests yet. Use a spare SD and back up your EFI first.");
     }
     static TableLayoutPanel PanelFor(TabPage tab){var panel=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(10),ColumnCount=1,AutoScroll=true,AutoSize=true};panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));tab.Controls.Add(panel);return panel;}
     static Button Btn(string label,Action action){var b=new Button{Text=label,AutoSize=true,Margin=new Padding(3),Padding=new Padding(5,2,5,2)};b.Click+=(_,_)=>{try{action();}catch(Exception e){MessageBox.Show(e.Message,"TabletOS",MessageBoxButtons.OK,MessageBoxIcon.Error);}};return b;}
@@ -51,6 +52,18 @@ sealed class Installer : Form {
     void Work(string title,Action action)=>Work(title,()=>{action();return Task.CompletedTask;});
     void PickZip(){using var f=new OpenFileDialog{Filter="TabletOS verified package (*.zip)|*.zip",CheckFileExists=true};if(f.ShowDialog(this)==DialogResult.OK)source.Text=f.FileName;}
     void Download(){using var f=new SaveFileDialog{Filter="ZIP archive|*.zip",FileName="TabletOS-Miix-verified.zip",OverwritePrompt=true};if(f.ShowDialog(this)!=DialogResult.OK)return;string path=f.FileName;Checks.Require(!File.Exists(path),"Select a new filename; existing archives are never overwritten");Work("Downloading verified GitHub build",async()=>{await GitHub.Download(path,Append);Invoke(new Action(()=>source.Text=path));});}
+    void UpdateInstaller(){Work("Checking installer updates (public GitHub Releases)",async()=>{
+        var current=InstallerUpdates.CurrentVersion;string arch=Environment.Is64BitOperatingSystem?"x64":"x86";
+        using var client=InstallerUpdates.CreateClient();var update=await InstallerUpdates.Find(client,current,arch);
+        if(update==null){Append("Installer "+current+" is up to date (no newer matching published release found).");return;}
+        Append("Available: "+update.Tag+" / "+update.Exe.Name+" ("+(update.Exe.Size/1048576.0).ToString("F1")+" MiB)");
+        if(!Confirm("Download installer "+update.Key.Version+" ("+arch+") from rocky57/TabletOS?\nThe development EXE is unsigned. SHA256 is checked against the public release; this is not an independent publisher signature.\nYour current EXE and system will not be overwritten."))return;
+        string? dest=(string?)Invoke(new Func<string?>(()=>{using var f=new SaveFileDialog{Filter="Windows installer (*.exe)|*.exe",FileName=update.Exe.Name,InitialDirectory=Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),OverwritePrompt=true,AddExtension=true};return f.ShowDialog(this)==DialogResult.OK?f.FileName:null;}));
+        if(dest==null){Append("Update download cancelled.");return;}
+        await InstallerUpdates.Download(client,update,dest,Append);
+        Invoke(new Action(()=>MessageBox.Show(this,"New installer verified and saved:\n"+dest+"\nClose this installer and run the new EXE as administrator. The previous version is unchanged.","TabletOS installer update",MessageBoxButtons.OK,MessageBoxIcon.Information)));
+    });}
+    void CheckEfi(){Disk d=Selected();Work("Read-only Miix EFI diagnostics",()=>Refind.Probe(d,Append));}
     void RefreshDisks(){Work("Detecting USB / SD disks",()=>{Checks.Require(Shell.Admin,"Restart as Administrator");var all=Shell.Disks();foreach(var d in all)Append((d.Eligible?"Eligible: ":"Excluded: ")+d);Invoke(new Action(()=>{disks.Items.Clear();foreach(var d in all.Where(x=>x.Eligible))disks.Items.Add(d);disks.SelectedIndex=-1;}));});}
     string ZipPath(){Checks.Require(File.Exists(source.Text),"Select a compatible Miix ZIP first");return source.Text;}
     Disk Selected(){Checks.Require(disks.SelectedItem is Disk,"Refresh and explicitly select the spare microSD");return (Disk)disks.SelectedItem!;}
@@ -117,21 +130,32 @@ function Get-Partition { [CmdletBinding()]param([string]$DriveLetter) if($PSBoun
 function Get-Disk { [CmdletBinding()]param([int]$Number) [pscustomobject]@{Number=$Number;IsSystem=($Number -eq 0);IsBoot=($Number -eq 0);IsReadOnly=$false;IsOffline=$false;BusType='SD'} }
 """;
         var espIdentity=Shell.ParseEspIdentity(Shell.PS(mockEsp+"\n"+Shell.EspPartitionQuery(espExtent)));
-        Shell.RequireInternalEsp(espExtent,espIdentity,safe.Number);
+        var windowsExtent=new VolumeExtent(0,300L*1048576,27L*1024*1048576);
+        Shell.RequireInternalEsp(espExtent,espIdentity,safe.Number,windowsExtent);
         Test(espIdentity.Number==0&&espIdentity.Offset==espExtent.Offset,"hidden ESP with no drive letter resolved by physical extent");
         Test(espIdentity.Bus=="SD"&&espIdentity.WindowsDiskNumber==0&&espIdentity.DiskBoot,"Miix internal eMMC reported as SD accepted on Windows disk");
-        Shell.RequireInternalEsp(espExtent,espIdentity with{Bus="MMC"},safe.Number);
+        Shell.RequireInternalEsp(espExtent,espIdentity with{Bus="MMC"},safe.Number,windowsExtent);
         Test(true,"MMC internal eMMC still accepted");
+        foreach(var advisory in new[]{espIdentity with{IsSystem=false},espIdentity with{DiskSystem=false},espIdentity with{DiskBoot=false},espIdentity with{IsSystem=false,DiskSystem=false,DiskBoot=false}}){
+            Shell.RequireInternalEsp(espExtent,advisory,safe.Number,windowsExtent);Test(true,"missing Storage boot flags accepted only with independent native Windows extent");
+        }
+        Shell.RequireInternalEsp(espExtent,espIdentity with{Bus="Unknown",IsSystem=false,DiskSystem=false,DiskBoot=false},safe.Number,windowsExtent);
+        Test(true,"known Miix geometry allows unknown bus metadata");
         Test(!(safe with{Number=0,Bus="SD",Boot=true,System=true,Protected=true}).Eligible,"internal eMMC reported as SD is NEVER eligible for raw image write");
         bool espRejected=false;try{Shell.PS(mockEsp+"\n"+Shell.EspPartitionQuery(espExtent with{Offset=2097152}));}catch(IOException e){espRejected=e.Message.Contains("matches: 0");}Test(espRejected,"missing EFI partition remains fatal");
         espRejected=false;try{LockedDisk.ParseSingleEspExtent(espBytes,24);}catch(InvalidDataException){espRejected=true;}Test(espRejected,"truncated EFI extent rejected");
         var multiEsp=new byte[56];espBytes.CopyTo(multiEsp,0);BitConverter.GetBytes(2U).CopyTo(multiEsp,0);
         espRejected=false;try{LockedDisk.ParseSingleEspExtent(multiEsp,56);}catch(InvalidDataException){espRejected=true;}Test(espRejected,"spanned EFI volume rejected");
-        foreach(var badEsp in new[]{espIdentity with{Number=9},espIdentity with{Offset=0},espIdentity with{Size=1},espIdentity with{Type="other"},espIdentity with{Bus="USB"},espIdentity with{Bus="Unknown"},espIdentity with{IsSystem=false},espIdentity with{DiskSystem=false},espIdentity with{WindowsDiskNumber=9},espIdentity with{DiskBoot=false},espIdentity with{DiskReadOnly=true},espIdentity with{DiskOffline=true}}){
-            espRejected=false;try{Shell.RequireInternalEsp(espExtent,badEsp,safe.Number);}catch(InvalidDataException){espRejected=true;}Test(espRejected,"invalid EFI metadata rejected: "+badEsp);
+        foreach(var badEsp in new[]{espIdentity with{Number=9},espIdentity with{Offset=0},espIdentity with{Size=1},espIdentity with{Type="other"},espIdentity with{Bus="USB"},espIdentity with{WindowsDiskNumber=9},espIdentity with{DiskReadOnly=true},espIdentity with{DiskOffline=true}}){
+            espRejected=false;try{Shell.RequireInternalEsp(espExtent,badEsp,safe.Number,windowsExtent);}catch(InvalidDataException){espRejected=true;}Test(espRejected,"invalid EFI metadata rejected: "+badEsp);
         }
-        espRejected=false;try{Shell.RequireInternalEsp(espExtent,espIdentity,0);}catch(InvalidDataException){espRejected=true;}Test(espRejected,"selected SD cannot be used as EFI even if metadata matches");
-        espRejected=false;try{Shell.RequireInternalEsp(new VolumeExtent(9,espExtent.Offset,espExtent.Length),espIdentity with{Number=9,Bus="SD",WindowsDiskNumber=0},10);}catch(InvalidDataException e){espRejected=e.Message.Contains("not on the running Windows disk");}Test(espRejected,"other SD disk rejected even with forged system flags");
+        espRejected=false;try{Shell.RequireInternalEsp(espExtent,espIdentity,0,windowsExtent);}catch(InvalidDataException){espRejected=true;}Test(espRejected,"selected SD cannot be used as EFI even if metadata matches");
+        espRejected=false;try{Shell.RequireInternalEsp(new VolumeExtent(9,espExtent.Offset,espExtent.Length),espIdentity with{Number=9,Bus="SD",WindowsDiskNumber=0},10,windowsExtent);}catch(InvalidDataException e){espRejected=e.Message.Contains("not on the running Windows disk");}Test(espRejected,"other SD disk rejected even with forged system flags");
+        foreach(var badWindows in new[]{windowsExtent with{DiskNumber=9},windowsExtent with{Offset=espExtent.Offset},windowsExtent with{Length=0}}){
+            espRejected=false;try{Shell.RequireInternalEsp(espExtent,espIdentity with{DiskBoot=false},safe.Number,badWindows);}catch(InvalidDataException){espRejected=true;}Test(espRejected,"wrong/overlapping native Windows extent rejected even with advisory flags");
+        }
+        espRejected=false;try{var different=espExtent with{Length=300L*1048576};Shell.RequireInternalEsp(different,espIdentity with{Bus="Unknown",Size=different.Length},safe.Number,windowsExtent with{Offset=400L*1048576});}catch(InvalidDataException){espRejected=true;}Test(espRejected,"unknown bus with non-Miix geometry rejected");
+        InstallerUpdates.SelfTest(Test);
         var emptyMap=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         Test(LockedDisk.CheckNativeMap(Array.Empty<string>(),emptyMap).Length==0,"blank card no native volumes");
         var mapped=new HashSet<string>(mockedPaths,StringComparer.OrdinalIgnoreCase);
