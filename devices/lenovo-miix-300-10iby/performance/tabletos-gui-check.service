@@ -6,6 +6,6 @@ After=phosh.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/lib/tabletos/gui-probe
-TimeoutStartSec=260
+TimeoutStartSec=360
 [Install]
 WantedBy=graphical.target

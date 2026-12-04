@@ -34,12 +34,26 @@ while ((SECONDS < end)); do
       exit 0
     fi
   else last=''; stable=0; fi
+  # No need to wait out the entire timeout after systemd exhausts its retries.
+  if [[ $(systemctl show -p ActiveState --value phosh.service) == failed && $(systemctl show -p SubState --value phosh.service) == failed ]]; then
+    break
+  fi
   sleep 5
 done
 {
   echo TABLETOS_GUI_FAILED
-  journalctl -b -u phosh.service -n 50 --no-pager || true
-  journalctl -b _UID="$uid" -n 65 --no-pager || true
-  systemctl status phosh.service --no-pager || true
+  echo '=== kernel and renderer ==='
+  uname -a
+  grep -m1 '^flags' /proc/cpuinfo || true
+  dpkg-query -W phosh phoc libgl1-mesa-dri libegl-mesa0 || true
+  free -m || true
+  echo '=== kernel errors ==='
+  journalctl -b -k --no-pager -n 200 | grep -Ei 'segfault|trap|drm|oom|gpu|hang|lockup' || true
+  echo '=== display service ==='
+  journalctl -b -u phosh.service -n 150 --no-pager -l || true
+  echo '=== session and compositor ==='
+  journalctl -b _UID="$uid" -n 200 --no-pager -l || true
+  systemctl status phosh.service --no-pager -l || true
+  echo TABLETOS_GUI_DIAGNOSTICS_END
 } > /dev/ttyS0 2>&1
 exit 1

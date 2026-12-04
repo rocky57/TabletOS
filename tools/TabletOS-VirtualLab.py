@@ -474,8 +474,30 @@ def boot_status(serial, expected):
     return kernel, marker
 
 
+def gui_failed(serial):
+    return any(line.strip() == 'TABLETOS_GUI_FAILED' for line in serial.splitlines())
+
+
 def gui_status(serial):
-    return any(line.strip() == GUI_MARKER for line in serial.splitlines())
+    return not gui_failed(serial) and any(line.strip() == GUI_MARKER for line in serial.splitlines())
+
+
+def record_gui_diagnostics(report, serial):
+    report['gui_failed'] = gui_failed(serial)
+    report['gui_diagnostics_complete'] = any(line.strip() == 'TABLETOS_GUI_DIAGNOSTICS_END' for line in serial.splitlines())
+    report['llvmpipe_segfaults'] = len(re.findall(r'llvmpipe[^\n]*: segfault', serial))
+
+
+def nonuniform_frame(path, size):
+    # capture() has already parsed and validated the complete binary P6 frame.
+    # Reject uniform black (or any single-color) frames, not a visual UI test.
+    pixels = size[0] * size[1]
+    if pixels < 2:
+        return False
+    with path.open('rb') as f:
+        f.seek(-pixels * 3, 2)
+        raw = f.read(pixels * 3)
+    return len(raw) == pixels * 3 and raw != raw[:3] * pixels
 
 
 def ppm_to_png(source, target):
@@ -537,9 +559,11 @@ def drive_path(path):
 
 
 def vm_command(qemu, disk, code, vars_file, work, out, port, args):
-    cmd = [qemu, '-machine', 'q35', '-accel', args.accel, '-cpu', 'max' if args.accel == 'tcg' else 'host', '-smp', '4', '-m', '2048',
+    cpu = getattr(args, 'cpu_model', None) or ('Westmere' if args.accel == 'tcg' else 'host')
+    vga = getattr(args, 'vga', None) or ('virtio' if getattr(args, 'require_gui', False) else 'std')
+    cmd = [qemu, '-machine', 'q35', '-accel', args.accel, '-cpu', cpu, '-smp', '4', '-m', '2048',
            '-drive', f'if=none,id=sd,format=qcow2,file={drive_path(disk)}', '-device', 'virtio-blk-pci,drive=sd,bootindex=1',
-           '-vga', 'virtio' if getattr(args, 'require_gui', False) else 'std', '-device', 'qemu-xhci', '-device', 'usb-tablet', '-nic', 'none', '-monitor', 'none',
+           '-vga', vga, '-device', 'qemu-xhci', '-device', 'usb-tablet', '-nic', 'none', '-monitor', 'none',
            '-serial', f'file:{out / "serial.log"}', '-qmp', f'tcp:127.0.0.1:{port},server=on,wait=off', '-no-reboot']
     if vars_file:
         var = work / 'vars.fd'
@@ -616,6 +640,7 @@ def run_vm(args, out, report):
                             kernel, marker = boot_status(serial, args.expect)
                             gui = gui_status(serial)
                             report.update(kernel_seen=kernel, boot_marker_seen=marker, gui_marker_seen=gui)
+                            record_gui_diagnostics(report, serial)
                             ready = kernel and marker and (gui or not args.require_gui)
                             if ready and after is None:
                                 after = time.monotonic()
@@ -632,9 +657,13 @@ def run_vm(args, out, report):
                                     report['post_boot_capture'] = True
                                 if ready and gui:
                                     report['post_gui_capture'] = True
+                                report['frame_nonuniform'] = nonuniform_frame(out / 'screen.ppm', report['screenshot_size'])
                                 report.pop('screenshot_error', None)
                             except (QMPError, ValueError, OSError) as exc:
                                 report['screenshot_error'] = str(exc)
+                            if args.require_gui and report['gui_failed'] and report['gui_diagnostics_complete']:
+                                print('FAIL: guest GUI probe failed; diagnostics saved', flush=True)
+                                break
                             time.sleep(min(5, max(0, deadline - time.monotonic())))
                     finally:
                         qmp.close()
@@ -650,6 +679,7 @@ def run_vm(args, out, report):
                 serial = read_serial(out)
                 report['kernel_seen'], report['boot_marker_seen'] = boot_status(serial, args.expect)
                 report['gui_marker_seen'] = gui_status(serial)
+                record_gui_diagnostics(report, serial)
 
 
 def main(argv=None):
@@ -668,6 +698,8 @@ def main(argv=None):
     p.add_argument('--headless', action='store_true')
     p.add_argument('--require-gui', action='store_true', help='Require VM guest Phosh/Wayland/D-Bus marker and subsequent real framebuffer capture (v0.6.2+)')
     p.add_argument('--accel', choices=['tcg', 'kvm'], default='tcg', help='Portable TCG default; Linux KVM optional')
+    p.add_argument('--cpu-model', choices=['Westmere', 'max', 'host'], help='Default: Westmere for TCG (no AVX), host for KVM; max is diagnostic only')
+    p.add_argument('--vga', choices=['std', 'virtio'], help='Override the virtual GPU; strict GUI mode defaults to virtio')
     p.add_argument('--expect', help='Exact expected kernel; otherwise read image manifest (raw/local legacy default: '+KERNEL+')')
     a = p.parse_args(argv)
     if a.offline and a.image is None: p.error('--offline requires a local image')
@@ -676,6 +708,8 @@ def main(argv=None):
     if a.qemu_dir: EXTRA_PATHS.insert(0,a.qemu_dir.resolve())
     if a.seconds < 10 or (a.after_boot is not None and a.after_boot < 1):
         p.error('Invalid run time')
+    if (a.accel == 'tcg' and a.cpu_model == 'host') or (a.accel == 'kvm' and a.cpu_model == 'max'):
+        p.error('CPU model incompatible with accelerator')
     if a.accel == 'kvm' and os.name == 'nt':
         p.error('KVM is Linux only; use TCG on Windows')
     if a.output:
@@ -688,7 +722,7 @@ def main(argv=None):
         base.mkdir(parents=True, exist_ok=True)
         out = pathlib.Path(tempfile.mkdtemp(prefix='run-', dir=base))
     report = {'expected_kernel': a.expect or KERNEL, 'kernel_seen': False, 'boot_marker_seen': False, 'vm_running': False,
-              'desktop_verified': False, 'gui_marker_seen': False, 'post_gui_capture': False, 'require_gui': a.require_gui, 'post_boot_capture': False, 'topology': 'single virtual SD image, IA32 UEFI, not physical Miix/rEFInd split boot'}
+              'desktop_verified': False, 'gui_failed': False, 'gui_diagnostics_complete': False, 'llvmpipe_segfaults': 0, 'frame_nonuniform': False, 'gui_marker_seen': False, 'post_gui_capture': False, 'require_gui': a.require_gui, 'post_boot_capture': False, 'topology': 'single virtual SD image, IA32 UEFI, not physical Miix/rEFInd split boot'}
     try:
         run_vm(a, out, report)
     except KeyboardInterrupt:
@@ -698,7 +732,7 @@ def main(argv=None):
     finally:
         report['screenshot_saved'] = (out / 'screen.png').is_file()
         report['boot_ok'] = bool(report['kernel_seen'] and report['boot_marker_seen'])
-        report['gui_ready'] = bool(report['gui_marker_seen'] and report['post_gui_capture'] and report['screenshot_saved'] and report['boot_ok'])
+        report['gui_ready'] = bool(report['gui_marker_seen'] and not report['gui_failed'] and not report['llvmpipe_segfaults'] and report['post_gui_capture'] and report['frame_nonuniform'] and report['screenshot_saved'] and report['boot_ok'])
         premature_exit = report.get('qemu_exit_before_cleanup') is not None
         report['result'] = 'ERROR' if report.get('error') or report.get('interrupted') or premature_exit else ('PASS' if report['boot_ok'] and report['screenshot_saved'] and report['post_boot_capture'] and (not a.require_gui or report['gui_ready']) else 'INCONCLUSIVE')
         (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')

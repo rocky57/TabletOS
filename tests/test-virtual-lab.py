@@ -221,6 +221,11 @@ class LabTests(unittest.TestCase):
         self.assertEqual(vars_file.read_bytes(), b'VARS')
         self.assertEqual(cmd[cmd.index('-m')+1], '2048')
         self.assertEqual(cmd[cmd.index('-smp')+1], '4')
+        self.assertEqual(cmd[cmd.index('-cpu')+1], 'Westmere')
+        for accel, model, expected in [('tcg','max','max'),('kvm',None,'host')]:
+            c=LAB.vm_command('qemu', disk, code, vars_file, self.work, self.root, 12345, argparse.Namespace(accel=accel, headless=True, cpu_model=model, vga='virtio'))
+            self.assertEqual(c[c.index('-cpu')+1],expected)
+            self.assertEqual(c[c.index('-vga')+1],'virtio')
         self.assertEqual(LAB.drive_path('a,b'), 'a,,b')
 
     def test_real_png_encoding(self):
@@ -315,11 +320,37 @@ class LabTests(unittest.TestCase):
     def test_gui_gate_accepts_post_gui_capture(self):
         def fake_run(a,out,r):
             (out/'screen.png').write_bytes(b'fixture only')
-            r.update(kernel_seen=True,boot_marker_seen=True,post_boot_capture=True,gui_marker_seen=True,post_gui_capture=True)
+            r.update(kernel_seen=True,boot_marker_seen=True,post_boot_capture=True,gui_marker_seen=True,post_gui_capture=True,frame_nonuniform=True)
         out=self.root/'gui-pass'
         with mock.patch.object(LAB,'run_vm',side_effect=fake_run),contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(LAB.main(['unused.img','--require-gui','--output',str(out)]),0)
         r=json.loads((out/'report.json').read_text()); self.assertTrue(r['gui_ready']);self.assertFalse(r['desktop_verified'])
+
+    def test_gui_failure_overrides_ready_marker(self):
+        serial='TABLETOS_GUI_OK\nllvmpipe-3[609]: segfault at 123\nTABLETOS_GUI_FAILED\nTABLETOS_GUI_DIAGNOSTICS_END\n'
+        self.assertFalse(LAB.gui_status(serial))
+        report={}; LAB.record_gui_diagnostics(report,serial)
+        self.assertTrue(report['gui_failed']); self.assertTrue(report['gui_diagnostics_complete'])
+        self.assertEqual(report['llvmpipe_segfaults'],1)
+
+    def test_uniform_frame_rejected(self):
+        p=self.root/'frame.ppm'; p.write_bytes(b'P6\n2 1\n255\n'+b'\x00'*6)
+        self.assertFalse(LAB.nonuniform_frame(p,(2,1)))
+        p.write_bytes(b'P6\n2 1\n255\n'+b'\xff\x00\x00'*2)
+        self.assertFalse(LAB.nonuniform_frame(p,(2,1)))
+        p.write_bytes(b'P6\n2 1\n255\n'+b'\x00'*3+b'\xff'*3)
+        self.assertTrue(LAB.nonuniform_frame(p,(2,1)))
+
+    def test_gui_gate_rejects_crashed_or_uniform_final_frame(self):
+        for i, overrides in enumerate(({'frame_nonuniform':False},{'gui_failed':True},{'llvmpipe_segfaults':3})):
+            def fake_run(a,out,r):
+                (out/'screen.png').write_bytes(b'fixture only')
+                r.update(kernel_seen=True,boot_marker_seen=True,post_boot_capture=True,gui_marker_seen=True,post_gui_capture=True,frame_nonuniform=True)
+                r.update(overrides)
+            out=self.root/('bad-frame'+str(i))
+            with mock.patch.object(LAB,'run_vm',side_effect=fake_run),contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(LAB.main(['unused.img','--require-gui','--output',str(out)]),2)
+            self.assertFalse(json.loads((out/'report.json').read_text())['gui_ready'])
 
     def test_reject_old_output(self):
         (self.work/'screen.png').write_bytes(b'stale')

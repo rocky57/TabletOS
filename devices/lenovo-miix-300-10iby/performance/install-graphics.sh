@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 root=$(realpath "${1:?CI rootfs}")
-[[ $EUID == 0 && $root != / && -f $root/usr/share/tabletos/image-version && $(cat "$root/usr/share/tabletos/image-version") == 0.6.2 ]]
+[[ $EUID == 0 && $root != / && -f $root/usr/share/tabletos/image-version && $(cat "$root/usr/share/tabletos/image-version") == 0.6.3 ]]
 run(){ chroot "$root" "$@"; }
 offline(){ run /usr/bin/systemctl --root=/ --no-reload "$@"; }
 for file in /usr/bin/gsettings /usr/bin/phosh-session /usr/bin/phoc /usr/libexec/phosh /usr/bin/gnome-session /usr/bin/chvt /usr/bin/wayland-info /usr/bin/busctl; do

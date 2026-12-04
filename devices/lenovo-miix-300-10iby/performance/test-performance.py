@@ -66,7 +66,7 @@ k=${kernels[-1]}; v=${k#vmlinuz-}; [[ -f $root/boot/initrd.img-$v ]]
         return boot
     def test_prepare_selects_custom_and_preserves_base(self):
         b=self.fixture();P.prepare(self.p)
-        self.assertEqual((self.p/'TABLETOS_VERSION').read_text(),'0.6.2\n')
+        self.assertEqual((self.p/'TABLETOS_VERSION').read_text(),'0.6.3\n')
         for name in ('Install-TabletOS-Miix.sh','build-sd-image.sh'):
             self.assertIn('miix-performance-kernel',(b/name).read_text());subprocess.run(['bash','-n',str(b/name)],check=True)
         self.assertIn('set default=1',(b/'Install-TabletOS-Miix.sh').read_text())
@@ -85,7 +85,7 @@ k=${kernels[-1]}; v=${k#vmlinuz-}; [[ -f $root/boot/initrd.img-$v ]]
         w=(ROOT/'.github/workflows/build-miix-performance.yml').read_text();s=(HERE/'install-rootfs.sh').read_text()
         for test in ('test-uefi.sh','test-split-boot.sh','test-refind-boot.sh'):
             self.assertLess(w.index(test),w.index('make_manifest.py'))
-        self.assertIn('needs: image',w);self.assertIn('--prerelease --latest=false',w);self.assertIn('miix-performance-v0.6.2-',w)
+        self.assertIn('needs: image',w);self.assertIn('--prerelease --latest=false',w);self.assertIn('miix-performance-v0.6.3-',w)
         self.assertIn('$(uname -r)',s);self.assertIn('/proc/pressure/memory',s);self.assertIn('/sys/kernel/mm/lru_gen/enabled',s)
         self.assertNotIn('grub-install ',s);self.assertNotIn('efibootmgr ',s);self.assertNotIn('mitigations=off',s)
     def test_gui_integration(self):
@@ -97,6 +97,17 @@ k=${kernels[-1]}; v=${k#vmlinuz-}; [[ -f $root/boot/initrd.img-$v ]]
             self.assertIn(item,probe)
         self.assertIn('ConditionVirtualization=vm',unit); self.assertIn('After=phosh.service',unit)
         self.assertNotIn('start mobi.phosh.Shell.service',probe)
+    def test_vm_renderer_limits_and_diagnostics(self):
+        start=(HERE/'phosh-start.sh').read_text()
+        self.assertIn('if systemd-detect-virt --vm --quiet; then',start)
+        self.assertIn('GALLIUM_OVERRIDE_CPU_CAPS=sse4.1 LP_NATIVE_VECTOR_WIDTH=128',start)
+        self.assertIn("grep -qw 'tabletos.safegraphics=1'",start)
+        self.assertIn('exec /usr/bin/phosh-session',start)
+        probe=(HERE/'gui-probe.sh').read_text()
+        self.assertIn('TABLETOS_GUI_DIAGNOSTICS_END',probe)
+        self.assertIn('dpkg-query -W phosh phoc libgl1-mesa-dri',probe)
+        w=(ROOT/'.github/workflows/build-miix-performance.yml').read_text()
+        self.assertIn('--cpu-model Westmere --vga virtio --require-gui',w)
     def test_source_pinned(self):
         s=(HERE/'build-kernel.sh').read_text();self.assertIn('fa3ff5a9ce6f5ada4510bda0d8b891018a0be4b7',s);self.assertIn('FETCH_HEAD^{commit}',s);self.assertIn('KCFLAGS=-mtune=silvermont',s);self.assertNotIn('KCFLAGS=-march=native',s)
 

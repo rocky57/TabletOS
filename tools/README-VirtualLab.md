@@ -116,8 +116,7 @@ rEFInd, physical SD throughput, i915 acceleration, touch or real Miix ACPI.
 
 In the experimental build, GitHub Actions runs the lab after the four existing
 mandatory boot checks, then publishes `miix-virtual-lab-*` as a separate
-artifact even if the lab fails. The additional screenshot step is advisory
-(non-blocking); it does not relax the existing boot gates. Download the artifact
+artifact even if the lab fails. For v0.6.2+ the strict GUI step is mandatory and does not relax the existing boot gates. Download the artifact
 and inspect `screen.png` and `report.json`. For the Performance Center, open
 **Wydajnosc / Performance Center** in the VM manually and leave its window open
 until the final capture. No screenshot is simulated or generated in advance.
@@ -125,3 +124,9 @@ until the final capture. No screenshot is simulated or generated in advance.
 Run portable tests without QEMU: `python3 tests/test-virtual-lab.py`.
 
 For v0.6.2 and newer: `python tools/TabletOS-VirtualLab.py --channel performance --require-gui --seconds 840`. The strict mode uses a virtio VGA adapter and waits for TABLETOS_GUI_OK before taking a post-GUI screenshot. Older images without the probe should be tested without --require-gui. A successful result is a guest readiness test plus a real screenshot, not a visual-layout assertion.
+
+For v0.6.3, the portable TCG CPU defaults to Westmere (no AVX); use
+`--cpu-model max` only to reproduce the previous emulator configuration.
+Use `--vga std` or `--vga virtio` to compare display adapters. The strict
+GUI gate rejects a reported GUI failure, llvmpipe segfaults and an entirely
+uniform final screenshot; human visual inspection is still required.
