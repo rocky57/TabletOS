@@ -84,7 +84,7 @@ k=${kernels[-1]}; v=${k#vmlinuz-}; [[ -f $root/boot/initrd.img-$v ]]
     def test_ci_gates_and_exact_kernel_marker(self):
         w=(ROOT/'.github/workflows/build-miix-performance.yml').read_text();s=(HERE/'install-rootfs.sh').read_text()
         for test in ('test-uefi.sh','test-split-boot.sh','test-refind-boot.sh'):
-            self.assertLess(w.index(test),w.index('make_manifest.py'))
+            self.assertLess(w.index(test),w.index('      - name: Build Windows-compatible manifest'))
         self.assertIn('needs: image',w);self.assertIn('--prerelease --latest=false',w);self.assertIn('miix-performance-v0.6.3-',w)
         self.assertIn('$(uname -r)',s);self.assertIn('/proc/pressure/memory',s);self.assertIn('/sys/kernel/mm/lru_gen/enabled',s)
         self.assertNotIn('grub-install ',s);self.assertNotIn('efibootmgr ',s);self.assertNotIn('mitigations=off',s)

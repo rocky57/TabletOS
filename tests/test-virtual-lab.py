@@ -364,9 +364,9 @@ class LabTests(unittest.TestCase):
         lab = s.index('Virtual Lab - capture')
         for gate in ('test-uefi.sh','test-split-boot.sh','test-refind-boot.sh'):
             self.assertLess(s.index(gate),lab)
-        self.assertLess(lab,s.index('make_manifest.py'))
-        self.assertNotIn('continue-on-error: true',s[lab:s.index('make_manifest.py')])
-        self.assertIn('--require-gui',s[lab:s.index('make_manifest.py')])
+        self.assertLess(lab,s.index('      - name: Build Windows-compatible manifest'))
+        self.assertNotIn('continue-on-error: true',s[lab:s.index('      - name: Build Windows-compatible manifest')])
+        self.assertIn('--require-gui',s[lab:s.index('      - name: Build Windows-compatible manifest')])
         self.assertIn('miix-virtual-lab-${{ github.run_id }}-${{ github.run_attempt }}',s)
         self.assertIn('python3 tests/test-virtual-lab.py',s)
 

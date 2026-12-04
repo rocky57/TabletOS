@@ -180,3 +180,41 @@ requests Pixman and limits Mesa to SSE2. The GUI gate rejects a failed
 guest probe, observed llvmpipe crashes and a uniform final framebuffer.
 The guest writes detailed diagnostics to serial before an early failure.
 No actual GUI boot is claimed until CI succeeds; inspect the screenshot.
+
+## CI cache and test-only modes (v0.6.3, no kernel/image version bump)
+
+The `kernel` job restores a compiled kernel + matching module and source bundle
+only for an exact fingerprint of the pinned upstream commit, build recipes,
+Debian baseline config, host architecture and compiler/build tool versions.
+Every SHA256SUMS entry and matching source metadata is checked. An absent,
+incompatible or damaged bundle triggers a normal compilation. The cache is saved
+before the image job, including when a later GUI test fails. A cache entry is
+immutable: if it is corrupt, delete that entry in Actions > Caches to allow a
+new one to be saved. `force_kernel` bypasses reuse for a fresh build; it does not
+overwrite an existing cache. The first run after this change still compiles.
+
+The image job caches only Debian package downloads, not an installed rootfs.
+Fresh signed repository indexes are fetched every build, and the normal build
+process and identity checks remain in place. The download cache has a weekly
+key with a 2 GiB save cap, and kernel reuse does not depend on this cache.
+Intermediate artifacts and diagnostics in this workflow expire after 1 day;
+published Releases are not deleted. Caches are separate from Artifacts.
+
+Use Actions > Build TabletOS Miix Performance (experimental) > Run workflow:
+
+- `mode=build` (default): build a fresh image, reusing verified cache where
+  possible. All four boot tests and the strict GUI gate remain mandatory.
+- `mode=test-release`: download the latest published performance release or
+  specify `release_tag`. Run strict IA32 Virtual Lab only, no build or publication.
+  A release older than v0.6.2 lacks the GUI readiness probe and may not pass.
+- `mode=build`, `keep_failed_image=true`: optionally preserve a compressed SD
+  image from a failed boot or GUI test as a 1-day artifact (uses extra storage).
+- `mode=test-artifact`: set `artifact_run` and `artifact_attempt` for such a
+  saved image. Verify its checksum and rerun strict Virtual Lab without building
+  or publishing. This mode tests the previous image bytes, not new OS fixes.
+
+Changes to userspace still need a new image. A change only to Virtual Lab can be
+retested using either diagnostic mode instead of triggering a manual rebuild.
+The existing automatic push build remains conservative and runs the full image
+and all gates for relevant changes, including Virtual Lab source changes.
+Stable/reference/Windows installer workflows are not modified by this patch.

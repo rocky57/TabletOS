@@ -4,15 +4,50 @@ on:
   push:
     paths:
       - 'devices/lenovo-miix-300-10iby/performance/**'
+      - 'devices/lenovo-miix-300-10iby/boot/**'
+      - 'devices/lenovo-miix-300-10iby/system/**'
+      - 'common/system/**'
+      - 'common/tablet-shell/**'
+      - 'TABLETOS_VERSION'
+      - 'TABLETOS_BASE_VERSION'
+      - 'installers/windows/make_manifest.py'
+      - 'installers/windows/package_release.py'
       - '.github/workflows/build-miix-performance.yml'
       - 'tools/TabletOS-VirtualLab.py'
       - 'tools/README-VirtualLab.md'
       - 'tests/test-virtual-lab.py'
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Build a fresh image, or run GUI tests on an existing release / diagnostic image
+        type: choice
+        options: [build, test-release, test-artifact]
+        default: build
+      force_kernel:
+        description: Bypass the compiled kernel cache (build mode only)
+        type: boolean
+        default: false
+      release_tag:
+        description: Optional specific published performance release for test-release
+        type: string
+        default: ''
+      artifact_run:
+        description: Run ID of a saved diagnostic image (test-artifact)
+        type: string
+        default: ''
+      artifact_attempt:
+        description: Attempt number of the saved diagnostic image
+        type: string
+        default: '1'
+      keep_failed_image:
+        description: Retain compressed SD image for 1 day if a boot or GUI test fails (extra storage)
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   kernel:
+    if: github.event_name != 'workflow_dispatch' || inputs.mode == 'build'
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
@@ -24,6 +59,7 @@ jobs:
           python3 devices/lenovo-miix-300-10iby/performance/test-performance.py
           python3 devices/lenovo-miix-300-10iby/performance/test-userspace.py
           python3 tests/test-virtual-lab.py
+          python3 devices/lenovo-miix-300-10iby/performance/test-ci-cache.py
           python3 devices/lenovo-miix-300-10iby/performance/prepare-ci.py "$GITHUB_WORKSPACE"
       - name: Install kernel build dependencies
         run: |
@@ -32,8 +68,45 @@ jobs:
           xvfb-run -a /usr/bin/python3 devices/lenovo-miix-300-10iby/performance/perf_ui.py --smoke-test
       - name: Extract signed Debian amd64 baseline configuration
         run: bash devices/lenovo-miix-300-10iby/performance/debian-config.sh "$RUNNER_TEMP/debian.config"
+      - name: Compute exact kernel cache identity
+        id: kernel-key
+        run: |
+          key=$(python3 devices/lenovo-miix-300-10iby/performance/kernel-cache.py key "$RUNNER_TEMP/debian.config" "$RUNNER_TEMP/kernel-cache-inputs.json")
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          echo "Kernel cache identity: $key"
+      - name: Restore compiled kernel and corresponding source (exact key only)
+        if: inputs.force_kernel != true
+        id: kernel-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/miix-perf
+          key: ${{ steps.kernel-key.outputs.key }}
+      - name: Validate cache or select full compilation
+        id: kernel-validate
+        env:
+          CACHE_HIT: ${{ steps.kernel-cache.outputs.cache-hit }}
+        run: |
+          if [[ $CACHE_HIT == true ]] && python3 devices/lenovo-miix-300-10iby/performance/kernel-cache.py verify "$RUNNER_TEMP/miix-perf" "$RUNNER_TEMP/kernel-cache-inputs.json"; then
+            echo 'reuse=true' >> "$GITHUB_OUTPUT"
+            echo 'KERNEL CACHE HIT - reusing verified kernel, modules and source'
+          else
+            rm -rf -- "$RUNNER_TEMP/miix-perf"
+            echo 'reuse=false' >> "$GITHUB_OUTPUT"
+            echo 'KERNEL CACHE MISS, bypass or invalid bundle - compiling kernel'
+          fi
       - name: Build pinned Linux LTS, modules and source bundle
-        run: bash devices/lenovo-miix-300-10iby/performance/build-kernel.sh "$RUNNER_TEMP/debian.config" "$RUNNER_TEMP/miix-perf"
+        if: steps.kernel-validate.outputs.reuse != 'true'
+        run: |
+          bash devices/lenovo-miix-300-10iby/performance/build-kernel.sh "$RUNNER_TEMP/debian.config" "$RUNNER_TEMP/miix-perf"
+          cp "$RUNNER_TEMP/kernel-cache-inputs.json" "$RUNNER_TEMP/miix-perf/cache-inputs.json"
+      - name: Verify the selected kernel bundle before use
+        run: python3 devices/lenovo-miix-300-10iby/performance/kernel-cache.py verify "$RUNNER_TEMP/miix-perf" "$RUNNER_TEMP/kernel-cache-inputs.json"
+      - name: Save compiled kernel even if a later image or GUI test fails
+        if: steps.kernel-validate.outputs.reuse != 'true' && steps.kernel-cache.outputs.cache-hit != 'true' && inputs.force_kernel != true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/miix-perf
+          key: ${{ steps.kernel-key.outputs.key }}
       - uses: actions/upload-artifact@v4
         with:
           name: miix-performance-kernel-${{ github.run_id }}
@@ -41,7 +114,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           overwrite: true
-          retention-days: 7
+          retention-days: 1
       - uses: actions/upload-artifact@v4
         with:
           name: miix-performance-source-${{ github.run_id }}
@@ -49,13 +122,14 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           overwrite: true
-          retention-days: 7
+          retention-days: 1
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: miix-performance-config-diagnostic-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/miix-perf/source/config-audit.txt
           if-no-files-found: ignore
+          retention-days: 1
   image:
     needs: kernel
     runs-on: ubuntu-24.04
@@ -67,6 +141,8 @@ jobs:
       - name: Select experimental build in this disposable checkout only
         run: |
           python3 devices/lenovo-miix-300-10iby/performance/prepare-ci.py "$GITHUB_WORKSPACE"
+          python3 devices/lenovo-miix-300-10iby/performance/prepare-package-cache.py "$GITHUB_WORKSPACE"
+          bash -n common/system/build-rootfs.sh
           bash -n devices/lenovo-miix-300-10iby/boot/Install-TabletOS-Miix.sh
           bash -n devices/lenovo-miix-300-10iby/boot/build-sd-image.sh
       - uses: actions/download-artifact@v4
@@ -77,9 +153,35 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends grub-efi-ia32-bin grub-efi-amd64-bin grub-common dosfstools mtools fdisk e2fsprogs qemu-system-x86 qemu-utils ovmf ovmf-ia32 zstd initramfs-tools-core cpio kmod
-      - name: Build standard Debian rootfs and add performance kernel alongside Debian kernel
+      - name: Determine weekly Debian download cache identity
+        id: deb-key
         run: |
+          echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      - name: Restore Debian package downloads (not installed rootfs)
+        id: deb-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/tabletos-deb-cache
+          key: miix-debian13-downloads-v1-${{ steps.deb-key.outputs.week }}-${{ hashFiles('common/system/build-rootfs.sh') }}
+      - name: Build Debian rootfs using current signed indexes
+        run: |
+          mkdir -p "$RUNNER_TEMP/tabletos-deb-cache/bootstrap" "$RUNNER_TEMP/tabletos-deb-cache/apt"
           bash common/system/build-rootfs-ci.sh amd64 "$RUNNER_TEMP/rootfs-miix"
+      - name: Prepare download cache for saving
+        id: deb-size
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/tabletos-deb-cache"
+          size=$(du -sm "$RUNNER_TEMP/tabletos-deb-cache" | cut -f1)
+          echo "Debian downloads cache: ${size} MiB"
+          if ((size > 0 && size <= 2048)); then echo 'save=true' >> "$GITHUB_OUTPUT"; fi
+      - name: Save Debian package downloads before tests
+        if: steps.deb-cache.outputs.cache-hit != 'true' && steps.deb-size.outputs.save == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/tabletos-deb-cache
+          key: miix-debian13-downloads-v1-${{ steps.deb-key.outputs.week }}-${{ hashFiles('common/system/build-rootfs.sh') }}
+      - name: Add performance kernel alongside Debian kernel and build image
+        run: |
           sudo bash devices/lenovo-miix-300-10iby/performance/install-rootfs.sh "$RUNNER_TEMP/rootfs-miix" "$RUNNER_TEMP/kernel-payload"
           sudo bash devices/lenovo-miix-300-10iby/boot/build-sd-image.sh "$RUNNER_TEMP/rootfs-miix" "$RUNNER_TEMP/miix-image" "$RUNNER_TEMP/miix-split-test"
           sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/miix-image" "$RUNNER_TEMP/miix-split-test"
@@ -106,7 +208,26 @@ jobs:
           name: miix-virtual-lab-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/virtual-lab/
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 1
+      - name: Preserve failed image for diagnostic retest (manual opt-in only)
+        id: diagnostic-image
+        if: failure() && inputs.keep_failed_image == true
+        run: |
+          raw="$RUNNER_TEMP/miix-image/TabletOS-Miix300-v0.4-SD.img"
+          if [[ ! -s $raw ]]; then echo 'No image available'; exit 0; fi
+          out="$RUNNER_TEMP/diagnostic-image"
+          mkdir -p "$out"
+          zstd -T2 -3 "$raw" -o "$out/diagnostic.img.zst"
+          (cd "$out"; sha256sum diagnostic.img.zst > SHA256SUMS)
+          echo 'saved=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: failure() && steps.diagnostic-image.outputs.saved == 'true'
+        with:
+          name: miix-diagnostic-image-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diagnostic-image/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
       - name: Build Windows-compatible manifest and public ZIP parts only after boot checks
         run: |
           sudo rm -rf -- "$RUNNER_TEMP/rootfs-miix" "$RUNNER_TEMP/miix-split-test"
@@ -125,13 +246,14 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           overwrite: true
-          retention-days: 7
+          retention-days: 1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: miix-performance-boot-logs-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/boot-logs/
           if-no-files-found: ignore
+          retention-days: 1
   publish-preview:
     needs: image
     if: github.ref_name == github.event.repository.default_branch
@@ -163,3 +285,66 @@ jobs:
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "TabletOS Miix Performance v0.6.3 / build #${BUILD}.${ATTEMPT}" --notes 'Experimental: Silvermont kernel, performance engine and GTK dashboard. Four QEMU boot checks require live metrics; a fifth mandatory QEMU check requires a responsive Phosh session, Wayland output and a framebuffer capture. Physical Miix not validated. Use a spare microSD. Stable installer auto-download intentionally excludes this tag. Join the verified ZIP parts using README-PERFORMANCE.md. Source bundle included.'
           gh release upload "$TAG" "$RUNNER_TEMP/release/"* --repo "$GITHUB_REPOSITORY"
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+
+  test-existing-image:
+    if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'test-release' || inputs.mode == 'test-artifact')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run local Virtual Lab regression tests
+        run: python3 tests/test-virtual-lab.py
+      - name: Install QEMU dependencies (no kernel compiler)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf-ia32 zstd
+      - name: Test a published performance release without rebuilding
+        if: inputs.mode == 'test-release'
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          args=(--channel performance)
+          if [[ -n $RELEASE_TAG ]]; then
+            [[ $RELEASE_TAG =~ ^miix-performance-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[0-9]+$ ]]
+            args+=(--release "$RELEASE_TAG")
+          fi
+          python3 tools/TabletOS-VirtualLab.py "${args[@]}" \
+            --firmware /usr/share/OVMF/OVMF32_CODE_4M.fd --vars /usr/share/OVMF/OVMF32_VARS_4M.fd \
+            --headless --cpu-model Westmere --vga virtio --require-gui --seconds 840 --after-boot 30 \
+            --work-dir "$RUNNER_TEMP/virtual-lab-work" --output "$RUNNER_TEMP/virtual-lab"
+      - name: Validate diagnostic artifact selection
+        if: inputs.mode == 'test-artifact'
+        env:
+          ARTIFACT_RUN: ${{ inputs.artifact_run }}
+          ARTIFACT_ATTEMPT: ${{ inputs.artifact_attempt }}
+        run: |
+          [[ $ARTIFACT_RUN =~ ^[1-9][0-9]{0,19}$ && $ARTIFACT_ATTEMPT =~ ^[1-9][0-9]{0,5}$ ]]
+      - uses: actions/download-artifact@v4
+        if: inputs.mode == 'test-artifact'
+        with:
+          name: miix-diagnostic-image-${{ inputs.artifact_run }}-${{ inputs.artifact_attempt }}
+          run-id: ${{ inputs.artifact_run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/diagnostic-image
+      - name: Retest saved diagnostic image without recompiling
+        if: inputs.mode == 'test-artifact'
+        run: |
+          cd "$RUNNER_TEMP/diagnostic-image"
+          python3 -c 'import pathlib,re; s=pathlib.Path("SHA256SUMS").read_text(); assert re.fullmatch(r"[a-f0-9]{64}  diagnostic[.]img[.]zst\n",s)'
+          sha256sum -c SHA256SUMS
+          python3 "$GITHUB_WORKSPACE/tools/TabletOS-VirtualLab.py" diagnostic.img.zst \
+            --firmware /usr/share/OVMF/OVMF32_CODE_4M.fd --vars /usr/share/OVMF/OVMF32_VARS_4M.fd \
+            --offline --expect 6.12.120-tabletos-miix-p1 --headless --cpu-model Westmere --vga virtio \
+            --require-gui --seconds 840 --after-boot 30 --work-dir "$RUNNER_TEMP/virtual-lab-work" --output "$RUNNER_TEMP/virtual-lab"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: miix-retest-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/virtual-lab/
+          if-no-files-found: warn
+          retention-days: 1
