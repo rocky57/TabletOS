@@ -68,8 +68,8 @@ def run():
     if os.geteuid() != 0:
         raise RuntimeError('Root service only')
     # The unit creates both root-owned directories. A non-tablet user cannot replace them.
-    if read('/usr/share/tabletos/image-version') != '0.6.3':
-        raise RuntimeError('This service is restricted to the v0.6.3 performance image')
+    if read('/usr/share/tabletos/image-version') != '0.6.4':
+        raise RuntimeError('This service is restricted to the v0.6.4 performance image')
     uid = pwd.getpwnam('tablet').pw_uid
     gid = grp.getgrnam('tablet').gr_gid
     profile = requested_profile()
@@ -139,7 +139,7 @@ def run():
                                   memory_psi=mp, io_psi=ip, cpu_psi=psi('/proc/pressure/cpu'), gpu=gpu,
                                   sd=sd.name if sd else None, scheduler=selected_scheduler(read(sd/'queue/scheduler')) if sd else None,
                                   mglru=read('/sys/kernel/mm/lru_gen/enabled') or None, swappiness_actual=number(vm/'swappiness'),
-                                  kernel=os.uname().release, errors=sorted(knobs.errors)[:20], monotonic=now, version='0.6.3')
+                                  kernel=os.uname().release, errors=sorted(knobs.errors)[:20], monotonic=now, version='0.6.4')
                     atomic_text(STATE, json.dumps(result, sort_keys=True) + '\n')
                     deadline = now + 5
                 server.settimeout(min(0.5, max(0.01, deadline - time.monotonic())))

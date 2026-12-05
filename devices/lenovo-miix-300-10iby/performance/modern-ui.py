@@ -1,0 +1,583 @@
+# TabletOS Modern UI: appended to the existing native GTK3 launcher at build time.
+# Pure catalogue/appearance helpers are importable without GTK for Termux tests.
+
+MODERN_VERSION = '0.6.4'
+MODERN_UI_REVISION = 'aurora-2'
+# id, caption, category, action type, immutable action, background, icon foreground
+MODERN_APPS = (
+    ('internet', 'Internet', 'Multimedia', 'url', 'https://www.google.com/', '#147bea', '#ffffff'),
+    ('youtube', 'YouTube', 'Multimedia', 'web', 'https://www.youtube.com/', '#f5f7fc', '#e51b26'),
+    ('netflix', 'Netflix', 'Multimedia', 'web', 'https://www.netflix.com/', '#11131b', '#ef2637'),
+    ('max', 'HBO Max', 'Multimedia', 'web', 'https://www.hbomax.com/', '#4032aa', '#ffffff'),
+    ('spotify', 'Spotify', 'Multimedia', 'web', 'https://open.spotify.com/', '#121b22', '#38dc80'),
+    ('prime', 'Prime Video', 'Multimedia', 'web', 'https://www.primevideo.com/', '#0883ce', '#ffffff'),
+    ('files', 'Pliki', 'System', 'files', None, '#1b9cee', '#ffffff'),
+    ('movies', 'Filmy', 'Multimedia', 'movies', None, '#2253cf', '#ffffff'),
+    ('docs', 'Dokumenty', 'Google', 'web', 'https://docs.google.com/document/', '#2979f2', '#ffffff'),
+    ('sheets', 'Arkusze', 'Google', 'web', 'https://docs.google.com/spreadsheets/', '#15995d', '#ffffff'),
+    ('slides', 'Prezentacje', 'Google', 'web', 'https://docs.google.com/presentation/', '#e6a51a', '#ffffff'),
+    ('drive', 'Dysk Google', 'Google', 'web', 'https://drive.google.com/', '#f4f7fc', '#2068ce'),
+    ('gmail', 'Gmail', 'Google', 'web', 'https://mail.google.com/', '#f7f8fc', '#d54843'),
+    ('calendar', 'Kalendarz', 'Google', 'web', 'https://calendar.google.com/', '#307bfa', '#ffffff'),
+    ('keep', 'Notatki', 'Google', 'web', 'https://keep.google.com/', '#e7aa16', '#ffffff'),
+    ('maps', 'Mapy', 'Google', 'web', 'https://maps.google.com/', '#eaf2ff', '#2375e7'),
+    ('terminal', 'Terminal', 'System', 'command', ('kgx', 'gnome-console', 'x-terminal-emulator'), '#18243a', '#ecf7ff'),
+    ('settings', 'Ustawienia', 'System', 'command', ('phosh-mobile-settings', 'gnome-control-center'), '#586c85', '#ffffff'),
+    ('performance', 'Wydajność', 'System', 'command', ('tabletos-performance-center',), '#137bca', '#ffffff'),
+    ('updates', 'Aktualizacje', 'System', 'command', ('tabletos-update-ui',), '#6651da', '#ffffff'),
+    ('wifi', 'Wi-Fi', 'System', 'panel', 'wifi', '#1971d4', '#ffffff'),
+    ('bluetooth', 'Bluetooth', 'System', 'panel', 'bluetooth', '#3261dc', '#ffffff'),
+    ('diagnostics', 'Diagnostyka', 'System', 'diagnostics', None, '#15867d', '#ffffff'),
+    ('about', 'Informacje', 'System', 'about', None, '#7555cd', '#ffffff'),
+)
+MODERN_BY_ID = {a[0]: a for a in MODERN_APPS}
+MODERN_DOCK = ('apps', 'files', 'internet', 'youtube', 'netflix', 'spotify', 'docs', 'terminal', 'settings', 'performance')
+MODERN_CATEGORIES = ('Wszystkie', 'Multimedia', 'Google', 'System')
+MODERN_THEMES = {
+    'aurora': ('Aurora 2', '#081537', '#153c83', '#533a8b', '#e36c9d', '#ffffff', '#e3eaff', 'rgba(20,33,69,0.69)', 'rgba(255,255,255,0.18)', '#39b8ff'),
+    'midnight': ('Midnight', '#080f22', '#182f52', '#253056', '#34355f', '#f4f7ff', '#becde4', 'rgba(12,21,40,0.88)', 'rgba(255,255,255,0.10)', '#66d5ed'),
+    'light': ('Jasny', '#c4e3ff', '#b9c9f8', '#d9c7f5', '#f8c7d7', '#18253c', '#384965', 'rgba(250,252,255,0.78)', 'rgba(255,255,255,0.40)', '#2566c8'),
+    'lite': ('Lite', '#151e2b', '#151e2b', '#151e2b', '#151e2b', '#f1f5ff', '#bfcde0', '#202c3b', '#354255', '#7ec9e9'),
+}
+# Hand-authored geometric symbols; no external icon downloads or font glyph dependency.
+_MODERN_SHAPES = {
+    'internet': '<circle cx="48" cy="48" r="24"/><ellipse cx="48" cy="48" rx="11" ry="24"/><path d="M24 48h48M30 35h36M30 61h36"/>',
+    'youtube': '<rect x="20" y="29" width="56" height="38" rx="11" fill="currentColor" stroke="none"/><path d="M43 39l17 9-17 9Z" fill="#fff" stroke="none"/>',
+    'netflix': '<path d="M34 22v52m28-52v52M34 22l28 52" stroke-width="12" stroke-linecap="square"/>',
+    'max': '<path d="M21 62V34l14 19 13-19v28m9 0 10-28 10 28m-17-8h14" stroke-width="5"/>',
+    'spotify': '<circle cx="48" cy="48" r="29" fill="currentColor" stroke="none"/><g stroke="#12221b" stroke-width="4.8"><path d="M29 40q20-6 39 5M33 49q17-4 31 5M37 58q13-3 24 4"/></g>',
+    'prime': '<path d="M24 34h48v30H24z"/><path d="M44 40l13 9-13 9Z" fill="currentColor" stroke="none"/><path d="M30 71q19 10 36-2" stroke-width="3"/>',
+    'files': '<path d="M21 33h20l7 8h27v29H21Z" fill="currentColor" stroke="none"/><path d="M21 30h20l7 8h27" stroke-opacity=".6"/>',
+    'movies': '<rect x="22" y="37" width="52" height="34" rx="6"/><path d="M22 37l-3-12 52-8 3 12-52 8M33 23l10 11m9-14 10 11"/><path d="M44 45l13 9-13 9Z" fill="currentColor" stroke="none"/>',
+    'docs': '<path d="M30 20h25l13 13v43H30Z" fill="currentColor" stroke="none"/><path d="M55 20v14h13M39 45h20M39 55h20M39 65h15" stroke="#2979f2" stroke-width="3"/>',
+    'sheets': '<path d="M30 20h25l13 13v43H30Z" fill="currentColor" stroke="none"/><path d="M55 20v14h13M38 43h22v24H38zM38 51h22M38 59h22M49 43v24" stroke="#15995d" stroke-width="2.6"/>',
+    'slides': '<path d="M30 20h25l13 13v43H30Z" fill="currentColor" stroke="none"/><path d="M55 20v14h13M38 43h22v18H38z" stroke="#b77e05" stroke-width="3"/>',
+    'drive': '<path d="M40 23h18l21 36H61Z" fill="#f5b932" stroke="none"/><path d="M40 23 19 59l9 15 21-36Z" fill="#24a465" stroke="none"/><path d="M19 59h60l-9 15H28Z" fill="#397ce6" stroke="none"/>',
+    'gmail': '<path d="M24 68V30l24 19 24-19v38" stroke-width="10"/><path d="M24 30l24 19 24-19" stroke="#b72b36" stroke-width="7"/>',
+    'calendar': '<rect x="24" y="27" width="48" height="45" rx="6"/><path d="M24 40h48M35 21v14M61 21v14"/><path d="M39 49h17M48 49v14"/>',
+    'keep': '<path d="M34 24h28v40H34zM40 71h16"/><path d="M42 34h12M42 43h12M42 52h8"/>',
+    'maps': '<path d="M48 19c-15 0-23 11-23 23 0 15 23 35 23 35s23-20 23-35c0-12-8-23-23-23Z" fill="currentColor" stroke="none"/><circle cx="48" cy="41" r="9" fill="#fff" stroke="none"/>',
+    'terminal': '<path d="M25 35l16 13-16 13M48 62h23" stroke-width="6"/>',
+    'settings': '<circle cx="48" cy="48" r="19"/><circle cx="48" cy="48" r="7"/><path d="M48 20v9m0 38v9M20 48h9m38 0h9M28 28l7 7m26 26 7 7m0-40-7 7M35 61l-7 7" stroke-width="7"/>',
+    'performance': '<path d="M24 65a27 27 0 1 1 48 0M48 48l14-17M30 48h3m30 0h3m-18-20v3"/><circle cx="48" cy="48" r="5" fill="currentColor" stroke="none"/>',
+    'updates': '<path d="M72 43a25 25 0 0 0-43-13l-6 8m0-14v14h14M24 53a25 25 0 0 0 43 13l6-8m0 14V58H59"/>',
+    'wifi': '<path d="M19 38q29-26 58 0M27 48q21-19 42 0M36 58q12-11 24 0"/><circle cx="48" cy="68" r="4" fill="currentColor" stroke="none"/>',
+    'bluetooth': '<path d="M48 19v58l20-17-39-29m19-12 20 17-39 29"/>',
+    'diagnostics': '<path d="M20 50h14l8-21 12 41 8-20h14" stroke-width="5"/>',
+    'about': '<circle cx="48" cy="48" r="25"/><path d="M48 45v16M48 35h.1" stroke-width="7"/>',
+    'apps': ''.join(f'<rect x="{x}" y="{y}" width="13" height="13" rx="3" fill="currentColor" stroke="none"/>' for x in (24,42,60) for y in (24,42,60)),
+}
+
+
+# Original artwork with finite, static paths and gradients. No external files,
+# live blur, animation, or background browser. Fragment URLs refer only to SVG defs.
+_MODERN_SHAPES.update({
+    'internet': '<circle cx="48" cy="48" r="33" fill="#f8fbff" stroke="none"/><circle cx="48" cy="48" r="29" fill="#139de8" stroke="#b9ecff" stroke-width="1.5"/><g stroke="#fff" stroke-width="1.5">' + ''.join(f'<path d="M48 22v4" transform="rotate({i} 48 48)"/>' for i in range(0,360,15)) + '</g><path d="M31 65l11-23 23-11-11 23Z" fill="#eefbff" stroke="none"/><path d="M65 31 42 42 48 48Z" fill="#f04453" stroke="none"/><path d="M65 31 54 54 48 48Z" fill="#d92137" stroke="none"/><circle cx="48" cy="48" r="2.2" fill="#fff" stroke="none"/>',
+    'youtube': '<rect x="16" y="27" width="64" height="42" rx="13" fill="#f20d27" stroke="none"/><path d="M40 36l22 12-22 12Z" fill="#fff" stroke="none"/>',
+    'netflix': '<path d="M32 20h12v56l-12 2Zm20 0h12v58l-12-2Z" fill="#b6091d" stroke="none"/><path d="M32 20h12l20 58-13-3Z" fill="#ff3348" stroke="none"/>',
+    'spotify': '<circle cx="48" cy="48" r="31" fill="#1ed760" stroke="none"/><g stroke="#102519" stroke-width="4.7"><path d="M26 40q22-7 43 5M30 50q19-5 35 5M35 59q14-3 25 4"/></g>',
+    'files': '<path d="M17 33q0-5 5-5h19l8 7h25q5 0 5 5v27q0 5-5 5H22q-5 0-5-5Z" fill="#087dd2" stroke="none"/><path d="M17 42q0-5 5-5h52q5 0 5 5v26q0 5-5 5H22q-5 0-5-5Z" fill="#28b9ff" stroke="none"/><path d="M22 40h48" stroke="#b6ecff" stroke-width="2"/>',
+    'docs': '<path d="M28 17h27l15 15v46H28Z" fill="#f8fbff" stroke="none"/><path d="M55 17v16h15" fill="#a8d5ff" stroke="none"/><path d="M37 43h24M37 52h24M37 61h18" stroke="#2875db" stroke-width="3.5"/>',
+    'sheets': '<path d="M28 17h27l15 15v46H28Z" fill="#f7fff9" stroke="none"/><path d="M55 17v16h15" fill="#ade4bd" stroke="none"/><path d="M36 42h26v27H36zM36 51h26M36 60h26M49 42v27" stroke="#15995d" stroke-width="2.7"/>',
+    'slides': '<path d="M28 17h27l15 15v46H28Z" fill="#fffef4" stroke="none"/><path d="M55 17v16h15" fill="#ffdd81" stroke="none"/><rect x="36" y="43" width="26" height="22" rx="2" stroke="#ce9406" stroke-width="3"/><path d="M41 59h16" stroke="#ce9406" stroke-width="2"/>',
+    'gmail': '<path d="M22 68V30l26 20 26-20v38" stroke-width="10" stroke-linecap="square" stroke="#d93025"/><path d="M22 30v38" stroke-width="10" stroke="#4285f4" stroke-linecap="square"/><path d="M74 30v38" stroke-width="10" stroke="#34a853" stroke-linecap="square"/><path d="M22 30l26 20 26-20" stroke="#ea4335" stroke-width="9"/><path d="M74 30l-11 8" stroke="#fbbc04" stroke-width="9"/>',
+    'calendar': '<rect x="18" y="22" width="60" height="54" rx="9" fill="#fff" stroke="none"/><path d="M18 31q0-9 9-9h42q9 0 9 9v8H18Z" fill="#ee4453" stroke="none"/><path d="M32 18v12M64 18v12" stroke="#e1e7f2" stroke-width="5"/><path d="M36 49h10v9H36v10h12M60 49v19" stroke="#25344c" stroke-width="3.5"/>',
+    'terminal': '<rect x="17" y="20" width="62" height="56" rx="11" fill="#101621" stroke="#627186" stroke-width="1.3"/><path d="M27 37l13 11-13 11M47 61h23" stroke="#f0f7ff" stroke-width="5"/>',
+    'settings': '<circle cx="48" cy="48" r="30" fill="#c6d0dc" stroke="#f2f5fa" stroke-width="1.5"/><circle cx="48" cy="48" r="23" fill="#546277" stroke="#1c293d" stroke-width="3"/>' + ''.join(f'<path d="M48 20v8" stroke="#e6edf7" stroke-width="5" transform="rotate({i} 48 48)"/>' for i in range(0,360,30)) + '<circle cx="48" cy="48" r="13" fill="#bac6d8" stroke="#1d2c40" stroke-width="3"/><circle cx="48" cy="48" r="5" fill="#40506a" stroke="none"/>',
+    'performance': '<path d="M21 66a30 30 0 1 1 54 0" stroke="#e9f9ff" stroke-width="5"/><g stroke="#a8e8ff" stroke-width="2.5">' + ''.join(f'<path d="M48 23v6" transform="rotate({i} 48 48)"/>' for i in range(-120,121,30)) + '</g><path d="M48 49l16-20" stroke="#fff" stroke-width="4.5"/><circle cx="48" cy="49" r="5.5" fill="#fff" stroke="none"/>',
+})
+
+_MODERN_TILE_COLORS = {
+    'internet': ('#ffffff','#dce8f9'), 'files': ('#fcfdff','#d7e6fb'),
+    'youtube': ('#ffffff','#e3e9f5'), 'netflix': ('#242a35','#090b12'),
+    'spotify': ('#1d292d','#070f15'), 'docs': ('#4a9eff','#1559ca'),
+    'sheets': ('#38c977','#107846'), 'slides': ('#ffd155','#d18b09'),
+    'drive': ('#ffffff','#dce8f9'), 'gmail': ('#ffffff','#e4e9f2'),
+    'calendar': ('#ffffff','#e4e9f2'), 'settings': ('#d4dce9','#75849a'),
+    'terminal': ('#344257','#131b2b'), 'performance': ('#22c7ff','#1763d2'),
+    'max': ('#8461ec','#21176a'), 'apps': ('#33bbff','#1459d5'),
+    'prime': ('#12b8ec','#0764b3'), 'movies': ('#49d6ff','#1766cb'),
+    'keep': ('#ffcc42','#dca010'), 'maps': ('#fdfefe','#dce9f8'),
+    'updates': ('#4599ff','#4643c5'), 'wifi': ('#3eb9ff','#1956c6'),
+    'bluetooth': ('#688dff','#3e46c9'), 'diagnostics': ('#22c7a6','#087d70'),
+    'about': ('#a080ff','#6942c4'),
+}
+
+def modern_svg(app_id):
+    bg, fg = ('#177bee', '#ffffff') if app_id == 'apps' else MODERN_BY_ID[app_id][-2:]
+    hi, lo = _MODERN_TILE_COLORS.get(app_id, (bg, bg))
+    shape = _MODERN_SHAPES[app_id].replace('currentColor', fg)
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">'
+            f'<defs><linearGradient id="tile" x1="0" y1="0" x2="0.25" y2="1"><stop offset="0" stop-color="{hi}"/><stop offset="1" stop-color="{lo}"/></linearGradient></defs>'
+            '<rect x="4" y="7" width="88" height="88" rx="23" fill="#050c20" opacity=".28"/>'
+            '<rect x="3" y="2" width="90" height="90" rx="23" fill="url(#tile)" stroke="#fff" stroke-opacity=".19"/>'
+            '<path d="M26 3h44a22 22 0 0 1 22 22v5H4v-5A22 22 0 0 1 26 3Z" fill="#fff" opacity=".075"/>'
+            f'<g stroke="{fg}" fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">{shape}</g></svg>')
+
+
+def modern_wallpaper_svg(name):
+    # SVG is decoded by GTK/librsvg; drawn once for a given allocation/theme.
+    # The curves evoke the original Aurora mock rather than a plain CSS gradient.
+    _, a, b, c, d, *_ = MODERN_THEMES[name]
+    if name == 'lite':
+        return f'<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 1280 800"><rect width="1280" height="800" fill="{a}"/></svg>'
+    return f'''<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 1280 800">
+<defs>
+  <linearGradient id="base" x1="0" y1="0" x2="1" y2="1"><stop stop-color="{a}"/><stop offset=".55" stop-color="{b}"/><stop offset="1" stop-color="{c}"/></linearGradient>
+  <linearGradient id="fold" x1="0" y1="0" x2=".8" y2="1"><stop stop-color="{b}"/><stop offset=".48" stop-color="{c}"/><stop offset="1" stop-color="{d}"/></linearGradient>
+  <linearGradient id="wave" x1="0" y1=".2" x2="1" y2=".9"><stop stop-color="{a}"/><stop offset=".48" stop-color="{b}"/><stop offset="1" stop-color="{d}"/></linearGradient>
+  <radialGradient id="glow" cx=".77" cy=".73" r=".62"><stop stop-color="{d}" stop-opacity=".64"/><stop offset="1" stop-color="{c}" stop-opacity="0"/></radialGradient>
+</defs>
+<rect width="1280" height="800" fill="url(#base)"/>
+<path d="M-50 -40H545C585 111 671 253 795 296S1051 222 1150 92L1250-40H1320V-50Z" fill="url(#wave)"/>
+<path d="M-80 246C103 178 199 255 364 410S669 701 837 623 1086 328 1360 350V850H-80Z" fill="url(#fold)"/>
+<path d="M-100 610C103 535 228 595 383 661S704 825 927 625 1102 454 1380 491V850H-100Z" fill="url(#wave)"/>
+<path d="M-50 800C152 688 281 709 405 747S683 831 790 776 1018 645 1300 661V850H-50Z" fill="{a}" opacity=".39"/>
+<rect width="1280" height="800" fill="url(#glow)"/>
+</svg>'''
+
+
+def modern_ring_svg(theme, fraction, color, value):
+    # The numeric display is generated from real readings, not mock data.
+    import html, math
+    fg = MODERN_THEMES[theme][5]
+    fraction = max(0., min(1., float(fraction)))
+    length = 2 * math.pi * 33
+    amount = length*fraction
+    dash = f'{amount:.4f} {length:.4f}'
+    ring = (f'<circle cx="43" cy="43" r="33" stroke="{color}" stroke-width="8" fill="none" stroke-linecap="round" stroke-dasharray="{dash}" transform="rotate(-90 43 43)"/>' if fraction > 0 else '')
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="86" height="86" viewBox="0 0 86 86">'
+            f'<circle cx="43" cy="43" r="33" stroke="{fg}" stroke-opacity=".15" stroke-width="8" fill="none"/>{ring}'
+            f'<text x="43" y="49" text-anchor="middle" font-family="sans-serif" font-size="18" font-weight="bold" fill="{fg}">{html.escape(value)}</text></svg>')
+
+
+def modern_date_label(now):
+    weekdays = ('Poniedziałek','Wtorek','Środa','Czwartek','Piątek','Sobota','Niedziela')
+    months = ('stycznia','lutego','marca','kwietnia','maja','czerwca','lipca','sierpnia','września','października','listopada','grudnia')
+    return f'{weekdays[now.weekday()]}, {now.day} {months[now.month-1]}'
+
+
+def modern_theme_css(name):
+    import base64
+    label, a, b, c, d, fg, muted, panel, hover, accent = MODERN_THEMES[name]
+    background = ''
+    if name != 'lite':
+        encoded = base64.b64encode(modern_wallpaper_svg(name).encode()).decode('ascii')
+        background = f'background-image: url("data:image/svg+xml;base64,{encoded}"); background-size: cover; background-position: center;'
+    # All backgrounds are static. Only the small metrics redraw on their timer.
+    return f'''
+#tabletos-modern {{ background-color: {a}; {background} color: {fg}; }}
+#tabletos-modern-header {{ background-image: none; background-color: {a}; color: {fg}; border: 0; box-shadow: none; min-height: 34px; padding: 3px 14px; }}
+#tabletos-modern-header label {{ color: {fg}; }}
+#tabletos-modern-header button {{ background-image: none; background-color: transparent; color: {fg}; border: 0; box-shadow: none; border-radius: 12px; min-width: 34px; min-height: 34px; }}
+#tabletos-modern-header button:hover {{ background-color: {hover}; }}
+#tabletos-modern label {{ color: {fg}; }}
+#tabletos-modern .muted {{ color: {muted}; font-size: 13px; }}
+#tabletos-modern .clock {{ font-size: 72px; font-weight: 300; }}
+#tabletos-modern .connection-value {{ font-size: 19px; font-weight: bold; }}
+#tabletos-modern .date {{ font-size: 19px; color: {fg}; }}
+#tabletos-modern .section {{ font-size: 15px; font-weight: bold; }}
+#tabletos-modern .metric {{ font-size: 15px; font-weight: bold; }}
+#tabletos-modern .modern-card, #tabletos-modern .modern-dock {{ background-color: {panel}; border-radius: 23px; border: 1px solid {hover}; padding: 15px; }}
+#tabletos-modern .modern-dock {{ border-radius: 25px; padding: 7px 15px; }}
+#tabletos-modern button.modern-app {{ background-image: none; background-color: transparent; color: {fg}; border: 1px solid transparent; border-radius: 18px; box-shadow: none; padding: 3px; }}
+#tabletos-modern button.modern-app:hover, #tabletos-modern button.modern-app:focus, #tabletos-modern button.modern-app:active {{ background-color: {hover}; border-color: {hover}; }}
+#tabletos-modern button.modern-app label {{ color: {fg}; font-size: 14px; font-weight: 500; }}
+#tabletos-modern entry, #tabletos-modern combobox button {{ border-radius: 14px; min-height: 34px; }}
+#tabletos-modern progressbar trough {{ min-height: 9px; background-color: {hover}; border: none; border-radius: 5px; }}
+#tabletos-modern progressbar progress {{ min-height: 9px; background-image: none; background-color: {accent}; border: none; border-radius: 5px; }}
+#tabletos-modern scrolledwindow, #tabletos-modern viewport, #tabletos-modern flowbox {{ background-color: transparent; }}
+'''
+
+
+def modern_match(app, query, category):
+    import unicodedata
+    def norm(s):
+        s = s.casefold().replace('ł', 'l')
+        return ''.join(x for x in unicodedata.normalize('NFKD', s) if not unicodedata.combining(x))
+    hay = norm(' '.join(app[:3]) + ' ' + (str(app[4]) if app[3] == 'web' else ''))
+    return (category == 'Wszystkie' or app[2] == category) and all(t in hay for t in norm(query).split())
+
+
+def modern_cpu(previous, text):
+    try:
+        line = text.splitlines()[0].split()
+        if line[0] != 'cpu': return None, None
+        ticks = [int(x) for x in line[1:9]]
+        if len(ticks) < 4: return None, None
+        state = (sum(ticks), ticks[3] + (ticks[4] if len(ticks) > 4 else 0))
+        if previous is None: return state, None
+        total, idle = state[0] - previous[0], state[1] - previous[1]
+        if total <= 0 or idle < 0: return state, None
+        return state, max(0, min(100, round(100 * (total-idle) / total)))
+    except (ValueError, IndexError): return None, None
+
+
+def modern_zram(sys_block):
+    logical = physical = capacity = 0
+    for p in sys_block.glob('zram[0-9]*'):
+        try:
+            vals = (p/'mm_stat').read_text().split()
+            zlogical, zphysical = int(vals[0]), int(vals[2])
+            zcapacity = int((p/'disksize').read_text())
+            if min(zlogical, zphysical, zcapacity) < 0: continue
+            logical += zlogical; physical += zphysical; capacity += zcapacity
+        except (OSError, ValueError, IndexError): continue
+    return logical, physical, capacity
+
+
+def modern_browser_command(url, which):
+    # Fixed HTTPS URLs only. One normal Chromium profile; no per-app profiles,
+    # no background browser process started by the launcher, no security bypasses.
+    from urllib.parse import urlsplit
+    u = urlsplit(url)
+    if u.scheme != 'https' or not u.hostname or u.username or u.password:
+        raise ValueError('Only HTTPS web applications are supported')
+    browser = which('chromium') or which('chromium-browser')
+    return [browser, '--disable-background-mode', '--app=' + url] if browser else None
+
+
+def modern_network_status(sys_net):
+    # Link state only, not a claim that the internet is reachable.
+    try:
+        for entry in sorted(sys_net.iterdir()):
+            if entry.name == 'lo': continue
+            try:
+                if (entry/'operstate').read_text().strip() != 'up': continue
+                if (entry/'wireless').is_dir() or entry.name.startswith('wl'):
+                    return 'Wi-Fi aktywne'
+                return 'Sieć aktywna'
+            except OSError: continue
+    except OSError: pass
+    return 'Brak aktywnego łącza'
+
+
+def modern_image_version():
+    try: return Path('/usr/share/tabletos/image-version').read_text().strip()
+    except OSError: return MODERN_VERSION
+
+
+def modern_pref_path():
+    return Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home()/'.config'))) / 'tabletos' / 'modern-theme'
+
+
+def modern_arg(name):
+    return next((x.split('=', 1)[1] for x in sys.argv[1:] if x.startswith(name+'=')), None)
+
+
+def modern_read_theme():
+    value = modern_arg('--theme')
+    if value not in MODERN_THEMES:
+        try: value = modern_pref_path().read_text().strip()
+        except OSError: value = 'aurora'
+    return value if value in MODERN_THEMES else 'aurora'
+
+
+def modern_save_theme(name):
+    import tempfile
+    if name not in MODERN_THEMES or '--smoke-test' in sys.argv: return
+    p = modern_pref_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', dir=p.parent, delete=False) as f:
+            temp = Path(f.name); f.write(name+'\n')
+        temp.replace(p)
+    finally:
+        if temp is not None: temp.unlink(missing_ok=True)
+
+
+def modern_app_list(window):
+    d = Gtk.Dialog(title='Zainstalowane aplikacje', transient_for=window, flags=0)
+    d.set_default_size(620, 480); d.add_button('Zamknij', Gtk.ResponseType.CLOSE)
+    scroll = Gtk.ScrolledWindow(); scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    box = Gtk.ListBox(); box.set_selection_mode(Gtk.SelectionMode.NONE)
+    apps = sorted((a for a in Gio.AppInfo.get_all() if a.should_show()), key=lambda a:a.get_display_name().casefold())
+    for app in apps:
+        b = Gtk.Button(label=app.get_display_name()); b.set_size_request(-1, 46)
+        def go(_button, a=app):
+            try: a.launch([], None); d.response(Gtk.ResponseType.CLOSE)
+            except GLib.Error as err: modern_error(window, str(err))
+        b.connect('clicked', go); box.add(b)
+    scroll.add(box); d.get_content_area().pack_start(scroll, True, True, 6)
+    d.show_all(); d.run(); d.destroy()
+
+
+def modern_error(window, text):
+    d = Gtk.MessageDialog(transient_for=window, flags=0, message_type=Gtk.MessageType.INFO,
+                          buttons=Gtk.ButtonsType.OK, text=text)
+    d.run(); d.destroy()
+
+
+def modern_launch(window, app_id):
+    if app_id == 'apps': modern_app_list(window); return
+    _, _, _, kind, value, _, _ = MODERN_BY_ID[app_id]
+    if kind == 'diagnostics': diagnostics(window)
+    elif kind == 'about': about(window)
+    elif kind == 'web':
+        try:
+            cmd = modern_browser_command(value, shutil.which)
+            if cmd: subprocess.Popen(cmd)
+            else: launch(window, value)
+        except (OSError, ValueError) as err: modern_error(window, str(err))
+    elif kind == 'files': launch(window, ('xdg-open', GLib.get_home_dir()))
+    elif kind == 'movies': launch(window, ('xdg-open', GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_VIDEOS) or GLib.get_home_dir()))
+    elif kind == 'panel': launch(window, ('panel', value))
+    else: launch(window, value)
+
+
+def modern_label(text='', style=None):
+    label = Gtk.Label(label=text, xalign=0)
+    if style: label.get_style_context().add_class(style)
+    return label
+
+
+def modern_box(vertical=True, spacing=8, style=None):
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL if vertical else Gtk.Orientation.HORIZONTAL, spacing=spacing)
+    if style: box.get_style_context().add_class(style)
+    return box
+
+
+def modern_ready_marker(window, theme):
+    # A mapped native launcher is required by CI in addition to the live shell
+    # and QEMU framebuffer; never write a marker in host/Xvfb smoke tests.
+    runtime = os.environ.get('XDG_RUNTIME_DIR')
+    if '--home' not in sys.argv or '--smoke-test' in sys.argv or not runtime: return
+    folder = Path(runtime)
+    try:
+        if folder.stat().st_uid != os.getuid(): return
+        p = folder/'tabletos-modern-ready'
+        p.write_text(f'{MODERN_VERSION} {os.getpid()} {theme}\n')
+        def cleanup(_w):
+            try:
+                if p.read_text().split()[1] == str(os.getpid()): p.unlink()
+            except (OSError, IndexError): pass
+        window.connect('destroy', cleanup)
+    except OSError as err: print('Modern UI readiness marker:', err, file=sys.stderr)
+
+
+def create_modern_window():
+    from gi.repository import GdkPixbuf, Pango
+    window = Gtk.Window(title='TabletOS • Modern UI')
+    window.set_default_size(1248, 736)
+    if '--portrait-test' in sys.argv: window.set_default_size(760, 960)
+    window.set_name('tabletos-modern')
+    Gtk.Settings.get_default().set_property('gtk-application-prefer-dark-theme', True)
+    window.connect('destroy', Gtk.main_quit)
+    css = Gtk.CssProvider()
+    css_errors = []
+    css.connect('parsing-error', lambda _provider, _section, error: css_errors.append(str(error)))
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    theme = [modern_read_theme()]
+    css.load_from_data(modern_theme_css(theme[0]).encode())
+    header = Gtk.HeaderBar(show_close_button=True)
+    brand = modern_label('▦  TabletOS', 'section'); header.pack_start(brand)
+    top_status = modern_label('TabletOS '+modern_image_version(), 'muted'); header.pack_end(top_status)
+    menu = Gtk.MenuButton(); menu.add(Gtk.Image.new_from_icon_name('open-menu-symbolic', Gtk.IconSize.BUTTON)); menu.set_tooltip_text('Wygląd i ustawienia')
+    pop = Gtk.Popover.new(menu); options = modern_box(spacing=8); options.set_border_width(14); pop.add(options); menu.set_popover(pop); header.pack_end(menu)
+    header.set_name('tabletos-modern-header'); window.set_titlebar(header)
+    startup = Gtk.ToggleButton(label='Autostart'); startup.set_active(not PREF.exists())
+    def startup_changed(b):
+        try:
+            if b.get_active(): PREF.unlink(missing_ok=True)
+            else: PREF.parent.mkdir(parents=True, exist_ok=True); PREF.touch()
+        except OSError as err: modern_error(window, str(err))
+    startup.connect('toggled', startup_changed); options.pack_start(startup, False, False, 0)
+    full = Gtk.ToggleButton(label='Pełny ekran'); options.pack_start(full, False, False, 0)
+    chooser = Gtk.ComboBoxText()
+    for key, data in MODERN_THEMES.items(): chooser.append(key, data[0])
+    chooser.set_active_id(theme[0]); chooser.set_tooltip_text('Motyw ekranu głównego')
+    def change_theme(b):
+        key = b.get_active_id()
+        if key not in MODERN_THEMES: return
+        theme[0] = key; css.load_from_data(modern_theme_css(key).encode())
+        refresh()
+        try: modern_save_theme(key)
+        except OSError as err: print('Cannot save theme:', err, file=sys.stderr)
+    chooser.connect('changed', change_theme); options.pack_start(modern_label('Motyw ekranu'), False, False, 0); options.pack_start(chooser, False, False, 0); options.show_all()
+    page = modern_box(spacing=10)
+    page.set_margin_start(24); page.set_margin_end(24); page.set_margin_top(16); page.set_margin_bottom(12)
+    middle = modern_box(False, 22); page.pack_start(middle, True, True, 0)
+    side = modern_box(spacing=15); side.set_size_request(320,-1)
+    middle.pack_start(side, False, False, 0)
+    clocks = modern_box(spacing=1)
+    clock = modern_label(style='clock'); date = modern_label(style='date')
+    status = modern_label(style='muted'); clocks.pack_start(clock, False, False, 0); clocks.pack_start(date, False, False, 0); clocks.pack_start(status, False, False, 5)
+    side.pack_start(clocks, False, False, 0)
+    # Offline device status widget in place of fabricated weather readings.
+    connection = modern_box(spacing=5, style='modern-card')
+    connection.pack_start(modern_label('Łączność i zasilanie', 'section'), False, False, 0)
+    connection_value = modern_label('Sprawdzanie…', 'connection-value')
+    battery_value = modern_label('—', 'muted')
+    connection.pack_start(connection_value, False, False, 0)
+    connection.pack_start(battery_value, False, False, 0)
+    side.pack_start(connection, False, False, 0)
+    meters = modern_box(spacing=10, style='modern-card'); meters.pack_start(modern_label('Wydajność systemu', 'section'), False, False, 0)
+    ring_row = modern_box(False, 5); meters.pack_start(ring_row, False, False, 0)
+    metrics = {}; rings = {}; ring_cache = {}
+    def svg_pixbuf(data, width, height):
+        loader = GdkPixbuf.PixbufLoader.new_with_type('svg'); loader.set_size(width,height)
+        loader.write(data.encode()); loader.close(); return loader.get_pixbuf()
+    for key, title, color in (('cpu','CPU','#39d98a'),('ram','RAM','#29b7ff'),('zram','ZRAM','#b384f5')):
+        column = modern_box(spacing=1); column.set_halign(Gtk.Align.CENTER)
+        img = Gtk.Image(); detail = modern_label('—','muted'); detail.set_xalign(.5)
+        title_label = modern_label(title,'section'); title_label.set_xalign(.5)
+        column.pack_start(img, False, False, 0); column.pack_start(title_label, False, False, 0); column.pack_start(detail, False, False, 0)
+        ring_row.pack_start(column, True, True, 0); rings[key] = (img,detail,color)
+    side.pack_start(meters, False, False, 0)
+    storage = modern_box(spacing=9, style='modern-card'); storage.pack_start(modern_label('Magazyn danych', 'section'), False, False, 0)
+    row = modern_box(False, 4); left = modern_label('System (ext4)', 'muted'); val = modern_label('—', 'metric')
+    row.pack_start(left, True, True, 0); row.pack_end(val, False, False, 0); storage.pack_start(row, False, False, 0)
+    bar = Gtk.ProgressBar(); storage.pack_start(bar, False, False, 0); metrics['disk'] = (val,bar)
+    side.pack_start(storage, False, False, 0)
+    right = modern_box(spacing=7); middle.pack_start(right, True, True, 0)
+    tools = modern_box(False, 8); tools.set_no_show_all(True); right.pack_start(tools, False, False, 0)
+    search_button = Gtk.ToggleButton(); search_button.add(Gtk.Image.new_from_icon_name('system-search-symbolic', Gtk.IconSize.BUTTON)); search_button.set_tooltip_text('Szukaj aplikacji'); header.pack_end(search_button)
+    search = Gtk.SearchEntry(); search.set_placeholder_text('Szukaj aplikacji…'); tools.pack_start(search, True, True, 0)
+    category = Gtk.ComboBoxText()
+    for item in MODERN_CATEGORIES: category.append_text(item)
+    category.set_active(0); tools.pack_end(category, False, False, 0)
+    def toggle_search(b):
+        tools.set_visible(b.get_active())
+        if b.get_active(): search.grab_focus()
+        else: search.set_text(''); category.set_active(0)
+    search_button.connect('toggled', toggle_search)
+    scroll = Gtk.ScrolledWindow(); scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC); right.pack_start(scroll, True, True, 0)
+    grid = Gtk.FlowBox(); grid.set_selection_mode(Gtk.SelectionMode.NONE); grid.set_homogeneous(True)
+    grid.set_min_children_per_line(2); grid.set_max_children_per_line(6); grid.set_row_spacing(11); grid.set_column_spacing(12); grid.set_valign(Gtk.Align.START)
+    scroll.add(grid)
+    cache = {}
+    def picture(app_id, size):
+        key = (app_id, size)
+        if key not in cache:
+            cache[key] = svg_pixbuf(modern_svg(app_id),size,size)
+        return Gtk.Image.new_from_pixbuf(cache[key])
+    def button(app_id, dock=False):
+        label = 'Aplikacje' if app_id == 'apps' else MODERN_BY_ID[app_id][1]
+        b = Gtk.Button(); b.get_style_context().add_class('modern-app'); b.set_relief(Gtk.ReliefStyle.NONE)
+        b.set_tooltip_text(label); b.get_accessible().set_name(label)
+        b.set_size_request(58 if dock else 109, 60 if dock else 112)
+        v = modern_box(spacing=5); v.set_halign(Gtk.Align.CENTER); v.set_valign(Gtk.Align.CENTER)
+        v.pack_start(picture(app_id, 54 if dock else 84), False, False, 0)
+        if not dock:
+            text = Gtk.Label(label=label); text.set_max_width_chars(13); text.set_ellipsize(Pango.EllipsizeMode.END); v.pack_start(text, False, False, 0)
+        b.add(v); b.connect('clicked', lambda _b, i=app_id:modern_launch(window,i)); b.modern_id = app_id
+        return b
+    for app in MODERN_APPS: grid.add(button(app[0]))
+    def matches(child, *_): return modern_match(MODERN_BY_ID[child.get_child().modern_id], search.get_text(), category.get_active_text() or 'Wszystkie')
+    grid.set_filter_func(matches)
+    search.connect('search-changed', lambda *_:grid.invalidate_filter()); category.connect('changed', lambda *_:grid.invalidate_filter())
+    dock = modern_box(False, 8, 'modern-dock'); dock.set_halign(Gtk.Align.CENTER)
+    for app_id in MODERN_DOCK: dock.pack_start(button(app_id, True), False, False, 0)
+    dock_scroll = Gtk.ScrolledWindow(); dock_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER); dock_scroll.set_propagate_natural_height(True); dock_scroll.add(dock); page.pack_end(dock_scroll, False, False, 0)
+    leave_full = Gtk.Button(label='Wyjdź z pełnego ekranu'); leave_full.set_no_show_all(True)
+    leave_full.set_halign(Gtk.Align.CENTER); page.pack_end(leave_full, False, False, 0)
+    leave_full.connect('clicked', lambda *_:full.set_active(False))
+    def toggle_full(b):
+        if b.get_active(): window.fullscreen(); leave_full.show(); pop.popdown()
+        else: window.unfullscreen(); leave_full.hide()
+    full.connect('toggled', toggle_full)
+    def keypress(_w, event):
+        if event.keyval == Gdk.KEY_F11:
+            full.set_active(not full.get_active()); return True
+        if event.keyval == Gdk.KEY_Escape and full.get_active():
+            full.set_active(False); return True
+        return False
+    window.connect('key-press-event', keypress)
+    # Refresh the live readings every ten seconds. Only changed rings redraw.
+    previous = [None]
+    def set_metric(key, text, fraction, detail=None):
+        fraction = max(0.,min(1.,fraction))
+        if key in rings:
+            img, label, color = rings[key]; state = (theme[0], text, round(fraction,3), color)
+            if ring_cache.get(key) != state:
+                img.set_from_pixbuf(svg_pixbuf(modern_ring_svg(theme[0], fraction, color, text),86,86)); ring_cache[key] = state
+            label.set_text(detail or '—'); return
+        value, bar = metrics[key]; value.set_text(text); bar.set_fraction(fraction)
+    def refresh():
+        now = datetime.datetime.now(); clock.set_text(now.strftime('%H:%M')); date.set_text(modern_date_label(now))
+        mem, battery = system_status(); status.set_text('TabletOS '+modern_image_version()+' · Aurora 2')
+        network = modern_network_status(Path('/sys/class/net'))
+        connection_value.set_text(network)
+        battery_value.set_text('Bateria: '+str(battery)+'%' if battery is not None else 'Brak odczytu baterii')
+        top_status.set_text(('Bateria  '+str(battery)+'%  •  ' if battery is not None else '')+now.strftime('%H:%M'))
+        try:
+            previous[0], cpu = modern_cpu(previous[0], Path('/proc/stat').read_text())
+            set_metric('cpu', '—' if cpu is None else str(cpu)+'%', 0 if cpu is None else cpu/100, 'Obciążenie')
+        except OSError: set_metric('cpu','—',0,'Obciążenie')
+        total = mem.get('MemTotal',0); avail = mem.get('MemAvailable',total); used = max(0,total-avail)
+        frac = used/total if total else 0
+        set_metric('ram',f'{frac:.0%}' if total else '—',frac,f'{used} MB' if total else '—')
+        rings['ram'][0].set_tooltip_text(f'RAM: {used} / {total} MiB')
+        logical, physical, cap = modern_zram(Path('/sys/block'))
+        frac = physical/(total*1048576) if total and cap else 0
+        set_metric('zram',f'{frac:.0%}' if cap and total else '—',frac,f'{physical//1048576} MB' if cap else '—')
+        rings['zram'][0].set_tooltip_text('Fizyczne zużycie RAM przez ZRAM (nie nominalna pojemność)')
+        try:
+            disk = shutil.disk_usage('/'); set_metric('disk',f'{disk.used/2**30:.1f} / {disk.total/2**30:.1f} GB',disk.used/disk.total)
+        except (OSError, ZeroDivisionError): set_metric('disk','—',0)
+        return True
+    refresh(); timer = GLib.timeout_add_seconds(10,refresh)
+    window.connect('destroy',lambda *_:GLib.source_remove(timer))
+    last_narrow = [None]
+    def adapt(_w, allocation):
+        narrow = allocation.width < 850
+        if narrow == last_narrow[0]: return
+        last_narrow[0] = narrow
+        middle.set_orientation(Gtk.Orientation.VERTICAL if narrow else Gtk.Orientation.HORIZONTAL)
+        side.set_orientation(Gtk.Orientation.HORIZONTAL if narrow else Gtk.Orientation.VERTICAL)
+        side.set_size_request(-1 if narrow else 320,-1)
+        grid.set_max_children_per_line(5 if narrow else 6)
+        # Portrait keeps clock and live performance, with more room for touch tiles.
+        storage.set_visible(not narrow); connection.set_visible(not narrow)
+    window.add(page); window.connect('size-allocate', adapt)
+    window.modern_widgets = (grid, dock, chooser, cache, search, category, css_errors, rings)
+    window.show_all()
+    # Build hidden search controls but keep them out of the default composition.
+    tools.set_no_show_all(False); tools.show_all(); tools.set_no_show_all(True); tools.hide()
+    if '--home' in sys.argv: window.maximize()
+    def mapped():
+        if window.get_mapped() and window.get_allocated_width() > 0:
+            modern_ready_marker(window, theme[0]); return False
+        return True
+    if '--home' in sys.argv: GLib.timeout_add(300, mapped)
+    return window
+
+
+def create_window():
+    if '--classic' in sys.argv: return create_classic_window()
+    return create_modern_window()
+
+
+_MODERN_SMOKE_STATUS = 1
+
+def modern_smoke(window):
+    """Xvfb checks actual GTK/SVG/CSS construction; the real Wayland test is separate."""
+    global _MODERN_SMOKE_STATUS
+    try:
+        grid, dock, chooser, cache, search, category, css_errors, rings = window.modern_widgets
+        assert window.get_mapped() and window.get_allocated_width() > 500
+        assert len(grid.get_children()) == 24 and len(dock.get_children()) == 10
+        assert len(cache) == 34 and all(p.get_width() > 0 and p.get_height() > 0 for p in cache.values())
+        assert set(rings) == {'cpu','ram','zram'} and all(x[0].get_pixbuf() is not None for x in rings.values())
+        snapshot = modern_arg('--snapshot')
+        if snapshot:
+            # This path is used only with --smoke-test in Xvfb CI.
+            target = Path(snapshot); target.parent.mkdir(parents=True,exist_ok=True)
+            gdkwin = window.get_window()
+            frame = Gdk.pixbuf_get_from_window(gdkwin, 0, 0, gdkwin.get_width(), gdkwin.get_height())
+            assert frame is not None and frame.get_width() > 500 and frame.get_height() > 400
+            frame.savev(str(target), 'png', [], [])
+        for theme in MODERN_THEMES: chooser.set_active_id(theme)
+        chooser.set_active_id(modern_read_theme())
+        assert not css_errors, css_errors
+        search.set_text('Netflix'); grid.invalidate_filter()
+        assert sum(c.get_child_visible() for c in grid.get_children()) == 1
+        search.set_text(''); grid.invalidate_filter()
+        assert sum(c.get_child_visible() for c in grid.get_children()) == 24
+        print('PASS: Modern GTK window, 24 apps, 10 dock icons, three live rings, all themes and search')
+        _MODERN_SMOKE_STATUS = 0
+    except Exception as err:
+        print('FAIL: Modern GTK smoke test:', repr(err), file=sys.stderr)
+    finally: Gtk.main_quit()
+    return False

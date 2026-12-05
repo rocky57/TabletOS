@@ -60,12 +60,30 @@ jobs:
           python3 devices/lenovo-miix-300-10iby/performance/test-userspace.py
           python3 tests/test-virtual-lab.py
           python3 devices/lenovo-miix-300-10iby/performance/test-ci-cache.py
+          python3 devices/lenovo-miix-300-10iby/performance/test-modern-ui.py
           python3 devices/lenovo-miix-300-10iby/performance/prepare-ci.py "$GITHUB_WORKSPACE"
       - name: Install kernel build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential bc bison flex libssl-dev libelf-dev zstd xz-utils cpio kmod rsync python3 libncurses-dev python3-gi gir1.2-gtk-3.0 xvfb xauth
+          sudo apt-get install -y --no-install-recommends build-essential bc bison flex libssl-dev libelf-dev zstd xz-utils cpio kmod rsync python3 libncurses-dev python3-gi gir1.2-gtk-3.0 librsvg2-common xvfb xauth
           xvfb-run -a /usr/bin/python3 devices/lenovo-miix-300-10iby/performance/perf_ui.py --smoke-test
+      - name: Render Modern UI with native GTK before kernel cache/build
+        run: |
+          mkdir -p "$RUNNER_TEMP/modern-ui-preview"
+          for theme in aurora midnight light lite; do
+            xvfb-run -a -s '-screen 0 1280x800x24' /usr/bin/python3 common/tablet-shell/tabletos-launcher --smoke-test --theme="$theme" --snapshot="$RUNNER_TEMP/modern-ui-preview/$theme.png"
+            test -s "$RUNNER_TEMP/modern-ui-preview/$theme.png"
+          done
+          xvfb-run -a -s '-screen 0 800x1100x24' /usr/bin/python3 common/tablet-shell/tabletos-launcher --smoke-test --portrait-test --theme=aurora --snapshot="$RUNNER_TEMP/modern-ui-preview/portrait.png"
+          test -s "$RUNNER_TEMP/modern-ui-preview/portrait.png"
+          xvfb-run -a /usr/bin/python3 common/tablet-shell/tabletos-launcher --smoke-test --classic
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: miix-modern-ui-preview-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/modern-ui-preview/*.png
+          if-no-files-found: warn
+          retention-days: 1
       - name: Extract signed Debian amd64 baseline configuration
         run: bash devices/lenovo-miix-300-10iby/performance/debian-config.sh "$RUNNER_TEMP/debian.config"
       - name: Compute exact kernel cache identity
@@ -241,7 +259,7 @@ jobs:
           cp kernel-config.txt "$RUNNER_TEMP/miix-perf-release/"
       - uses: actions/upload-artifact@v4
         with:
-          name: TabletOS-Miix-Performance-v0.6.3-run${{ github.run_id }}
+          name: TabletOS-Miix-Performance-v0.6.4-run${{ github.run_id }}
           path: ${{ runner.temp }}/miix-perf-release/
           if-no-files-found: error
           compression-level: 0
@@ -263,7 +281,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: TabletOS-Miix-Performance-v0.6.3-run${{ github.run_id }}
+          name: TabletOS-Miix-Performance-v0.6.4-run${{ github.run_id }}
           path: ${{ runner.temp }}/release
       - uses: actions/download-artifact@v4
         with:
@@ -277,12 +295,12 @@ jobs:
           read -r TAG BUILD ATTEMPT < <(python3 - "$RUNNER_TEMP/release/TabletOS-Miix-download.json" <<'PYIDENTITY'
           import json,os,sys
           b=json.load(open(sys.argv[1]))['build']
-          assert b['imageVersion']=='0.6.3' and b['commit']==os.environ['GITHUB_SHA'] and b['runId']==int(os.environ['GITHUB_RUN_ID'])
-          print(f"miix-performance-v0.6.3-{b['runId']}-{b['buildAttempt']}",b['buildNumber'],b['buildAttempt'])
+          assert b['imageVersion']=='0.6.4' and b['commit']==os.environ['GITHUB_SHA'] and b['runId']==int(os.environ['GITHUB_RUN_ID'])
+          print(f"miix-performance-v0.6.4-{b['runId']}-{b['buildAttempt']}",b['buildNumber'],b['buildAttempt'])
           PYIDENTITY
           )
           tar -C "$RUNNER_TEMP/source" -cf "$RUNNER_TEMP/release/miix-kernel-corresponding-source.tar" .
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "TabletOS Miix Performance v0.6.3 / build #${BUILD}.${ATTEMPT}" --notes 'Experimental: Silvermont kernel, performance engine and GTK dashboard. Four QEMU boot checks require live metrics; a fifth mandatory QEMU check requires a responsive Phosh session, Wayland output and a framebuffer capture. Physical Miix not validated. Use a spare microSD. Stable installer auto-download intentionally excludes this tag. Join the verified ZIP parts using README-PERFORMANCE.md. Source bundle included.'
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "TabletOS Miix Performance v0.6.4 / build #${BUILD}.${ATTEMPT}" --notes 'Experimental: Silvermont kernel, performance engine, Modern GTK home, Google web apps and classic fallback. Four QEMU boot checks require live metrics; a fifth mandatory QEMU check requires a responsive Phosh session, Wayland output and a framebuffer capture. Physical Miix not validated. Use a spare microSD. Stable installer auto-download intentionally excludes this tag. Join the verified ZIP parts using README-PERFORMANCE.md. Source bundle included.'
           gh release upload "$TAG" "$RUNNER_TEMP/release/"* --repo "$GITHUB_REPOSITORY"
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
 

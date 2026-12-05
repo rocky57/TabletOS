@@ -1,4 +1,4 @@
-# TabletOS Miix Performance v0.6.3 (experimental)
+# TabletOS Miix Performance v0.6.4 (experimental) — Modern UI
 
 Target: Lenovo Miix 300-10IBY, Intel Atom Z3735F, x86-64 kernel / IA32 UEFI.
 Includes the Silvermont kernel and the new GTK3 Performance Center. This is a separate preview, not a stable image or an OTA update. Use a spare
@@ -21,7 +21,7 @@ is omitted to reduce build size; module signing remains enabled (new key).
 Debian's distro key is not available; the custom kernel is not Secure Boot
 signed. Existing Secure Boot requirements do not change automatically.
 
-The experimental CI checkout alone selects image version 0.6.3 and adds an
+The experimental CI checkout alone selects image version 0.6.4 and adds an
 explicit custom-kernel selector to the existing image/GRUB scripts. The
 standard Debian kernel and its initramfs remain on the experimental card.
 They are not automatically exposed as a second internal ESP menu entry;
@@ -40,7 +40,7 @@ Do not use the raw kernel payload as an installer.
 ## Download the experimental ZIP (public release, no token)
 
 Download **all** `TabletOS-Miix.zip.partNNN` and `TabletOS-Miix-download.json`
-from the *same* `miix-performance-v0.6.3-...` GitHub prerelease. Do not mix
+from the *same* `miix-performance-v0.6.4-...` GitHub prerelease. Do not mix
 parts from different runs. The stable Windows installer's automatic download
 intentionally does not select this preview. In Termux, go to the directory
 containing only those files and run the following Python program. It checks
@@ -50,7 +50,7 @@ all part hashes, size and whole ZIP hash before publishing the local ZIP.
 python3 - <<'PY'
 import hashlib,json,pathlib,re,os
 p=pathlib.Path('.'); j=json.loads((p/'TabletOS-Miix-download.json').read_text())
-assert j['device']=='MIIX-300-10IBY' and j['build']['imageVersion']=='0.6.3'
+assert j['device']=='MIIX-300-10IBY' and j['build']['imageVersion']=='0.6.4'
 assert 1<=len(j['parts'])<=64
 out=p/'TabletOS-Miix.zip'; tmp=p/'TabletOS-Miix.zip.partial'
 assert not out.exists() and not tmp.exists(), 'Move existing ZIP/partial first'
@@ -88,7 +88,7 @@ References: https://www.kernel.org/releases.html ;
 https://kernel.googlesource.com/pub/scm/linux/kernel/git/stable/linux-stable/+/refs/tags/v6.12.120 ;
 https://docs.kernel.org/admin-guide/mm/multigen_lru.html .
 
-## Performance Center (0.6.3)
+## Performance Center (0.6.4)
 
 Open **Performance Center / Centrum wydajności** from Phosh, or **Wydajnosc**
 in TabletOS Home. It is a native GTK3 application, not a web server. The
@@ -227,3 +227,27 @@ publication still requires actual repeated nonblank QEMU framebuffer captures.
 
 ### Lab home/lock repair (0.6.3)
 The fresh rootfs corrects ownership of `/home/tablet` and tests writes to DConf as `tablet`. Virtual Lab sets an explicit SMBIOS product `TabletOS Virtual Lab` on its disposable overlay. Only this marked VM starts Phosh unlocked and disables idle locking. Physical devices and other VMs retain their normal screen lock policy. The guest verifies 1280x800 scale 1, power-on state, DConf values and the running launcher before the GUI marker; the host still requires repeated usable QMP frames. Inspect both PNGs manually; no image-content classifier proves the exact layout.
+
+## Modern UI (0.6.4)
+The performance checkout overlays the native GTK3 launcher and its DEB version,
+leaving the stable 0.5.3 base and OTA source untouched. The default Aurora theme
+uses static gradients, a 24-app grid, four themes, a touch dock, app search and
+live CPU/RAM/ZRAM/storage/battery data. SVG icons are rendered once and cached in
+memory; no live background blur, web renderer, KDE or new compositor. Layout
+adapts to portrait and landscape. Use `tabletos-launcher --classic` to open the
+previous launcher, or `tabletos-launcher --theme=lite` for a flat theme.
+Themes are stored in the user's configuration and may be changed without reboot.
+The dock's Applications icon lists installed desktop applications. Google Docs,
+Sheets, Slides, Drive, Gmail, Calendar, Keep and Maps open in Chromium app-mode
+windows with the same default browser profile, on demand only. Streaming apps
+are also web apps; Internet, a compatible browser, account/login and DRM support
+are required as appropriate. Offline editing is not bundled or guaranteed.
+No LibreOffice, Android or KDE package is added. Normal Phosh lock/security and
+all boot, cache and QEMU GUI gates remain. CI adds GTK rendering tests for every
+theme and a portrait layout before kernel compilation/cache reuse. The runtime
+GUI probe also requires the mapped modern launcher marker for 0.6.4. The
+framebuffer test still checks live pixels rather than judging aesthetic quality.
+
+### Modern UI: Aurora 2
+
+The refined GTK home keeps the same 0.6.4 image/kernel integration and app catalogue. It uses a static SVG wallpaper, individually drawn icons with local gradient definitions, a ten-app dock and three cached live performance rings. The connection card reports local link state, not internet reachability; it does not fetch weather or use a background browser. Search and theme controls are in the header. The kernel job publishes `miix-modern-ui-preview-*` (actual Xvfb screenshots of the GTK launcher in all themes and portrait) before kernel compilation/cache lookup. Full QEMU GUI gating is unchanged.

@@ -53,7 +53,7 @@ shell_display(){
   tr '\0' '\n' < "/proc/$1/environ" | sed -n 's/^WAYLAND_DISPLAY=//p'
 }
 ensure_display_on(){
-  local pid=$1 display info output
+  local pid=$1 display info output modern_ver modern_pid modern_theme
   display=$(shell_display "$pid") || return 1
   [[ $display =~ ^wayland-[0-9]+$ && -S $runtime/$display ]] || return 1
   info=$(as_tablet env "WAYLAND_DISPLAY=$display" wlr-randr) || return 1
@@ -74,6 +74,12 @@ ensure_display_on(){
   # The existing desktop autostarts its native launcher. Its process alone is
   # not visual proof; the host still requires two usable framebuffer captures.
   pgrep -u "$uid" -f '(^|[[:space:]])/usr/bin/tabletos-launcher([[:space:]]|$)' >/dev/null || { echo "Launcher not running"; return 1; }
+  # New 0.6.4 image also requires a successfully mapped modern GTK window.
+  [[ -f $runtime/tabletos-modern-ready && $(stat -c %u "$runtime/tabletos-modern-ready") == "$uid" ]] || { echo 'Modern launcher not mapped'; return 1; }
+  read -r modern_ver modern_pid modern_theme < "$runtime/tabletos-modern-ready" || return 1
+  [[ $modern_ver == 0.6.4 && $modern_pid =~ ^[1-9][0-9]*$ && $modern_theme =~ ^(aurora|midnight|light|lite)$ ]] || return 1
+  pgrep -u "$uid" -f '(^|[[:space:]])/usr/bin/tabletos-launcher([[:space:]]|$)' | grep -qx "$modern_pid" || return 1
+  printf 'Modern UI %s mapped; theme %s; pid %s\n' "$modern_ver" "$modern_theme" "$modern_pid"
   printf 'VM output verified: %s DRM connected/enabled; 1280x800; scale 1; launcher running; QMP frame check required\n' "$output"
 }
 capture_guest(){
