@@ -59,26 +59,22 @@ ensure_display_on(){
   info=$(as_tablet env "WAYLAND_DISPLAY=$display" wlr-randr) || return 1
   output=$(printf '%s\n' "$info" | awk '/^[^[:space:]]/ && /^Virtual-[0-9]+([[:space:]]|$)/ {print $1}')
   [[ $output =~ ^Virtual-[0-9]+$ ]] || { echo "Expected a single Virtual output; got: $output"; return 1; }
-  if ! grep -Eq '1280x800.*\([^)]*current' <<< "$info" || ! grep -Eq 'Scale:[[:space:]]+1(\.0+)?[[:space:]]*$' <<< "$info"; then
+  if ! lab_output_ready "$output" <<< "$info"; then
     as_tablet env "WAYLAND_DISPLAY=$display" wlr-randr --output "$output" --on --mode 1280x800 --scale 1 --transform normal || return 1
   fi
-  local power
-  power=$(as_tablet env "WAYLAND_DISPLAY=$display" wlopm) || return 1
-  if ! grep -qxF "$output on" <<< "$power"; then
-    as_tablet env "WAYLAND_DISPLAY=$display" wlopm --on "$output" || return 1
-  fi
   info=$(as_tablet env "WAYLAND_DISPLAY=$display" wlr-randr) || return 1
-  grep -Eq '1280x800.*\([^)]*current' <<< "$info" || { printf "Mode mismatch:\n%s\n" "$info"; return 1; }
-  grep -Eq 'Scale:[[:space:]]+1(\.0+)?[[:space:]]*$' <<< "$info" || { printf "Scale mismatch:\n%s\n" "$info"; return 1; }
-  power=$(as_tablet env "WAYLAND_DISPLAY=$display" wlopm) || return 1
-  grep -qxF "$output on" <<< "$power" || { printf "Output still not powered on:\n%s\n" "$power"; return 1; }
+  lab_output_ready "$output" <<< "$info" || { printf "Mode/scale/output mismatch:\n%s\n" "$info"; return 1; }
+  lab_drm_enabled "$output" || { echo "DRM connector not connected and enabled: $output"; return 1; }
+  # Do not gate on or manipulate DPMS via wlopm: a compositor may reject its
+  # power-control object even though DRM is enabled and real pixels are drawn.
+  # The host must STILL capture two usable frames after the readiness marker.
   [[ $(as_tablet gsettings get org.gnome.desktop.session idle-delay) == 'uint32 0' ]] || return 1
   [[ $(as_tablet gsettings get org.gnome.desktop.screensaver lock-enabled) == false ]] || return 1
   [[ $(as_tablet busctl --user --auto-start=no --timeout=5s call org.gnome.ScreenSaver /org/gnome/ScreenSaver org.gnome.ScreenSaver GetActive) == 'b false' ]] || return 1
   # The existing desktop autostarts its native launcher. Its process alone is
   # not visual proof; the host still requires two usable framebuffer captures.
   pgrep -u "$uid" -f '(^|[[:space:]])/usr/bin/tabletos-launcher([[:space:]]|$)' >/dev/null || { echo "Launcher not running"; return 1; }
-  printf 'VM output verified: %s on; 1280x800; scale 1; launcher running\n' "$output"
+  printf 'VM output verified: %s DRM connected/enabled; 1280x800; scale 1; launcher running; QMP frame check required\n' "$output"
 }
 capture_guest(){
   local pid=$1 display png bytes sum
@@ -86,6 +82,7 @@ capture_guest(){
   [[ $display =~ ^wayland-[0-9]+$ && -S $runtime/$display ]] || return 1
   echo '=== compositor outputs ==='
   as_tablet env "WAYLAND_DISPLAY=$display" wlr-randr || true
+  echo '=== output power protocol (diagnostic only) ==='
   as_tablet env "WAYLAND_DISPLAY=$display" wlopm || true
   # Diagnostics must not toggle the output after readiness has been checked.
   png=$(mktemp /tmp/tabletos-vm-screen.XXXXXX)

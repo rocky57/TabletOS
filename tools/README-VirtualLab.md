@@ -153,4 +153,15 @@ framebuffer gate. Both captures require visual inspection. Physical power
 policy and kernel cache inputs remain unchanged.
 
 ### Lab home/lock repair (0.6.3)
-The fresh rootfs corrects ownership of `/home/tablet` and tests writes to DConf as `tablet`. Virtual Lab sets an explicit SMBIOS product `TabletOS Virtual Lab` on its disposable overlay. Only this marked VM starts Phosh unlocked and disables idle locking. Physical devices and other VMs retain their normal screen lock policy. The guest verifies 1280x800 scale 1, power-on state, DConf values and the running launcher before the GUI marker; the host still requires repeated usable QMP frames. Inspect both PNGs manually; no image-content classifier proves the exact layout.
+The fresh rootfs corrects ownership of `/home/tablet` and tests writes to DConf as `tablet`. Virtual Lab sets an explicit SMBIOS product `TabletOS Virtual Lab` on its disposable overlay. Only this marked VM starts Phosh unlocked and disables idle locking. Physical devices and other VMs retain their normal screen lock policy. The guest verifies 1280x800 scale 1, connected/enabled DRM output, DConf values and the running launcher before the GUI marker; the host still requires repeated usable QMP frames. Inspect both PNGs manually; no image-content classifier proves the exact layout.
+
+### Display readiness regression (run 47493067289)
+Both actual screenshots showed the same 1280x800 launcher, with identical
+pixels. The guest probe failed solely at the power-control check (`wlopm`
+reported `Virtual-1 off` and rejected the power-mode request). Treat wlopm
+as read-only diagnostics in the VM, not a blocking test. Require a single
+matching enabled compositor output with its active mode, normal transform,
+scale 1, and its connected/enabled DRM connector. Retain all live shell,
+D-Bus, idle settings, VT and launcher checks, and the host's two subsequent
+usable QMP framebuffer captures. Do not turn old failed reports into PASS.
+The physical system, kernel and kernel cache inputs are unchanged.

@@ -111,7 +111,7 @@ k=${kernels[-1]}; v=${k#vmlinuz-}; [[ -f $root/boot/initrd.img-$v ]]
     def test_vm_display_probe_is_diagnostic(self):
         probe=(HERE/'gui-probe.sh').read_text()
         self.assertLess(probe.index('systemd-detect-virt --vm'),probe.index('grim -'))
-        for term in ('GSETTINGS_BACKEND=dconf', 'wlopm --on', 'TABLETOS_GUEST_PNG', 'VM idle configuration verified'):
+        for term in ('GSETTINGS_BACKEND=dconf', 'wlopm || true', 'TABLETOS_GUEST_PNG', 'VM idle configuration verified'):
             self.assertIn(term,probe)
         prepare=(HERE/'prepare-ci.py').read_text()
         for pkg in ('dconf-gsettings-backend','wlopm','wlr-randr','grim'):
@@ -132,7 +132,7 @@ k=${kernels[-1]}; v=${k#vmlinuz-}; [[ -f $root/boot/initrd.img-$v ]]
         self.assertIn('org.gnome.desktop.screensaver lock-enabled false',env)
     def test_gui_marker_requires_active_output_and_launcher(self):
         s=(HERE/'gui-probe.sh').read_text()
-        for item in ('is_tabletos_lab || exit 0','idle_configured == 1','ensure_display_on "$pid"','--mode 1280x800 --scale 1','grep -qxF "$output on"','pgrep -u "$uid"','graphical-session.target'):
+        for item in ('is_tabletos_lab || exit 0','idle_configured == 1','ensure_display_on "$pid"','--mode 1280x800 --scale 1','lab_output_ready "$output"', 'lab_drm_enabled "$output"','pgrep -u "$uid"','graphical-session.target'):
             self.assertIn(item,s)
         self.assertLess(s.index('ensure_display_on "$pid"'),s.index("printf '\\nTABLETOS_GUI_OK"))
         for f in ('vm-lab-env.sh','phosh-shell.sh','phosh-start.sh','gui-probe.sh','install-graphics.sh'):
@@ -156,6 +156,51 @@ configure_lab_idle
         for value,expected in (('uint32 0',0),('uint32 300',1)):
             result=subprocess.run(['bash','-c',command,'test',str(HERE/'vm-lab-env.sh')],env={**os.environ,'FIXTURE_IDLE':value})
             self.assertEqual(result.returncode,expected)
+
+    def test_vm_output_regression_47493067289(self):
+        # Report captured on a run where both actual PNGs were identical and
+        # displayed the launcher even though wlopm returned Virtual-1 off.
+        info = """Virtual-1 "Red Hat, Inc. QEMU Monitor (Virtual-1)"
+  Make: Red Hat, Inc.
+  Model: QEMU Monitor
+  Enabled: yes
+  Modes:
+    720x1440 px, 59.875999 Hz
+    1280x800 px, 74.994003 Hz (preferred, current)
+  Position: 0,0
+  Transform: normal
+  Scale: 1.000000
+  Adaptive Sync: disabled
+"""
+        command = 'source "$1"; lab_output_ready Virtual-1'
+        def check(value):
+            return subprocess.run(['bash','-c',command,'test',str(HERE/'vm-lab-env.sh')],input=value,text=True).returncode
+        self.assertEqual(check(info),0)
+        for old,new in (('Enabled: yes','Enabled: no'),('preferred, current','preferred'),('Scale: 1.000000','Scale: 2.000000'),('Transform: normal','Transform: 90')):
+            self.assertNotEqual(check(info.replace(old,new)),0,old)
+        self.assertNotEqual(check(info.replace('Virtual-1','Virtual-2')),0)
+        self.assertNotEqual(check(info+info),0)
+        self.assertNotEqual(check(info.replace('Enabled: yes','Enabled: no')+info.replace('Virtual-1','Virtual-2')),0)
+        probe=(HERE/'gui-probe.sh').read_text()
+        gate=probe[probe.index('ensure_display_on(){'):probe.index('capture_guest(){')]
+        self.assertNotIn(' wlopm', '\n'.join(x for x in gate.splitlines() if not x.lstrip().startswith('#')))
+        self.assertIn('lab_drm_enabled "$output"',gate)
+        self.assertIn('pgrep -u "$uid"',gate)
+
+    def test_vm_drm_connector_requires_connected_enabled(self):
+        connector=self.p/'card0-Virtual-1';connector.mkdir()
+        (connector/'status').write_text('connected\n')
+        (connector/'enabled').write_text('enabled\n')
+        command='source "$1"; lab_drm_enabled Virtual-1 "$2"'
+        def check():
+            return subprocess.run(['bash','-c',command,'test',str(HERE/'vm-lab-env.sh'),str(self.p)]).returncode
+        self.assertEqual(check(),0)
+        (connector/'enabled').write_text('disabled\n'); self.assertNotEqual(check(),0)
+        (connector/'enabled').write_text('enabled\n'); (connector/'status').write_text('disconnected\n'); self.assertNotEqual(check(),0)
+        (connector/'status').unlink();self.assertNotEqual(check(),0)
+        (connector/'status').write_text('connected\n'); (self.p/'card1-Virtual-1').mkdir()
+        (self.p/'card1-Virtual-1/status').write_text('connected\n'); (self.p/'card1-Virtual-1/enabled').write_text('enabled\n')
+        self.assertNotEqual(check(),0)
 
     def test_source_pinned(self):
         s=(HERE/'build-kernel.sh').read_text();self.assertIn('fa3ff5a9ce6f5ada4510bda0d8b891018a0be4b7',s);self.assertIn('FETCH_HEAD^{commit}',s);self.assertIn('KCFLAGS=-mtune=silvermont',s);self.assertNotIn('KCFLAGS=-march=native',s)
