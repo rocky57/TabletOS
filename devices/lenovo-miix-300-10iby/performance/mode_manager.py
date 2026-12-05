@@ -89,7 +89,18 @@ def set_bool(pair, val):
     return (rc==0 and current==wanted), current
 
 
-def landscape_transform(text):
+# AURORA_31_DOCK_ORIENTATION
+
+def landscape_pref_path():
+    return config_path().with_name('landscape-direction')
+
+
+def landscape_flipped():
+    try: return landscape_pref_path().read_text().strip() == 'flipped'
+    except OSError: return False
+
+
+def landscape_transform(text, flipped=False):
     """Only one enabled internal output, current mode known. Never switch HDMI.
     Return a transform request or None. Leave ambiguous panel orientation alone.
     """
@@ -106,24 +117,29 @@ def landscape_transform(text):
     transform = next((x.split(':',1)[1].strip() for x in output['lines'] if x.startswith('Transform:')),None)
     if mode is None or transform not in ('normal','90','180','270'): return None
     w,h = map(int,mode.groups())
-    portrait = (w < h) if transform in ('normal','180') else (h < w)
-    if not portrait: return None
-    # Prefer the nearest landscape transform. Firmware orientation and touch
-    # mapping still require real-device validation.
-    return output['name'], 'normal' if w>=h else '90'
+    # The former policy accepted an upside-down landscape (180/270).
+    # Pick a deterministic dock transform with a persistent user reversal.
+    target = ('180' if w>=h else '270') if flipped else ('normal' if w>=h else '90')
+    if transform == target: return None
+    return output['name'], target
 
 
 def request_landscape():
     rc, text = command(['wlr-randr'])
     if rc: return 'Display query unavailable'
-    change = landscape_transform(text)
+    change = landscape_transform(text, landscape_flipped())
     if not change: return 'No safe transform change required or identified'
     output, transform = change
     args = ['wlr-randr','--output',output,'--transform',transform]
     rc, err = command(args+['--dryrun'])
     if rc: return 'Landscape dry run rejected: '+err
     rc, err = command(args)
-    return 'Landscape requested' if rc==0 else 'Landscape request failed: '+err
+    if rc: return 'Landscape request failed: '+err
+    rc, current = command(['wlr-randr'])
+    if rc: return 'Landscape requested; readback unavailable'
+    if landscape_transform(current, landscape_flipped()) == change:
+        return 'Landscape requested; waiting for compositor'
+    return 'Landscape requested; readback checked'
 
 
 def apply_mode(mode, vm=False):
@@ -183,6 +199,10 @@ def watch():
                 settings[0]=apply_mode(state['effective'],vm)
                 if state['effective'] not in ('laptop','tablet') or (settings[0].get('rotation_setting') and settings[0].get('osk_setting')):previous[0]=key
                 print('TabletOS mode:',key,settings[0],flush=True)
+            elif state['effective']=='laptop' and not vm:
+                # Reconcile a late output/sensor event even when keyboard mode
+                # did not change. Do not touch tablet-mode auto rotation.
+                settings[0]['landscape']=request_landscape()
             state['settings']=settings[0]
             path=runtime_path()
             if path: atomic_text(path,json.dumps(state,ensure_ascii=False)+'\n')
@@ -198,9 +218,15 @@ def watch():
     GLib.io_add_watch(monitor.fileno(),GLib.PRIORITY_DEFAULT,GLib.IOCondition.IN,device_event)
     config_path().parent.mkdir(parents=True,exist_ok=True,mode=0o700)
     config_monitor=Gio.File.new_for_path(str(config_path().parent)).monitor_directory(Gio.FileMonitorFlags.NONE,None)
-    config_monitor.connect('changed',lambda _m,f,o,e:schedule() if f.get_basename()==config_path().name or (o and o.get_basename()==config_path().name) else None)
+    watched={config_path().name,landscape_pref_path().name}
+    config_monitor.connect('changed',lambda _m,f,o,e:schedule() if f.get_basename() in watched or (o and o.get_basename() in watched) else None)
     def fallback(): schedule(); return True
     GLib.timeout_add_seconds(30,fallback)
+    # Phoc can announce its panel and the accelerometer after autostart.
+    # Retry a few times quickly, then use the existing slow reconciliation.
+    if not vm:
+        for seconds in (2,5,10,20):
+            GLib.timeout_add_seconds(seconds,lambda: (schedule(),False)[1])
     update(); GLib.MainLoop().run()
 
 
@@ -208,12 +234,19 @@ def main():
     p=argparse.ArgumentParser(description=__doc__); g=p.add_mutually_exclusive_group()
     g.add_argument('--watch',action='store_true'); g.add_argument('--set',choices=MODES)
     g.add_argument('--toggle-rotation',action='store_true'); g.add_argument('--keyboard',choices=('show','hide'))
+    g.add_argument('--flip-landscape',action='store_true',help='Remember a 180-degree reversal for physical laptop mode')
     a=p.parse_args()
     if a.watch: watch(); return 0
     if a.set:
         if os.getuid()==0: raise RuntimeError('Use the desktop user')
         atomic_text(config_path(),a.set+'\n'); state=inspect_mode(); state['settings']=apply_mode(state['effective'],state['vm']); print(json.dumps(state))
         return 0 if state['effective'] not in ('laptop','tablet') or (state['settings'].get('rotation_setting') and state['settings'].get('osk_setting')) else 1
+    if a.flip_landscape:
+        state=inspect_mode()
+        if os.getuid()==0 or state['vm'] or state['effective']!='laptop':
+            print('Select physical Laptop mode first'); return 1
+        atomic_text(landscape_pref_path(),'normal\n' if landscape_flipped() else 'flipped\n')
+        print(request_landscape()); return 0
     if a.toggle_rotation:
         rc, val=command(['gsettings','get',*ROT]); ok, detail=set_bool(ROT,val=='false') if rc==0 and val in ('true','false') else (False,val)
         print(detail); return 0 if ok else 1

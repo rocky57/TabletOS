@@ -2,10 +2,10 @@
 # Pure catalogue/appearance helpers are importable without GTK for Termux tests.
 
 MODERN_VERSION = '0.6.6'
-MODERN_UI_REVISION = 'aurora-3-tablet-experience'
+MODERN_UI_REVISION = 'aurora-3.1-tablet-experience'
 # id, caption, category, action type, immutable action, background, icon foreground
 MODERN_APPS = (
-    ('internet', 'Internet', 'Multimedia', 'url', 'https://www.google.com/', '#147bea', '#ffffff'),
+    ('internet', 'Internet', 'Multimedia', 'web', 'https://www.google.com/', '#147bea', '#ffffff'),
     ('youtube', 'YouTube', 'Multimedia', 'web', 'https://www.youtube.com/', '#f5f7fc', '#e51b26'),
     ('netflix', 'Netflix', 'Multimedia', 'web', 'https://www.netflix.com/', '#11131b', '#ef2637'),
     ('max', 'HBO Max', 'Multimedia', 'web', 'https://www.hbomax.com/', '#4032aa', '#ffffff'),
@@ -233,8 +233,14 @@ def modern_browser_command(url, which):
     u = urlsplit(url)
     if u.scheme != 'https' or not u.hostname or u.username or u.password:
         raise ValueError('Only HTTPS web applications are supported')
+    helper = which('tabletos-web')
+    if helper: return [helper, '--url', url]
+    # Compatibility only; the packaged image always installs tabletos-web.
+    firefox = which('firefox-esr') or which('firefox')
+    drm = u.hostname.lower() in ('www.netflix.com','www.primevideo.com','www.hbomax.com','www.max.com','open.spotify.com')
+    if drm and firefox: return [firefox, '--new-window', url]
     browser = which('chromium') or which('chromium-browser')
-    return [browser, '--disable-background-mode', '--app=' + url] if browser else None
+    return [browser, '--disable-background-mode', '--app=' + url] if browser else ([firefox, '--new-window', url] if firefox else None)
 
 
 def modern_network_status(sys_net):
@@ -288,6 +294,8 @@ def modern_save_theme(name):
 
 
 def modern_app_list(window):
+    if getattr(window,'modern_list_open',False): return
+    window.modern_list_open = True
     d = Gtk.Dialog(title='Zainstalowane aplikacje', transient_for=window, flags=0)
     d.set_default_size(620, 480); d.add_button('Zamknij', Gtk.ResponseType.CLOSE)
     scroll = Gtk.ScrolledWindow(); scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -300,7 +308,11 @@ def modern_app_list(window):
             except GLib.Error as err: modern_error(window, str(err))
         b.connect('clicked', go); box.add(b)
     scroll.add(box); d.get_content_area().pack_start(scroll, True, True, 6)
-    d.show_all(); d.run(); d.destroy()
+    d.modern_edge = modern_install_edge_drag(d.get_content_area(), lambda action: d.response(Gtk.ResponseType.CLOSE), ('back',))
+    d.show_all()
+    try: d.run()
+    finally:
+        d.destroy(); window.modern_list_open = False
 
 
 def modern_error(window, text):
@@ -319,9 +331,15 @@ def modern_launch(window, app_id):
     elif kind == 'web':
         try:
             cmd = modern_browser_command(value, shutil.which)
-            if cmd: subprocess.Popen(cmd)
-            else: launch(window, value)
-        except (OSError, ValueError) as err: modern_error(window, str(err))
+            if not cmd: raise RuntimeError('No browser available')
+            child = Gio.Subprocess.new(cmd, Gio.SubprocessFlags.NONE)
+            def completed(proc, result):
+                try: proc.wait_check_finish(result)
+                except GLib.Error:
+                    folder = Path(os.environ.get('XDG_STATE_HOME', str(Path.home()/'.local/state'))) / 'tabletos' / 'web'
+                    if window.get_visible(): modern_error(window, 'Browser startup failed. Logs: '+str(folder))
+            child.wait_check_async(None, completed)
+        except (GLib.Error, OSError, ValueError, RuntimeError) as err: modern_error(window, str(err))
     elif kind == 'files': launch(window, ('xdg-open', GLib.get_home_dir()))
     elif kind == 'movies': launch(window, ('xdg-open', GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_VIDEOS) or GLib.get_home_dir()))
     elif kind == 'panel': launch(window, ('panel', value))
@@ -377,6 +395,41 @@ def modern_ready_marker(window, theme, metrics):
             except (OSError, IndexError): pass
         window.connect('destroy', cleanup)
     except OSError as err: print('Modern UI readiness marker:', err, file=sys.stderr)
+
+
+def modern_edge_action(x, y, dx, dy, width, height):
+    # Edge-only single-finger navigation. Ordinary vertical scrolling and
+    # horizontal category swipes are unchanged; diagonal gestures are ignored.
+    if width <= 0 or height <= 0: return None
+    if y >= height-85 and dy <= -75 and abs(dy) >= 1.5*abs(dx): return 'menu'
+    if x >= width-65 and dx <= -75 and abs(dx) >= 1.5*abs(dy): return 'back'
+    return None
+
+
+def modern_install_edge_drag(widget, callback, allowed=('menu','back')):
+    drag = Gtk.GestureDrag.new(widget)
+    drag.set_touch_only(True)
+    drag.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+    start = [None]
+    def begin(gesture,x,y):
+        w,h=widget.get_allocated_width(),widget.get_allocated_height()
+        start[0]=(x,y,w,h)
+        if not (('menu' in allowed and y>=h-85) or ('back' in allowed and x>=w-65)):
+            start[0]=None; gesture.set_state(Gtk.EventSequenceState.DENIED)
+    def action(dx,dy):
+        if start[0] is None: return None
+        x,y,w,h=start[0]
+        a=modern_edge_action(x,y,dx,dy,w,h)
+        return a if a in allowed else None
+    def update(gesture,dx,dy):
+        if action(dx,dy): gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+    def end(gesture,dx,dy):
+        a=action(dx,dy); start[0]=None
+        if a:
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+            callback(a)
+    drag.connect('drag-begin',begin); drag.connect('drag-update',update); drag.connect('drag-end',end)
+    return drag
 
 
 def modern_swipe_category(index, dx, dy, count):
@@ -463,6 +516,7 @@ def create_modern_window():
     mode_row.pack_end(mode_chooser,False,False,0); options.pack_start(mode_row,False,False,0)
     mode_status=modern_label('Auto • oczekiwanie na wykrycie','muted');options.pack_start(mode_status,False,False,0)
     rotation=Gtk.Button(label='Blokuj / odblokuj obrót');rotation.connect('clicked',lambda *_:mode_command('--toggle-rotation'));options.pack_start(rotation,False,False,0)
+    flip=Gtk.Button(label='Obróć ekran laptopa o 180°');flip.connect('clicked',lambda *_:mode_command('--flip-landscape'));options.pack_start(flip,False,False,0)
     osk=Gtk.Button(label='Pokaż klawiaturę');osk.connect('clicked',lambda *_:(pop.popdown(),mode_command('--keyboard','show')));options.pack_start(osk,False,False,0)
     hide_osk=Gtk.Button(label='Ukryj klawiaturę');hide_osk.connect('clicked',lambda *_:mode_command('--keyboard','hide'));options.pack_start(hide_osk,False,False,0)
     classic_diag=Gtk.Button(label='Klasyczna diagnostyka');classic_diag.connect('clicked',lambda *_:(pop.popdown(),diagnostics(window)));options.pack_start(classic_diag,False,False,0)
@@ -578,12 +632,15 @@ def create_modern_window():
     header.pack_start(category_badge)
     category.connect('changed',lambda *_:category_badge.set_text((category.get_active_text() or 'Wszystkie')))
     swipe=Gtk.GestureDrag.new(grid);swipe.set_touch_only(True);swipe.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+    def category_gesture(gesture):
+        ok,x,y=gesture.get_start_point()
+        return ok and x < grid.get_allocated_width()-65
     def claim_drag(gesture,dx,dy):
-        if abs(dx)>=70 and abs(dx)>=abs(dy)*1.6:gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        if category_gesture(gesture) and abs(dx)>=70 and abs(dx)>=abs(dy)*1.6:gesture.set_state(Gtk.EventSequenceState.CLAIMED)
     swipe.connect('drag-update',claim_drag)
     def finish_drag(gesture,dx,dy):
         index=category.get_active();next_index=modern_swipe_category(index,dx,dy,len(MODERN_CATEGORIES))
-        if next_index!=index:
+        if next_index!=index and category_gesture(gesture):
             gesture.set_state(Gtk.EventSequenceState.CLAIMED);category.set_active(next_index)
     swipe.connect('drag-end',finish_drag);window.modern_swipe=swipe
     dock = modern_box(False, 8, 'modern-dock'); dock.set_halign(Gtk.Align.CENTER)
@@ -617,7 +674,7 @@ def create_modern_window():
         value, bar = metrics[key]; value.set_text(text); bar.set_fraction(fraction)
     def refresh():
         now = datetime.datetime.now(); clock.set_text(now.strftime('%H:%M')); date.set_text(modern_date_label(now))
-        mem, battery = system_status(); status.set_text('TabletOS '+modern_image_version()+' · Aurora 3')
+        mem, battery = system_status(); status.set_text('TabletOS '+modern_image_version()+' · Aurora 3.1')
         current_mode=modern_mode_state()
         if current_mode:
             requested=current_mode.get('requested','auto');effective=current_mode.get('effective','unknown')
@@ -657,6 +714,16 @@ def create_modern_window():
         grid.set_max_children_per_line(6 if wide else (4 if narrow else 5))
         # Portrait keeps clock and live performance, with more room for touch tiles.
         storage.set_visible(not narrow); connection.set_visible(not narrow)
+    def edge_navigation(action):
+        if action == 'menu':
+            def open_list():
+                if window.get_visible(): modern_app_list(window)
+                return False
+            GLib.idle_add(open_list)
+        elif pop.get_visible(): pop.popdown()
+        elif search_button.get_active(): search_button.set_active(False)
+        elif category.get_active()!=0: category.set_active(0)
+    window.modern_edge = modern_install_edge_drag(page, edge_navigation)
     window.add(page); window.connect('size-allocate', adapt)
     window.modern_widgets = (grid, dock, chooser, cache, search, category, css_errors, rings)
     window.modern_layout = lambda: modern_layout_metrics(window,grid,scroll,dock_scroll)

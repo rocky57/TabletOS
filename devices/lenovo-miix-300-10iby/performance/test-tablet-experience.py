@@ -35,6 +35,16 @@ class TabletExperience(unittest.TestCase):
         self.assertIsNone(M.landscape_transform('eDP-1 panel\n  Enabled: yes\n  1280x800 px (current)\n  Transform: normal'))
         self.assertIsNone(M.landscape_transform('HDMI-A-1\n  Enabled: yes\n  800x1280 px (current)\n  Transform: normal'))
         self.assertIsNone(M.landscape_transform('DSI-1 panel\n  Enabled: yes\n  800x1280 px (current)\n  Transform: normal\nHDMI-A-1\n  Enabled: yes'))
+    # AURORA_31_TESTS
+    def test_landscape_correction_and_reverse(self):
+        native='DSI-1 panel\n  Enabled: yes\n  1280x800 px (current)\n  Transform: '
+        self.assertEqual(M.landscape_transform(native+'180'),('DSI-1','normal'))
+        self.assertEqual(M.landscape_transform(native+'normal',True),('DSI-1','180'))
+        self.assertIsNone(M.landscape_transform(native+'180',True))
+        portrait=native.replace('1280x800','800x1280')
+        self.assertEqual(M.landscape_transform(portrait+'270'),('DSI-1','90'))
+        self.assertEqual(M.landscape_transform(portrait+'90',True),('DSI-1','270'))
+        self.assertIsNone(M.landscape_transform(portrait+'270',True))
     def test_setting_readback_and_failure(self):
         with patch.object(M,'command',side_effect=[(0,'false'),(0,''),(0,'true')]) as c:
             self.assertEqual(M.set_bool(M.ROT,True),(True,'true'));self.assertEqual(c.call_count,3)

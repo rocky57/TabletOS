@@ -1,9 +1,78 @@
 #!/bin/sh
-set -eu
-case "${1:-}" in
-  youtube) exec chromium --app=https://www.youtube.com/ ;;
-  spotify) exec chromium --app=https://open.spotify.com/ ;;
-  netflix) exec firefox-esr https://www.netflix.com/ ;;
-  browser) exec chromium ;;
-  *) echo 'Usage: tabletos-web youtube|spotify|netflix|browser' >&2; exit 2 ;;
-esac
+# AURORA_31_BROWSER_RECOVERY
+# Keep the existing desktop/OTA entrypoint; Python handles argv and bounded startup checks.
+exec python3 - "$@" <<'WEBPY'
+import json, os, shutil, subprocess, sys, tempfile, time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+SITES = {
+    'youtube':'https://www.youtube.com/', 'netflix':'https://www.netflix.com/',
+    'prime':'https://www.primevideo.com/', 'max':'https://www.hbomax.com/',
+    'spotify':'https://open.spotify.com/', 'browser':'https://www.google.com/',
+}
+DRM = {'www.netflix.com','netflix.com','www.primevideo.com','primevideo.com',
+       'www.hbomax.com','hbomax.com','www.max.com','max.com','open.spotify.com'}
+
+def candidates(url):
+    host=urlsplit(url).hostname.lower()
+    firefox=shutil.which('firefox-esr') or shutil.which('firefox')
+    chromium=shutil.which('chromium') or shutil.which('chromium-browser')
+    wayland=bool(os.environ.get('WAYLAND_DISPLAY'))
+    x11=bool(os.environ.get('DISPLAY'))
+    engines=(('firefox',firefox),('chromium',chromium)) if host in DRM else (('chromium',chromium),('firefox',firefox))
+    for engine, executable in engines:
+        if not executable: continue
+        for backend in (['wayland'] if wayland else [])+(['x11'] if x11 else [])+(['auto'] if not wayland and not x11 else []):
+            env={}
+            if engine=='firefox':
+                argv=[executable,'--new-window',url]
+                if backend!='auto':
+                    env={'MOZ_ENABLE_WAYLAND':'1' if backend=='wayland' else '0','GDK_BACKEND':backend}
+            else:
+                argv=[executable,'--disable-background-mode']
+                if backend!='auto': argv+=['--ozone-platform='+backend]
+                # Keep normal browser navigation for Internet and app windows for sites.
+                argv += [url] if url==SITES['browser'] else ['--app='+url]
+            yield {'engine':engine,'backend':backend,'argv':argv,'env':env}
+
+def main(args):
+    plan=bool(args and args[0]=='--plan')
+    if plan: args=args[1:]
+    if len(args)==1 and args[0] in SITES: url=SITES[args[0]]
+    elif len(args)==2 and args[0]=='--url': url=args[1]
+    else: raise ValueError('Usage: tabletos-web [--plan] youtube|netflix|prime|max|spotify|browser or --url HTTPS_URL')
+    u=urlsplit(url)
+    if u.scheme!='https' or not u.hostname or u.username or u.password or any(ord(c)<32 for c in url):
+        raise ValueError('Only HTTPS URLs without embedded credentials are supported')
+    options=list(candidates(url))
+    if plan:
+        print(json.dumps(options)); return 0 if options else 2
+    if not options: raise RuntimeError('No installed Chromium or Firefox ESR')
+    state=Path(os.environ.get('XDG_STATE_HOME',str(Path.home()/'.local/state')))/'tabletos'/'web'
+    state.mkdir(parents=True,exist_ok=True,mode=0o700)
+    fd, name=tempfile.mkstemp(prefix='startup-',suffix='.log',dir=state)
+    print('Browser startup log:',name,flush=True)
+    # Do not keep a launcher process or a browser pipe alive indefinitely.
+    # Child output is retained in a private local log; no telemetry/upload.
+    with os.fdopen(fd,'wb',buffering=0) as log:
+        for opt in options:
+            log.write((opt['engine']+' '+opt['backend']+' host='+u.hostname+'\n').encode())
+            try:
+                proc=subprocess.Popen(opt['argv'],env={**os.environ,**opt['env']},stdin=subprocess.DEVNULL,
+                                      stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+            except OSError as exc:
+                log.write((str(exc)+'\n').encode()); continue
+            try:
+                rc=proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                log.write(b'Browser running after startup window (not a playback test).\n'); return 0
+            log.write(('Exit '+str(rc)+'\n').encode())
+            if rc==0: return 0  # existing browser may have received the URL
+        log.write(b'All startup attempts failed.\n')
+    return 1
+
+try: sys.exit(main(sys.argv[1:]))
+except (ValueError,RuntimeError,OSError) as exc:
+    print('tabletos-web:',exc,file=sys.stderr); sys.exit(2)
+WEBPY

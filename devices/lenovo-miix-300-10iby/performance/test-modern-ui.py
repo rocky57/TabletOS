@@ -78,6 +78,32 @@ class ModernUI(unittest.TestCase):
         self.assertEqual({a[0] for a in UI.MODERN_APPS if a[2]=='Google'},ids)
         for k in ids:
             app=UI.MODERN_BY_ID[k];self.assertEqual(app[3],'web');self.assertTrue(urlsplit(app[4]).hostname.endswith('.google.com'))
+    # AURORA_31_TESTS
+    def test_browser_helper_and_drm_fallback(self):
+        def installed(name): return '/usr/bin/'+name if name in ('tabletos-web','chromium','firefox-esr') else None
+        self.assertEqual(UI.modern_browser_command('https://www.netflix.com/',installed),['/usr/bin/tabletos-web','--url','https://www.netflix.com/'])
+        def legacy(name): return '/usr/bin/'+name if name in ('chromium','firefox-esr') else None
+        self.assertEqual(UI.modern_browser_command('https://www.netflix.com/',legacy),['/usr/bin/firefox-esr','--new-window','https://www.netflix.com/'])
+
+    def test_browser_helper_plans_without_launching(self):
+        import json, os, subprocess
+        with tempfile.TemporaryDirectory() as d:
+            for name in ('chromium','firefox-esr'):
+                f=pathlib.Path(d)/name; f.write_text('#!/bin/sh\nexit 88\n'); f.chmod(0o755)
+            env={**os.environ,'PATH':d+os.pathsep+os.environ['PATH'],'WAYLAND_DISPLAY':'wayland-test','DISPLAY':':99'}
+            for name,engine in (('youtube','chromium'),('netflix','firefox'),('prime','firefox'),('max','firefox')):
+                raw=subprocess.check_output(['bash',str(ROOT/'common/system/tabletos-web'),'--plan',name],env=env,text=True)
+                plan=json.loads(raw); self.assertEqual(plan[0]['engine'],engine); self.assertEqual(plan[0]['backend'],'wayland')
+                self.assertIn('x11',[x['backend'] for x in plan]); self.assertNotIn('--no-sandbox',str(plan))
+
+    def test_edge_gestures(self):
+        a=UI.modern_edge_action
+        self.assertEqual(a(400,760,10,-100,1280,800),'menu')
+        self.assertEqual(a(1250,350,-120,10,1280,800),'back')
+        self.assertIsNone(a(600,400,0,-140,1280,800))
+        self.assertIsNone(a(1250,350,-110,100,1280,800))
+        self.assertIsNone(a(1250,350,-40,0,1280,800))
+
     def test_browser_shared_profile_no_security_bypass(self):
         def which(name):return '/usr/bin/chromium' if name=='chromium' else None
         for app in UI.MODERN_APPS:

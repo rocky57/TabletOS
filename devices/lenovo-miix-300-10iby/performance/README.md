@@ -296,3 +296,23 @@ VA-API, touch, dock or sensor functionality. EGL/GL client evidence does not
 prove the compositor or Chromium uses the same driver. GPU hangs are still
 possible with a faulty driver. The existing mandatory boot and screenshot gates
 are retained. Health Check does not run permanently or collect private data.
+
+### Aurora 3.1 — physical tablet usability
+
+- Swipe up from the bottom strip of the Aurora home to open the installed-app
+  menu. Swipe left from the right edge to dismiss that menu or reset home filters.
+  Normal grid swipes and native Phosh overview gestures are preserved. This is
+  not a system-wide Back key; other Wayland applications control their gestures.
+- Web tiles use the existing `tabletos-web` command. Chromium Wayland is preferred
+  for YouTube and ordinary web apps; Firefox ESR for Netflix, Prime, HBO Max and
+  Spotify. Early startup errors try installed alternative backends/browsers.
+  Logs are local under `~/.local/state/tabletos/web/` (or `$XDG_STATE_HOME`).
+  An accepted launch is not a successful video playback test. Enable DRM in
+  Firefox and allow its official Widevine download; subscriptions, provider
+  support, codec availability and physical playback need a real-device test.
+- Laptop mode reconciles the internal screen after late output discovery. A
+  180-degree correction can be saved using the launcher menu, in Laptop mode.
+  Tablet mode still follows the accelerometer. Boot firmware/GRUB orientation,
+  external monitors, lockscreen security and the kernel are not modified.
+- Image version stays 0.6.6; build number and Aurora 3.1 distinguish this userspace
+  revision. Existing kernel cache inputs and strict QEMU gates are unchanged.
