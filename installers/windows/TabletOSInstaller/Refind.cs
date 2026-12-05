@@ -92,13 +92,51 @@ static class Refind {
                 EfiCommit.VerifyFinal(target,alias,conf,specs,expected);
                 log("COMMITTED FILES VERIFIED after EFI remount (kernel, initrd, original GRUB, alias, config).");
             }
+            // Replacement uses a Windows-volume transaction, not a second full EFI kit.
+            // A resumable staged transaction takes precedence; finish it first, then
+            // use Add / Repair again to archive older committed slots.
+            if(plan.WasPresent&&stage==null&&stagedAlias==null&&Directory.Exists(parent)&&Directory.EnumerateDirectories(parent).Any(x=>!Path.GetFileName(x).StartsWith(".stage-",StringComparison.OrdinalIgnoreCase)&&!Path.GetFileName(x).Equals(p.M.Slot,StringComparison.OrdinalIgnoreCase))){
+                string FirmwareReferences()=>EfiReplacement.OtherReferences(efi,conf,Shell.Run(Shell.SystemExe("bcdedit.exe"),new[]{"/enum","firmware"}));
+                EfiReplacement.Plan? replacement=null;
+                try{replacement=EfiReplacement.Discover(efi,p.M.Slot,espGuid,old,FirmwareReferences(),log);}
+                catch(Exception ex) when(ex is IOException or InvalidDataException or UnauthorizedAccessException){log("Automatic replacement unavailable; no committed slot removed: "+ex.Message);}
+                if(replacement!=null){
+                    var incoming=EfiReplacement.Incoming(p.M.Slot,specs);
+                    string windowsRoot=Path.GetPathRoot(Environment.SystemDirectory)!;
+                    string archive=Path.Combine(windowsRoot,"TabletOS-Replacement-"+StageRecovery.Stamp());
+                    long backupBytes=checked(replacement.Bytes+incoming.Sum(x=>x.Spec.Size)+4L*1048576);
+                    Checks.Require(free+replacement.Bytes>=required,$"Not enough projected ESP space: free {free/1048576.0:F2} MiB + recognized old files {replacement.Bytes/1048576.0:F2} MiB; need {required/1048576.0:F2} MiB. No committed files removed.");
+                    Checks.Require(new DriveInfo(windowsRoot).AvailableFreeSpace>=backupBytes,"Not enough Windows space for verified old and new boot-kit backup. No committed files removed.");
+                    string list=string.Join("\n",replacement.Slots.Select(x=>x));
+                    log($"Replace existing TabletOS boot: free {free/1048576.0:F2} MiB, reclaimable {replacement.Bytes/1048576.0:F2} MiB, required {required/1048576.0:F2} MiB. Backup: {archive}");
+                    if(!confirm($"Replace existing TabletOS boot?\n\nNew slot: {p.M.Slot}\nArchive and remove {replacement.Slots.Length} verified obsolete slot(s):\n{list}\n\nEFI free: {free/1048576.0:F2} MiB; reclaimable file bytes: {replacement.Bytes/1048576.0:F2} MiB; need: {required/1048576.0:F2} MiB.\nVerified backup on Windows: {archive}\n\nWindows, Ubuntu and custom/unknown entries stay untouched. Old TabletOS SD cards will need their matching boot kit reinstalled. Keep a working old SD and ZIP. Do not disconnect power. Continue?")){log("Replacement declined. No EFI files changed.");return;}
+                    void ValidateReplacement(){
+                        Shell.Recheck(selected);card.CheckRootIdentity(p, log);
+                        var identity=Inspect(letter,selected,log);Checks.Require(identity.Extent==extent&&identity.Windows==windows&&identity.EspGuid==espGuid,"EFI identity changed; no replacement");
+                        Checks.Require(LockedDisk.WindowsVolumeExtent()==windows&&EfiCommit.ReadConfig(conf).SequenceEqual(old),"Windows volume or original config changed; no replacement");
+                        if(exists)EfiCommit.VerifyKit(target,specs);else Checks.Require(!Directory.Exists(target)&&!File.Exists(target),"New slot appeared; no replacement");
+                        if(aliasExists)EfiCommit.VerifyAlias(alias,specs["grubia32.efi"]);else Checks.Require(!File.Exists(alias)&&!Directory.Exists(alias),"New alias appeared; no replacement");
+                        var refreshed=EfiReplacement.Discover(efi,p.M.Slot,espGuid,old,FirmwareReferences(),log);
+                        Checks.Require(refreshed!=null&&refreshed.Slots.SequenceEqual(replacement.Slots)&&refreshed.Old.SequenceEqual(replacement.Old)&&refreshed.Final.SequenceEqual(replacement.Final),"Old boot slots or their references changed; no replacement");
+                    }
+                    void RemountReplacement(){
+                        if(mounted){LockedDisk.FlushMountedEsp(letter,extent,log);Shell.Run(mountvol,new[]{letter+":","/d"});mounted=false;}
+                        Shell.Run(mountvol,new[]{letter+":","/s"});mounted=true;
+                        var reopened=Inspect(letter,selected,log);Checks.Require(reopened.Extent==extent&&reopened.Windows==windows&&reopened.EspGuid==espGuid,"EFI identity changed after remount; do not boot TabletOS");
+                    }
+                    ValidateReplacement();OperationCancel.Check();Checks.Require(!Directory.Exists(archive)&&!File.Exists(archive),"Windows archive already exists");Directory.CreateDirectory(archive);
+                    EfiReplacement.PrepareIncoming(p,archive,incoming);
+                    EfiReplacement.Commit(efi,conf,replacement,incoming,archive,required,()=>new DriveInfo(mount).AvailableFreeSpace,ValidateReplacement,RemountReplacement,log);
+                    log($"ESP free after replacement: {new DriveInfo(mount).AvailableFreeSpace/1048576.0:F2} MiB. Previous boot kits archived at {archive}. Select the new TabletOS boot entry with the matching SD.");return;
+                }
+            }else if(stage!=null||stagedAlias!=null)log("Matching pending transaction retained. Finish recovery first; run Add / Repair again to archive older committed slots.");
             if(alreadyInstalled){OperationCancel.Check();using(OperationCancel.FinishSafely())ReopenAndVerify(next);log("Boot slot already installed and verified. Select TabletOS Miix (repair ...) in rEFInd. No file changes.");return;}
             if(free<required){
                 log("Not enough free ESP space. Checking abandoned staging directories only.");
                 Checks.Require(stage==null&&stagedAlias==null&&plan.WasPresent,"A verified pending transaction or missing config must be preserved; cannot clean it for space. Free space separately.");
                 RecoverMounted(letter,selected,extent,windows,espGuid,old,log,confirm);
                 free=new DriveInfo(mount).AvailableFreeSpace;
-                Checks.Require(free>=required,$"Not enough free ESP space: {free/1048576.0:F2} MiB available, {required/1048576.0:F2} MiB required. No committed slots or TOSBOOT aliases deleted. See recovery log.");
+                Checks.Require(free>=required,$"Not enough free ESP space: {free/1048576.0:F2} MiB available, {required/1048576.0:F2} MiB required. No eligible committed slots or TOSBOOT aliases could be safely replaced. See recovery log.");
             }
             if(!confirm($"Miix internal EFI: {letter}:\nRoot UUID: {p.M.RootUuid}\nFree: {free/1048576} MiB; needed: {required/1048576} MiB with reserve.\nReuse staged kit: {stage!=null}; reuse staged loader: {stagedAlias!=null}; restore missing config: {!plan.WasPresent}.\nRoot UUID checked, full SD contents not reverified.\nClose all other TabletOS installers. Use only a successfully written matching card.\nRecover/add TabletOS only; preserve Windows and Ubuntu?")){log("Boot installation cancelled; no additional EFI changes. See log for any completed recovery.");return;}
             Shell.Recheck(selected);card.CheckRootIdentity(p,log);

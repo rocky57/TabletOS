@@ -114,7 +114,7 @@ static class StageRecovery {
             log($"Duplicate content: {group.Count()} copies, {group.Key.Bytes/1048576.0:F2} MiB each; SHA256={group.Key.Hash} (report only)");
             foreach(var file in group)log("  "+file.Path);
         }
-        log($"Known TabletOS files: {files.Count}; total logical bytes {files.Sum(x=>x.Bytes)}. Committed slots and TOSBOOT aliases are not cleanup candidates.");
+        log($"Known TabletOS files: {files.Count}; total logical bytes {files.Sum(x=>x.Bytes)}. Committed slots and TOSBOOT aliases are not stage-recovery candidates; Add / Repair can replace verified obsolete kits after confirmation.");
     }
     internal static void SelfTest(Action<bool,string> test){
         string tmp=Path.Combine(Path.GetTempPath(),"tabletos-recovery-test-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(tmp);

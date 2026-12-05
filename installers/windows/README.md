@@ -232,3 +232,42 @@ required. All physical disk and EFI checks are unchanged.
 
 ### Run the same package in QEMU
 Open/download a package once, then use **Run in QEMU** in a non-elevated installer. Python 3.9+ and QEMU must be installed. The EXE embeds the same Virtual Lab Python source used in CI; no separate checkout or Python script download is required. Optional custom QEMU directory. VM writes a temporary QCOW2 overlay only; Cancel / Stop terminates the VM process tree and may leave temporary files on forced cancellation. The image is unchanged. Diagnostics in `%LOCALAPPDATA%/TabletOS/VM-results`. Reopen as administrator only for SD/EFI operations.
+
+
+## Windows Manager 0.5.13: replace existing TabletOS boot kit
+
+On the physical Miix, use **Write SD** and then **Add / Repair TabletOS Boot**
+with the SAME verified package and card. Existing rEFInd, Windows and Ubuntu
+are retained. The installer will offer **Replace existing TabletOS boot?**
+when it can identify obsolete complete installer-generated boot kits. It
+validates the old slot name against the SHA256 of kernel and initramfs,
+checks the GRUB hash and PE32 IA32 header and verifies known TOSBOOT copies.
+It removes only exact generated rEFInd stanzas for those slots; custom,
+modified, unknown, colliding or externally referenced slots/aliases stay.
+EFI configuration files and firmware entries are inspected for references.
+An include directive or failed inspection disables automatic replacement.
+Recover EFI space remains stage-only. A verified pending stage takes
+precedence: finish that transaction first and run Add / Repair once more.
+
+The confirmation shows current free space, reclaimable logical bytes and
+required space including reserve. Both new and old files plus original,
+interim and final configs are saved and SHA256-checked on the running Windows
+volume in `C:\TabletOS-Replacement-<stamp>` (drive may differ). No deletion
+until the backup and disk/card identity checks pass. Cancel is available
+before commit; during deletion/copy/rollback it is deferred. After freeing
+space, the installer measures actual free space again, copies the new kit,
+writes refind.conf last, flushes and remounts the ESP, and verifies all
+new files and removal of the archived paths. A normal exception triggers
+rollback from the Windows backup; on success, the old files are archived,
+not retained on the ESP. Unknown files may mean more than one kit remains.
+
+If you want to return to an earlier release, select its original ZIP and
+matching old SD, then use Add / Repair to replace the current boot kit.
+The archived directory includes `transaction.json`, `old/`, `new/` and
+config backups for manual recovery. A sudden power failure is not atomic;
+if `committed.txt` or `rolled-back.txt` is absent after an interrupted
+operation, do not boot TabletOS until you have verified/recovered EFI.
+Do not manually delete the archives until the new build boots. No changes
+to the SD during EFI replacement, no NVRAM writes, and no partition resize.
+Packaged self-tests exercise success and rollback in temporary directories;
+physical FAT32/SD operation still requires testing.

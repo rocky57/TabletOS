@@ -45,8 +45,8 @@ class ManifestTests(unittest.TestCase):
             self.assertIn(x,p)
     def test_installer_version_and_publication(self):
         workflow=(R/'.github/workflows/build-windows-installer.yml').read_text();program=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text();project=(R/'installers/windows/TabletOSInstaller/TabletOSInstaller.csproj').read_text()
-        self.assertIn('<Version>0.5.12</Version>',project);self.assertIn('Installer 0.5.12',program)
-        self.assertIn('installer-v0.5.12-',workflow);self.assertIn('TabletOS-Installer-v0.5.12-win-$arch.exe',workflow)
+        self.assertIn('<Version>0.5.13</Version>',project);self.assertIn('Installer 0.5.13',program)
+        self.assertIn('installer-v0.5.13-',workflow);self.assertIn('TabletOS-Installer-v0.5.13-win-$arch.exe',workflow)
         self.assertIn('needs: windows',workflow)
     def test_internal_emmc_reported_as_sd(self):
         storage=(R/'installers/windows/TabletOSInstaller/Storage.cs').read_text();program=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text();refind=(R/'installers/windows/TabletOSInstaller/Refind.cs').read_text()
@@ -200,4 +200,27 @@ class ManifestTests(unittest.TestCase):
         for item in ('if(Shell.Admin)','GetManifestResourceStream("TabletOS.VirtualLab.py")','si.ArgumentList.Add(path)','child.Kill(true)','WaitForExitAsync(OperationCancel.Token)'):
             self.assertIn(item,method)
         self.assertNotIn('LockedDisk',method);self.assertNotIn('Refind.Install',method)
+    def test_replace_old_boot_transaction_order(self):
+        c=R/'installers/windows/TabletOSInstaller';r=(c/'Refind.cs').read_text();e=(c/'EfiReplacement.cs').read_text()
+        for token in ('Replace existing TabletOS boot?', 'EfiReplacement.PrepareIncoming(p,archive,incoming)', 'EfiReplacement.Commit(efi,conf,replacement', 'free+replacement.Bytes>=required', 'LockedDisk.WindowsVolumeExtent()==windows', 'refreshed.Old.SequenceEqual(replacement.Old)'):
+            self.assertIn(token,r)
+        commit=e[e.index('internal static void Commit('):e.index('internal static Entry[] Incoming(')]
+        self.assertLess(commit.index('WriteNew(Path.Combine(backup,"transaction.json")'),commit.index('revalidate();'))
+        self.assertLess(commit.index('revalidate();'),commit.index('File.Delete(At(efi,e.Relative))'))
+        self.assertLess(commit.index('VerifyEntries(oldRoot,plan.Old)'),commit.index('File.Delete(At(efi,e.Relative))'))
+        self.assertLess(commit.index('File.Delete(At(efi,e.Relative))'),commit.index('Actual free space insufficient'))
+        self.assertLess(commit.index('VerifyEntries(efi,incoming);EfiCommit.WriteConfig(conf,plan.Final)'),commit.index('committed.txt'))
+        self.assertIn('plan.Old.All(e=>!Present(At(efi,e.Relative)))',commit)
+        self.assertIn('rolled-back.txt',commit)
+    def test_replace_ownership_and_references(self):
+        c=R/'installers/windows/TabletOSInstaller';e=(c/'EfiReplacement.cs').read_text();p=(c/'Program.cs').read_text()
+        for token in ('SlotPattern.IsMatch', 'Slot kernel/initrd fingerprint mismatch', 'Slot GRUB fingerprint mismatch', 'EfiCommit.VerifyKit(kit,specs)', 'EfiCommit.VerifyAlias(path', 'Modified managed boot entry', 'Custom or external boot reference', 'Unrecognized alias with matching GRUB bytes', 'FileAttributes.ReparsePoint', 'Short loader name collision', 'rEFInd include directive'):
+            self.assertIn(token,e)
+        self.assertIn('EfiReplacement.SelfTest(Test);',p)
+        for name in ('failure after deletion restores original files and config','failed final remount removes new kit and restores old files and config','external reference protects old kit and alias','unrecognized extra file protects old slot','external include blocks replacement','successful replacement keeps only current verified kit and Windows backup'):
+            self.assertIn(name,e)
+        commit=e[e.index('internal static void Commit('):e.index('internal static Entry[] Incoming(')]
+        self.assertNotIn('Directory.Delete(dir,true)',commit)
+        self.assertIn('DeleteCreated(At(efi,e.Relative)',commit)
+        self.assertIn('CheckRollbackConfig(conf,plan)',commit)
 if __name__=='__main__':unittest.main(verbosity=2)

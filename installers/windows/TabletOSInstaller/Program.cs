@@ -30,7 +30,7 @@ sealed class Installer : Form {
     Task cancelDispatch=Task.CompletedTask;
     bool busy,closeRequested;
     public Installer(){
-        Text="TabletOS Installer 0.5.12 - development preview";Width=900;Height=690;MinimumSize=new Size(700,570);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;Font=new Font("Segoe UI",10);
+        Text="TabletOS Installer 0.5.13 - development preview";Width=900;Height=690;MinimumSize=new Size(700,570);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;Font=new Font("Segoe UI",10);
         var root=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(12),ColumnCount=1,RowCount=4};root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.Percent,60));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.Percent,40));Controls.Add(root);
         var head=new Label{AutoSize=true,Text="TabletOS  /  Windows installer",Font=new Font("Segoe UI",18,FontStyle.Bold),Margin=new Padding(0,0,0,8)};root.Controls.Add(head,0,0);root.Controls.Add(tabs,0,1);var statusRow=new TableLayoutPanel{Dock=DockStyle.Fill,AutoSize=true,ColumnCount=2,RowCount=1};statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));state.MaximumSize=new Size(650,0);statusRow.Controls.Add(state,0,0);statusRow.Controls.Add(cancelOperation,1,0);root.Controls.Add(statusRow,0,2);cancelOperation.Click+=(_,_)=>RequestCancel(false);root.Controls.Add(log,0,3);
         var miix=new TabPage("Miix 300-10IBY");tabs.TabPages.Add(miix);var m=PanelFor(miix);
@@ -47,6 +47,7 @@ sealed class Installer : Form {
         Add(m,new Label{AutoSize=true,Text="2. Connect a SPARE microSD through a USB reader. Only eligible USB/SD disks appear."});
         Row(m,disks,Btn("Refresh disks",RefreshDisks));
         var buttons=new FlowLayoutPanel{AutoSize=true,Dock=DockStyle.Fill,WrapContents=true};buttons.Controls.Add(Btn("Verify package (optional)",ValidatePackage));buttons.Controls.Add(Btn("Check SD access",CheckAccess));buttons.Controls.Add(Btn("Check Miix EFI",CheckEfi));buttons.Controls.Add(Btn("Recover EFI space",RecoverEfi));buttons.Controls.Add(Btn("Export IMG for Rufus",ExportImage));buttons.Controls.Add(Btn("Write SD (verify during write)",Write));buttons.Controls.Add(Btn("Add / Repair TabletOS Boot",InstallRefind));Add(m,buttons);
+        Add(m,new Label{AutoSize=true,MaximumSize=new Size(760,0),Text="Add / Repair replaces verified older TabletOS boot kits after confirmation and saves them on the Windows drive. Recover EFI space remains stage-only. To return to an earlier build, select its matching ZIP and SD and use Add / Repair again."});
         Add(m,new Label{AutoSize=true,MaximumSize=new Size(760,0),Text="WARNING: writing destroys data on the selected card. Never select your Ubuntu card. Prepare SD on any PC; add the rEFInd entry only in Windows on your Miix, with the freshly written SD inserted. Do not format Linux partitions when Windows prompts."});
         var m10=new TabPage("M10 TB-X505F (diagnostics)");tabs.TabPages.Add(m10);var a=PanelFor(m10);
         Add(a,new Label{AutoSize=true,Text="Read-only diagnostics via official Android platform-tools. No unlock, flash or reboot."});
@@ -55,7 +56,7 @@ sealed class Installer : Form {
         Add(a,new Label{AutoSize=true,Text="ARM64 userspace/reference kernels are NOT flashable. Enable USB debugging and accept the device prompt for ADB."});
         Shown+=(_,_)=>RefreshReleases();
         FormClosing+=(_,e)=>{if(busy){e.Cancel=true;RequestCancel(true);}};
-        Append("Installer 0.5.12 | image format 0.4.0 (legacy + current builds) | "+(Environment.Is64BitProcess?"x64":"x86"));Append(Shell.Admin?"Administrator: yes":"Administrator: no. Restart with Run as administrator for disk/EFI operations.");Append("No physical device tests yet. Use a spare SD and back up your EFI first.");
+        Append("Installer 0.5.13 | image format 0.4.0 (legacy + current builds) | "+(Environment.Is64BitProcess?"x64":"x86"));Append(Shell.Admin?"Administrator: yes":"Administrator: no. Restart with Run as administrator for disk/EFI operations.");Append("No physical device tests yet. Use a spare SD and back up your EFI first.");
     }
     static TableLayoutPanel PanelFor(TabPage tab){var panel=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(10),ColumnCount=1,AutoScroll=true,AutoSize=true};panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));tab.Controls.Add(panel);return panel;}
     static Button Btn(string label,Action action){var b=new Button{Text=label,AutoSize=true,Margin=new Padding(3),Padding=new Padding(5,2,5,2)};b.Click+=(_,_)=>{try{action();}catch(Exception e){MessageBox.Show(e.Message,"TabletOS",MessageBoxButtons.OK,MessageBoxIcon.Error);}};return b;}
@@ -286,6 +287,7 @@ function Get-Disk { [CmdletBinding()]param([int]$Number) [pscustomobject]@{Numbe
         StageRecovery.SelfTest(Test);
         OperationCancel.SelfTest(Test);
         EfiCommit.SelfTest(Test);
+        EfiReplacement.SelfTest(Test);
         var emptyMap=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         Test(LockedDisk.CheckNativeMap(Array.Empty<string>(),emptyMap).Length==0,"blank card no native volumes");
         var mapped=new HashSet<string>(mockedPaths,StringComparer.OrdinalIgnoreCase);
