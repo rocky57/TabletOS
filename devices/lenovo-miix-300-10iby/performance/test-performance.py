@@ -107,7 +107,16 @@ k=${kernels[-1]}; v=${k#vmlinuz-}; [[ -f $root/boot/initrd.img-$v ]]
         self.assertIn('TABLETOS_GUI_DIAGNOSTICS_END',probe)
         self.assertIn('dpkg-query -W phosh phoc libgl1-mesa-dri',probe)
         w=(ROOT/'.github/workflows/build-miix-performance.yml').read_text()
-        self.assertIn('--cpu-model Westmere --vga virtio --require-gui',w)
+        self.assertIn('--cpu-model Westmere --vga std --require-gui',w)
+    def test_vm_display_probe_is_diagnostic(self):
+        probe=(HERE/'gui-probe.sh').read_text()
+        self.assertLess(probe.index('systemd-detect-virt --vm'),probe.index('grim -'))
+        for term in ('GSETTINGS_BACKEND=dconf', 'wlopm --on', 'TABLETOS_GUEST_PNG', 'VM idle configuration verified'):
+            self.assertIn(term,probe)
+        prepare=(HERE/'prepare-ci.py').read_text()
+        for pkg in ('dconf-gsettings-backend','wlopm','wlr-randr','grim'):
+            self.assertIn(pkg,prepare)
+
     def test_source_pinned(self):
         s=(HERE/'build-kernel.sh').read_text();self.assertIn('fa3ff5a9ce6f5ada4510bda0d8b891018a0be4b7',s);self.assertIn('FETCH_HEAD^{commit}',s);self.assertIn('KCFLAGS=-mtune=silvermont',s);self.assertNotIn('KCFLAGS=-march=native',s)
 

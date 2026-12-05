@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Disposable TabletOS VM on Windows/Linux (Python 3.9+, QEMU, IA32 OVMF)."""
 import argparse
+import base64
+import binascii
 import bz2
 from collections import Counter
 import ctypes
@@ -603,7 +605,7 @@ def drive_path(path):
 
 def vm_command(qemu, disk, code, vars_file, work, out, port, args):
     cpu = getattr(args, 'cpu_model', None) or ('Westmere' if args.accel == 'tcg' else 'host')
-    vga = getattr(args, 'vga', None) or ('virtio' if getattr(args, 'require_gui', False) else 'std')
+    vga = getattr(args, 'vga', None) or 'std'
     cmd = [qemu, '-machine', 'q35', '-accel', args.accel, '-cpu', cpu, '-smp', '4', '-m', '2048',
            '-drive', f'if=none,id=sd,format=qcow2,file={drive_path(disk)}', '-device', 'virtio-blk-pci,drive=sd,bootindex=1',
            '-vga', vga, '-device', 'qemu-xhci', '-device', 'usb-tablet', '-nic', 'none', '-monitor', 'none',
@@ -617,6 +619,29 @@ def vm_command(qemu, disk, code, vars_file, work, out, port, args):
     if args.headless:
         cmd += ['-display', 'none']
     return cmd
+
+
+def save_guest_capture(serial, out, report):
+    """Recover optional guest PNG; checksum and dimensions, never a GUI pass."""
+    pattern = r"^TABLETOS_GUEST_PNG ([0-9a-f]{64}) ([A-Za-z0-9+/=]{1,699052})\r?$"
+    matches = list(re.finditer(pattern, serial, re.M))
+    if not matches:
+        return
+    try:
+        match = matches[-1]
+        data = base64.b64decode(match[2], validate=True)
+        if not (33 <= len(data) <= 524288) or hashlib.sha256(data).hexdigest() != match[1]:
+            raise ValueError('guest PNG checksum or size mismatch')
+        if data[:16] != b'\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR' or not data.endswith(b'IEND\xaeB`\x82'):
+            raise ValueError('guest PNG header or end marker missing')
+        width, height = struct.unpack('>II', data[16:24])
+        if not (1 <= width <= 8192 and 1 <= height <= 8192 and width*height <= 16777216):
+            raise ValueError('guest PNG dimensions out of range')
+        (out/'guest-screen.png').write_bytes(data)
+        report['guest_screenshot_saved'] = True
+        report['guest_screenshot_size'] = [width, height]
+    except (ValueError, binascii.Error, OSError) as exc:
+        report['guest_screenshot_error'] = str(exc)
 
 
 def read_serial(out):
@@ -744,6 +769,7 @@ def run_vm(args, out, report):
                 report['kernel_seen'], report['boot_marker_seen'] = boot_status(serial, args.expect)
                 report['gui_marker_seen'] = gui_status(serial)
                 record_gui_diagnostics(report, serial)
+                save_guest_capture(serial, out, report)
 
 
 def main(argv=None):
@@ -763,7 +789,7 @@ def main(argv=None):
     p.add_argument('--require-gui', action='store_true', help='Require VM guest Phosh/Wayland/D-Bus marker and subsequent real framebuffer capture (v0.6.2+)')
     p.add_argument('--accel', choices=['tcg', 'kvm'], default='tcg', help='Portable TCG default; Linux KVM optional')
     p.add_argument('--cpu-model', choices=['Westmere', 'max', 'host'], help='Default: Westmere for TCG (no AVX), host for KVM; max is diagnostic only')
-    p.add_argument('--vga', choices=['std', 'virtio'], help='Override the virtual GPU; strict GUI mode defaults to virtio')
+    p.add_argument('--vga', choices=['std', 'virtio'], help='Override the virtual GPU; default std (Bochs), virtio for comparison')
     p.add_argument('--expect', help='Exact expected kernel; otherwise read image manifest (raw/local legacy default: '+KERNEL+')')
     a = p.parse_args(argv)
     if a.offline and a.image is None: p.error('--offline requires a local image')

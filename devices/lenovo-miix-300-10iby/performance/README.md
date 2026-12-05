@@ -218,3 +218,9 @@ retested using either diagnostic mode instead of triggering a manual rebuild.
 The existing automatic push build remains conservative and runs the full image
 and all gates for relevant changes, including Virtual Lab source changes.
 Stable/reference/Windows installer workflows are not modified by this patch.
+
+## Display output diagnostic (run 47439607480)
+The readiness marker passed while QEMU showed an inactive output. Use std VGA
+for the next GUI run, and keep the virtio override for comparison. Guest
+Wayland output diagnostics and optional screenshot are independent of QMP;
+publication still requires actual repeated nonblank QEMU framebuffer captures.

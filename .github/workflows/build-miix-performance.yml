@@ -201,7 +201,7 @@ jobs:
             --firmware /usr/share/OVMF/OVMF32_CODE_4M.fd \
             --vars /usr/share/OVMF/OVMF32_VARS_4M.fd \
             --offline --expect 6.12.120-tabletos-miix-p1 --work-dir "$RUNNER_TEMP/virtual-lab-work" \
-            --headless --cpu-model Westmere --vga virtio --require-gui --seconds 840 --after-boot 30 --output "$RUNNER_TEMP/virtual-lab"
+            --headless --cpu-model Westmere --vga std --require-gui --seconds 840 --after-boot 30 --output "$RUNNER_TEMP/virtual-lab"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -315,7 +315,7 @@ jobs:
           fi
           python3 tools/TabletOS-VirtualLab.py "${args[@]}" \
             --firmware /usr/share/OVMF/OVMF32_CODE_4M.fd --vars /usr/share/OVMF/OVMF32_VARS_4M.fd \
-            --headless --cpu-model Westmere --vga virtio --require-gui --seconds 840 --after-boot 30 \
+            --headless --cpu-model Westmere --vga std --require-gui --seconds 840 --after-boot 30 \
             --work-dir "$RUNNER_TEMP/virtual-lab-work" --output "$RUNNER_TEMP/virtual-lab"
       - name: Validate diagnostic artifact selection
         if: inputs.mode == 'test-artifact'
@@ -339,7 +339,7 @@ jobs:
           sha256sum -c SHA256SUMS
           python3 "$GITHUB_WORKSPACE/tools/TabletOS-VirtualLab.py" diagnostic.img.zst \
             --firmware /usr/share/OVMF/OVMF32_CODE_4M.fd --vars /usr/share/OVMF/OVMF32_VARS_4M.fd \
-            --offline --expect 6.12.120-tabletos-miix-p1 --headless --cpu-model Westmere --vga virtio \
+            --offline --expect 6.12.120-tabletos-miix-p1 --headless --cpu-model Westmere --vga std \
             --require-gui --seconds 840 --after-boot 30 --work-dir "$RUNNER_TEMP/virtual-lab-work" --output "$RUNNER_TEMP/virtual-lab"
       - uses: actions/upload-artifact@v4
         if: always()

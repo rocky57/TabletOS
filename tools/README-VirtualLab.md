@@ -123,7 +123,7 @@ until the final capture. No screenshot is simulated or generated in advance.
 
 Run portable tests without QEMU: `python3 tests/test-virtual-lab.py`.
 
-For v0.6.2 and newer: `python tools/TabletOS-VirtualLab.py --channel performance --require-gui --seconds 840`. The strict mode uses a virtio VGA adapter and waits for TABLETOS_GUI_OK before taking a post-GUI screenshot. Older images without the probe should be tested without --require-gui. A successful result is a guest readiness test plus a real screenshot, not a visual-layout assertion.
+For v0.6.2 and newer: `python tools/TabletOS-VirtualLab.py --channel performance --require-gui --seconds 840`. The strict mode uses a standard VGA (Bochs) adapter and waits for TABLETOS_GUI_OK before taking a post-GUI screenshot. Older images without the probe should be tested without --require-gui. A successful result is a guest readiness test plus a real screenshot, not a visual-layout assertion.
 
 For v0.6.3, the portable TCG CPU defaults to Westmere (no AVX); use
 `--cpu-model max` only to reproduce the previous emulator configuration.
@@ -139,5 +139,15 @@ rejects sparse/inactive output placeholders, and starts the short observation
 window only when there is actual frame content. The report contains
 `frame_signal`, `frame_usable` and `consecutive_gui_frames`. This is a conservative
 heuristic, not a visual verification of the full UI. The VM-only guest probe
-disables idle blanking and records display state; physical power settings are
+attempts to disable idle blanking and records display state; physical power settings are
 unchanged. Kernel cache keys and compilation are unchanged.
+
+### Display output regression (run 47439607480)
+
+The guest marker passed but the QEMU framebuffer was inactive. The default
+adapter is now std/Bochs, with virtio available via `--vga virtio`. The VM-only
+probe explicitly uses dconf, logs output state, requests output power on, and
+tries a second capture via Wayland/`grim`. If the serial transfer succeeds,
+`guest-screen.png` is an additional diagnostic; it does not bypass the QMP
+framebuffer gate. Both captures require visual inspection. Physical power
+policy and kernel cache inputs remain unchanged.

@@ -6,10 +6,10 @@ root=$(realpath "${1:?CI rootfs}")
 [[ $EUID == 0 && $root != / && -f $root/usr/share/tabletos/image-version && $(cat "$root/usr/share/tabletos/image-version") == 0.6.3 ]]
 run(){ chroot "$root" "$@"; }
 offline(){ run /usr/bin/systemctl --root=/ --no-reload "$@"; }
-for file in /usr/bin/gsettings /usr/bin/phosh-session /usr/bin/phoc /usr/libexec/phosh /usr/bin/gnome-session /usr/bin/chvt /usr/bin/wayland-info /usr/bin/busctl; do
+for file in /usr/bin/gsettings /usr/bin/phosh-session /usr/bin/phoc /usr/libexec/phosh /usr/bin/gnome-session /usr/bin/chvt /usr/bin/wayland-info /usr/bin/busctl /usr/bin/wlopm /usr/bin/wlr-randr /usr/bin/grim; do
   [[ -x $root$file ]] || { echo "Missing graphical dependency: $file" >&2; exit 1; }
 done
-for pkg in phosh-core libglib2.0-bin gsettings-desktop-schemas gnome-session-common libpam-systemd; do
+for pkg in phosh-core libglib2.0-bin gsettings-desktop-schemas gnome-session-common libpam-systemd dconf-gsettings-backend dconf-service; do
   [[ $(run dpkg-query -W -f='${db:Status-Status}' "$pkg") == installed ]]
 done
 run /usr/bin/env GSETTINGS_BACKEND=memory /usr/bin/gsettings get org.gnome.system.locale region

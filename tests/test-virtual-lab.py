@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Portable Virtual Lab tests: no QEMU, firmware, network or device writes."""
 import argparse
+import base64
 import bz2
 import contextlib
 import hashlib
@@ -32,6 +33,29 @@ class LabTests(unittest.TestCase):
         self.root = Path(tmp.name)
         self.work = self.root / 'work'
         self.work.mkdir()
+
+    def test_std_gpu_default_for_gui(self):
+        disk=self.root/'disk.img'; code=self.root/'code.fd'
+        cmd=LAB.vm_command('qemu', disk, code, None, self.work, self.root, 12345,
+                           argparse.Namespace(accel='tcg', headless=True, require_gui=True))
+        self.assertEqual(cmd[cmd.index('-vga')+1], 'std')
+
+    def test_guest_png_diagnostic(self):
+        ppm=self.root/'guest.ppm'; png=self.root/'fixture.png'
+        ppm.write_bytes(b'P6\n2 1\n255\n'+b'\x00'*3+b'\xff'*3)
+        LAB.ppm_to_png(ppm,png)
+        data=png.read_bytes()
+        line='TABLETOS_GUEST_PNG '+hashlib.sha256(data).hexdigest()+' '+base64.b64encode(data).decode()+'\r\n'
+        report={}
+        LAB.save_guest_capture(line,self.work,report)
+        self.assertEqual((self.work/'guest-screen.png').read_bytes(),data)
+        self.assertEqual(report['guest_screenshot_size'],[2,1])
+        self.assertNotIn('gui_ready',report)
+        (self.work/'guest-screen.png').unlink()
+        report={}
+        LAB.save_guest_capture(line.replace(hashlib.sha256(data).hexdigest(),'0'*64),self.work,report)
+        self.assertIn('guest_screenshot_error',report)
+        self.assertFalse((self.work/'guest-screen.png').exists())
 
     def test_exact_kernel_and_marker(self):
         good = 'Linux version ' + LAB.KERNEL + ' (gcc)\r\nTABLETOS_BOOT_OK\r\n'

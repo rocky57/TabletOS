@@ -31,7 +31,7 @@ v=${k#vmlinuz-}; [[ -f $root/boot/$k && -f $root/boot/initrd.img-$v ]]''')
     rootfs = root/'common/system/build-rootfs.sh'
     fs = rootfs.read_text()
     fs = replace_once(fs, 'phosh phoc greetd squeekboard',
-                      'phosh-core phosh phoc greetd squeekboard libglib2.0-bin gsettings-desktop-schemas gnome-session-common libpam-systemd kbd wayland-utils')
+                      'phosh-core phosh phoc greetd squeekboard libglib2.0-bin gsettings-desktop-schemas gnome-session-common libpam-systemd kbd wayland-utils dconf-gsettings-backend dconf-service wlopm wlr-randr grim')
     # Install after base service assertions and before cleaning the rootfs.
     fs = replace_once(fs, '# Assert the session entrypoints exist before publishing the rootfs.',
                       'bash "$repo/devices/lenovo-miix-300-10iby/performance/install-graphics.sh" "$root"\n# Assert the session entrypoints exist before publishing the rootfs.')

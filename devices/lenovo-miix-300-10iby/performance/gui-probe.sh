@@ -5,7 +5,7 @@ systemd-detect-virt --vm --quiet || exit 0
 [[ -c /dev/ttyS0 ]] || exit 0
 uid=$(id -u tablet)
 runtime=/run/user/$uid
-as_tablet(){ timeout 10s runuser -u tablet -- env "XDG_RUNTIME_DIR=$runtime" "DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus" "$@"; }
+as_tablet(){ timeout 10s runuser -u tablet -- env HOME=/home/tablet XDG_CONFIG_HOME=/home/tablet/.config GSETTINGS_BACKEND=dconf "XDG_RUNTIME_DIR=$runtime" "DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus" "$@"; }
 probe(){
   local pid display info
   [[ -S $runtime/bus ]] || return 1
@@ -29,6 +29,11 @@ idle_configured=0
 configure_vm_display(){
   [[ -S $runtime/bus ]] || return 1
   as_tablet gsettings set org.gnome.desktop.session idle-delay 0 || return 1
+  # dconf updates asynchronously; confirm the persistent backend saw the change.
+  for attempt in 1 2 3; do
+    [[ $(as_tablet gsettings get org.gnome.desktop.session idle-delay) == 'uint32 0' ]] && break
+    sleep 1
+  done
   [[ $(as_tablet gsettings get org.gnome.desktop.session idle-delay) == 'uint32 0' ]] || return 1
   as_tablet gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type nothing || true
   as_tablet gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type nothing || true
@@ -44,18 +49,67 @@ output_report(){
   as_tablet gsettings get org.gnome.desktop.session idle-delay || true
   as_tablet busctl --user --auto-start=no --timeout=5s call org.gnome.ScreenSaver /org/gnome/ScreenSaver org.gnome.ScreenSaver GetActive || true
 }
+# Inspect the actual compositor output independently of the QEMU scanout.
+# All of this is behind the VM-only guard above. Never capture physical devices.
+shell_display(){
+  tr '\0' '\n' < "/proc/$1/environ" | sed -n 's/^WAYLAND_DISPLAY=//p'
+}
+capture_guest(){
+  local pid=$1 display png bytes sum
+  display=$(shell_display "$pid") || return 1
+  [[ $display =~ ^wayland-[0-9]+$ && -S $runtime/$display ]] || return 1
+  echo '=== compositor outputs ==='
+  as_tablet env "WAYLAND_DISPLAY=$display" wlr-randr || true
+  as_tablet env "WAYLAND_DISPLAY=$display" wlopm || true
+  # Try to wake the virtual output explicitly. A working D-Bus service and
+  # enabled sysfs connector alone do not prove that scanout is active.
+  as_tablet env "WAYLAND_DISPLAY=$display" wlopm --on '*' || true
+  sleep 2
+  echo '=== compositor outputs after wake ==='
+  as_tablet env "WAYLAND_DISPLAY=$display" wlopm || true
+  png=$(mktemp /tmp/tabletos-vm-screen.XXXXXX)
+  if as_tablet env "WAYLAND_DISPLAY=$display" grim - > "$png"; then
+    bytes=$(stat -c %s "$png")
+    if ((bytes > 8 && bytes <= 524288)); then
+      sum=$(sha256sum "$png"); sum=${sum%% *}
+      printf '\nTABLETOS_GUEST_PNG %s ' "$sum"
+      base64 -w0 "$png"
+      printf '\n'
+    else
+      echo "Guest PNG outside diagnostic size limit: $bytes"
+    fi
+  else
+    echo 'Guest Wayland capture failed (diagnostic only)'
+  fi
+  rm -f -- "$png"
+}
 # Require the same live shell in two consecutive checks. This is not a visual
 # assertion about the exact screen; Virtual Lab captures the real framebuffer.
 end=$((SECONDS+210)); last=''; stable=0
 while ((SECONDS < end)); do
-  if ((idle_configured == 0)) && configure_vm_display >/dev/null 2>&1; then
-    idle_configured=1
+  if ((idle_configured == 0)) && [[ -S $runtime/bus ]]; then
+    if configure_vm_display > /run/tabletos-vm-display-settings.log 2>&1; then
+      idle_configured=1
+    fi
   fi
   if pid=$(probe 2>/dev/null); then
     if [[ $pid == "$last" ]]; then stable=$((stable+1)); else stable=1; last=$pid; fi
     if ((stable >= 2)); then
       # Separate the marker from an unterminated serial-getty login prompt.
-      { printf '\n'; output_report; printf '\nTABLETOS_GUI_OK\n'; } > /dev/ttyS0 2>&1
+      {
+        printf '\n'; output_report
+        echo "VM idle configuration verified: $idle_configured"
+        if [[ -r /run/tabletos-vm-display-settings.log ]]; then
+          cat /run/tabletos-vm-display-settings.log
+        fi
+        printf '\nTABLETOS_GUI_OK\n'
+        capture_guest "$pid" || true
+        echo '=== graphical service log ==='
+        journalctl -b -u phosh.service -n 50 --no-pager -l || true
+        echo '=== user session log ==='
+        journalctl -b _UID="$uid" -n 80 --no-pager -l || true
+        printf '\nTABLETOS_GUI_CAPTURE_DIAGNOSTICS_END\n'
+      } > /dev/ttyS0 2>&1
       echo 'TabletOS GUI probe passed: Phosh, Wayland output, live D-Bus and active VT7'
       exit 0
     fi
