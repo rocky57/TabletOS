@@ -22,6 +22,7 @@ import stat
 import struct
 import subprocess
 import tempfile
+import sys
 import time
 import zipfile
 import zlib
@@ -801,7 +802,10 @@ def vm_command(qemu, disk, code, vars_file, work, out, port, args):
     if args.headless:
         cmd += ['-display', 'none']
     elif getattr(args,'effective_display',None):
-        cmd += ['-display',args.effective_display]
+        backend = args.effective_display
+        if backend in ('sdl', 'gtk'):
+            backend += ',gl=off'
+        cmd += ['-display',backend]
     return cmd
 
 
@@ -831,6 +835,83 @@ def save_guest_capture(serial, out, report):
 def read_serial(out):
     p = out / 'serial.log'
     return p.read_text(encoding='utf-8', errors='replace') if p.exists() else ''
+
+
+# TABLETOS_VIRTUAL_LAB_LIVE_DIAGNOSTICS_V1
+
+def live_report(out, report):
+    """Publish an atomic checkpoint; a host crash leaves the previous one."""
+    target = out / 'live-report.json'
+    temp = out / 'live-report.tmp'
+    temp.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+    temp.replace(target)
+
+
+def diagnostic_sample(qmp, out, report, status):
+    """QMP heartbeat records emulator health, not proof of guest responsiveness."""
+    sample = {'time': time.time(), 'query-status': status}
+    for name in ('query-cpus-fast', 'query-blockstats'):
+        try:
+            sample[name] = qmp.call(name)
+        except QMPError as exc:
+            # Older QEMU versions may lack an optional diagnostic command.
+            sample[name] = {'error': str(exc)}
+    with (out / 'heartbeat.jsonl').open('a', encoding='utf-8') as f:
+        f.write(json.dumps(sample) + '\n')
+    report['last_qmp_heartbeat'] = sample['time']
+
+
+def track_frame(report, digest, now):
+    previous = report.get('frame_sha256')
+    if previous != digest or 'frame_since_monotonic' not in report:
+        report['frame_since_monotonic'] = now
+    report['frame_sha256'] = digest
+    report['frame_unchanged_seconds'] = round(now - report['frame_since_monotonic'], 1)
+    # A static desktop is normal. Do not equate this hint with a freeze.
+    report['frame_static_hint'] = report['frame_unchanged_seconds'] >= 60
+
+
+def serial_viewer(out):
+    """Separate read-only host console. The VM serial log is always retained."""
+    if not out.is_dir():
+        raise ValueError('Missing results directory')
+    print('TabletOS live serial log:', out, flush=True)
+    print('Read-only log viewer; use the QEMU window for guest keyboard input.', flush=True)
+    offset = 0
+    while True:
+        finished = (out / 'report.json').is_file()
+        try:
+            with (out / 'serial.log').open('rb') as f:
+                f.seek(offset)
+                data = f.read(65536)
+                offset = f.tell()
+            if data:
+                print(data.decode('utf-8', errors='replace'), end='', flush=True)
+                continue
+        except FileNotFoundError:
+            pass
+        if finished:
+            break
+        time.sleep(1)
+    print('\nSession finished. Results:', out, flush=True)
+
+
+def diagnostic_zip(out):
+    """Collect only known result files; never include disks, tokens or caches."""
+    names = ('report.json', 'live-report.json', 'heartbeat.jsonl', 'serial.log',
+             'qemu.log', 'screen.png', 'boot-marker.png', 'guest-screen.png')
+    temp = out / 'diagnostics.tmp.zip'
+    final = out / 'diagnostics.zip'
+    try:
+        with zipfile.ZipFile(temp, 'w', compression=zipfile.ZIP_DEFLATED) as z:
+            for name in names:
+                p = out / name
+                if p.is_file():
+                    z.write(p, arcname=name)
+        temp.replace(final)
+    finally:
+        temp.unlink(missing_ok=True)
+    return final
 
 
 def run_vm(args, out, report):
@@ -893,6 +974,15 @@ def run_vm(args, out, report):
         cmd = vm_command(qemu, disk, code, vars_file, work, out, port, args)
         report['command'] = cmd
         report['stage']='qemu-startup'
+        print('Live diagnostics:', out, flush=True)
+        live_report(out, report)
+        if os.name == 'nt' and not args.headless:
+            try:
+                subprocess.Popen([sys.executable, str(pathlib.Path(__file__).resolve()),
+                                  '--serial-viewer', str(out)],
+                                 creationflags=subprocess.CREATE_NEW_CONSOLE)
+            except OSError as exc:
+                report['serial_viewer_error'] = str(exc)
         with (out / 'qemu.log').open('wb') as log:
             proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
             try:
@@ -916,8 +1006,22 @@ def run_vm(args, out, report):
                         after = None
                         announced_boot = False
                         good_frames = 0
+                        next_heartbeat = 0
                         while time.monotonic() < deadline and proc.poll() is None:
-                            report['vm_running'] = bool(qmp.call('query-status')['running'])
+                            report['stage']='qmp-heartbeat'
+                            live_report(out, report)
+                            try:
+                                status = qmp.call('query-status')
+                                report['vm_running'] = bool(status['running'])
+                                if time.monotonic() >= next_heartbeat:
+                                    diagnostic_sample(qmp, out, report, status)
+                                    next_heartbeat = time.monotonic() + 15
+                            except (OSError, EOFError, QMPError) as exc:
+                                report['qmp_unresponsive'] = str(exc)
+                                report['vm_running'] = False
+                                live_report(out, report)
+                                raise RuntimeError('QMP communication failed; diagnostics saved: '+str(exc)) from exc
+                            report['stage']='vm-running'
                             serial = read_serial(out)
                             kernel, marker = boot_status(serial, args.expect)
                             gui = gui_status(serial)
@@ -943,9 +1047,14 @@ def run_vm(args, out, report):
                                 report['frame_signal'] = frame_signal(out / 'screen.ppm', report['screenshot_size'])
                                 report['frame_usable'] = report['frame_signal']['usable']
                                 report['post_gui_capture'] = bool(ready and report['frame_usable'])
+                                track_frame(report, hashlib.sha256((out / 'screen.ppm').read_bytes()).hexdigest(), time.monotonic())
                                 report.pop('screenshot_error', None)
-                            except (QMPError, ValueError, OSError) as exc:
+                            except (QMPError, ValueError, OSError, EOFError) as exc:
                                 report['screenshot_error'] = str(exc)
+                                report.pop('frame_sha256', None)
+                                report.pop('frame_since_monotonic', None)
+                                report.pop('frame_unchanged_seconds', None)
+                                report['frame_static_hint'] = False
                                 report['frame_nonuniform'] = False
                             good_frames = good_frames + 1 if report['post_gui_capture'] else 0
                             report['consecutive_gui_frames'] = good_frames
@@ -966,6 +1075,7 @@ def run_vm(args, out, report):
                             if args.require_gui and report['gui_failed'] and report['gui_diagnostics_complete']:
                                 print('FAIL: guest GUI probe failed; diagnostics saved', flush=True)
                                 break
+                            live_report(out, report)
                             time.sleep(min(5, max(0, deadline - time.monotonic())))
                     finally:
                         qmp.close()
@@ -986,6 +1096,10 @@ def run_vm(args, out, report):
 
 
 def main(argv=None):
+    if argv is None:
+        argv = sys.argv[1:]
+    if len(argv) == 2 and argv[0] == '--serial-viewer':
+        serial_viewer(pathlib.Path(argv[1])); return 0
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('image', nargs='?', type=pathlib.Path, help='Local image or index; omit to download newest published Miix release')
     p.add_argument('--channel', choices=['latest','performance','standard'], default='performance', help='Default: newest Performance release by version/run/attempt; standard=Classic; latest=all channels')
@@ -1007,7 +1121,7 @@ def main(argv=None):
     p.add_argument('--require-gui', action='store_true', help='Require VM guest Phosh/Wayland/D-Bus marker and subsequent real framebuffer capture (v0.6.2+)')
     p.add_argument('--accel', choices=['tcg', 'kvm'], default='tcg', help='Portable TCG default; Linux KVM optional')
     p.add_argument('--cpu-model', choices=['Westmere', 'max', 'host'], help='Default: Westmere for TCG (no AVX), host for KVM; max is diagnostic only')
-    p.add_argument('--vga', choices=['std', 'virtio'], help='Override the virtual GPU; default std (Bochs), virtio for comparison')
+    p.add_argument('--vga', choices=['std', 'virtio', 'qxl'], help='Override the virtual GPU; default std (Bochs), virtio or QXL for comparison')
     p.add_argument('--expect', help='Exact expected kernel; otherwise read image manifest (raw/local legacy default: '+KERNEL+')')
     a = p.parse_args(argv)
     if a.download_only:
@@ -1052,6 +1166,7 @@ def main(argv=None):
     report = {'expected_kernel': a.expect or KERNEL, 'kernel_seen': False, 'boot_marker_seen': False, 'vm_running': False,
               'desktop_verified': False, 'gui_failed': False, 'gui_diagnostics_complete': False, 'llvmpipe_segfaults': 0, 'frame_nonuniform': False, 'frame_usable': False, 'consecutive_gui_frames': 0, 'gui_marker_seen': False, 'post_gui_capture': False, 'require_gui': a.require_gui, 'post_boot_capture': False, 'topology': 'single virtual SD image, IA32 UEFI, not physical Miix/rEFInd split boot'}
     try:
+        live_report(out, report)
         run_vm(a, out, report)
     except KeyboardInterrupt:
         report['interrupted'] = True
@@ -1063,7 +1178,12 @@ def main(argv=None):
         report['gui_ready'] = bool(report['gui_marker_seen'] and not report['gui_failed'] and not report['llvmpipe_segfaults'] and report['post_gui_capture'] and report['frame_nonuniform'] and report['frame_usable'] and report['consecutive_gui_frames'] >= 2 and report['screenshot_saved'] and report['boot_ok'])
         premature_exit = report.get('qemu_exit_before_cleanup') is not None
         report['result'] = 'ERROR' if report.get('error') or report.get('interrupted') or premature_exit else ('PASS' if report['boot_ok'] and report['screenshot_saved'] and report['post_boot_capture'] and (not a.require_gui or report['gui_ready']) else 'INCONCLUSIVE')
+        live_report(out, report)
         (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+        try:
+            print('Diagnostic ZIP:', diagnostic_zip(out), flush=True)
+        except OSError as exc:
+            print('Could not package diagnostics (individual files remain):', exc, flush=True)
         print(json.dumps(report, indent=2))
         print('Results:', out, '\nInspect screen.png manually: GUI PASS requires guest readiness and repeated content-bearing frames; inspect layout manually.' if a.require_gui else '\nInspect screen.png manually: boot-only PASS does not verify desktop.')
     return 0 if report['result'] == 'PASS' else 2

@@ -226,3 +226,26 @@ The report now identifies the last execution stage as well as firmware source
 and hashes. For a published-release retest, only release metadata/downloads
 require network access; the runner uses its read-only GitHub token for metadata.
 No boot or GUI gate is removed. Kernel cache keys are unchanged.
+
+
+### Live diagnostics and Windows one-click launchers
+
+From the repository, double-click `tools/Start-VirtualLab.cmd` for an unlimited
+manual session, `tools/Start-VirtualLab-Safe.cmd` for a headless 14-minute
+smoke test, or `tools/Start-VirtualLab-VirtIO.cmd` to compare VirtIO VGA.
+You can also drag a local ZIP/index onto any launcher instead of downloading
+the latest release. `tools/Start-VirtualLab-QXL.cmd` is an optional boot-only
+comparison (guest QXL support is not guaranteed).
+
+The normal Windows launcher opens a second read-only serial log window, not
+an interactive Linux login console. The main window keeps its guest keyboard.
+The host prints the results directory before VM startup. `live-report.json`
+is updated during execution and `heartbeat.jsonl` samples QMP status, CPU and
+block statistics every 15 seconds. A missing QMP response is recorded as a
+communication error, not proof of a guest kernel crash. A static framebuffer
+for 60 seconds is only a hint, not a freeze verdict. SDL/GTK explicitly use
+`gl=off` to isolate the host graphics backend. Headless mode removes the host
+window without changing the existing strict guest GUI checks. After the run,
+`diagnostics.zip` collects the logs, reports and screenshots for troubleshooting.
+No physical disk or real Miix configuration is changed. Logs can contain guest
+system information; review them before sharing publicly.

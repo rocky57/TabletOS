@@ -688,6 +688,44 @@ class LabTests(unittest.TestCase):
         with zipfile.ZipFile(p,'w') as z: z.writestr('image.img',data);z.writestr('WINDOWS-INSTALLER.json',json.dumps(manifest))
         report={}; self.assertEqual(LAB.extract_image(p,self.work,report).read_bytes(),data);self.assertEqual(report['manifest_kernel'],kernel)
 
+    def test_live_report_and_qmp_heartbeat(self):
+        report = {'stage': 'vm-running'}
+        qmp = mock.Mock()
+        qmp.call.side_effect = [[], {}]
+        LAB.diagnostic_sample(qmp, self.root, report, {'running': True})
+        LAB.live_report(self.root, report)
+        self.assertIn('last_qmp_heartbeat', json.loads((self.root/'live-report.json').read_text()))
+        self.assertTrue(json.loads((self.root/'heartbeat.jsonl').read_text())['query-status']['running'])
+        report['stage'] = 'updated'
+        LAB.live_report(self.root, report)
+        self.assertEqual(json.loads((self.root/'live-report.json').read_text())['stage'], 'updated')
+        self.assertFalse((self.root/'live-report.tmp').exists())
+
+    def test_static_frame_is_only_a_hint(self):
+        report = {}
+        LAB.track_frame(report, 'a', 100)
+        self.assertFalse(report['frame_static_hint'])
+        LAB.track_frame(report, 'a', 161)
+        self.assertTrue(report['frame_static_hint'])
+        LAB.track_frame(report, 'b', 162)
+        self.assertFalse(report['frame_static_hint'])
+        self.assertEqual(report['frame_unchanged_seconds'], 0)
+        self.assertNotIn('gui_ready', report)
+
+    def test_software_display_and_alternate_vga(self):
+        args = argparse.Namespace(accel='tcg', headless=False, effective_display='sdl', vga='qxl')
+        cmd = LAB.vm_command('qemu', self.root/'disk.img', self.root/'code.fd', None,
+                             self.work, self.root, 12345, args)
+        self.assertEqual(cmd[cmd.index('-display')+1], 'sdl,gl=off')
+        self.assertEqual(cmd[cmd.index('-vga')+1], 'qxl')
+
+    def test_diagnostic_bundle_excludes_disk_and_cache(self):
+        (self.root/'report.json').write_text('{}')
+        (self.root/'serial.log').write_text('boot')
+        (self.root/'overlay.qcow2').write_bytes(b'disk')
+        with zipfile.ZipFile(LAB.diagnostic_zip(self.root)) as z:
+            self.assertEqual(set(z.namelist()), {'report.json', 'serial.log'})
+
     def test_no_argument_defaults_to_download(self):
         def fake_run(a,out,r):
             self.assertIsNone(a.image);self.assertEqual(a.channel,'performance');r['error']='fixture'
