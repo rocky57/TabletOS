@@ -45,8 +45,8 @@ class ManifestTests(unittest.TestCase):
             self.assertIn(x,p)
     def test_installer_version_and_publication(self):
         workflow=(R/'.github/workflows/build-windows-installer.yml').read_text();program=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text();project=(R/'installers/windows/TabletOSInstaller/TabletOSInstaller.csproj').read_text()
-        self.assertIn('<Version>0.5.10</Version>',project);self.assertIn('Installer 0.5.10',program)
-        self.assertIn('installer-v0.5.10-',workflow);self.assertIn('TabletOS-Installer-v0.5.10-win-$arch.exe',workflow)
+        self.assertIn('<Version>0.5.11</Version>',project);self.assertIn('Installer 0.5.11',program)
+        self.assertIn('installer-v0.5.11-',workflow);self.assertIn('TabletOS-Installer-v0.5.11-win-$arch.exe',workflow)
         self.assertIn('needs: windows',workflow)
     def test_internal_emmc_reported_as_sd(self):
         storage=(R/'installers/windows/TabletOSInstaller/Storage.cs').read_text();program=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text();refind=(R/'installers/windows/TabletOSInstaller/Refind.cs').read_text()
@@ -170,4 +170,20 @@ class ManifestTests(unittest.TestCase):
         self.assertLess(remount.index('"/d"'),remount.index('"/s"'));self.assertLess(remount.index('EfiCommit.VerifyFinal'),remount.index('COMMITTED FILES VERIFIED'))
         self.assertLess(r.rindex('ReopenAndVerify(next)'),r.index('TabletOS boot entry installed and verified after remount'))
         self.assertIn('missing final loader prevents success',e);self.assertIn('MountedEspExtent(letter)==expected',s);self.assertIn('EFI COMMIT NOT VERIFIED',r)
+    def test_release_catalogue_ui_and_channels(self):
+        c=R/'installers/windows/TabletOSInstaller';p=(c/'Program.cs').read_text();g=(c/'Package.cs').read_text();t=(c/'ReleaseCatalogueTests.cs').read_text()
+        for token in ('Performance / Aurora (recommended)','Classic Edition','All published Miix releases','channel.SelectedIndex=0','Latest published Performance / Aurora','Latest published Classic','Shown+=(_,_)=>RefreshReleases()','No automatic channel fallback','Download selected','Selected ZIP:','ReleaseCatalogueTests.SelfTest(Test)'):
+            self.assertIn(token,p)
+        for token in ('miix(?:-performance)?-v','channel==2||r.Performance==(channel==0)','OrderByDescending(r=>r.Key)','r.GetProperty("draft").GetBoolean()','a.GetProperty("state").GetString()!="uploaded"','release catalogue rejects drafts','missing performance never silently falls back'):
+            self.assertIn(token,g+t)
+        self.assertIn('if(releases.SelectedItem is not MiixRelease release)',p)
+        self.assertIn('Latest versions: unavailable',p)
+    def test_release_catalogue_manifest_pin_and_verification(self):
+        c=R/'installers/windows/TabletOSInstaller';p=(c/'Program.cs').read_text();g=(c/'Package.cs').read_text();t=(c/'ReleaseCatalogueTests.cs').read_text()
+        for token in ('ValidateReleaseIdentity(release,index)','build.ImageVersion==release.Key.Version.ToString()','build.RunId==release.Key.Run','build.BuildAttempt==release.Key.Attempt','release.Assets.Count==index.Parts.Length+1','Release index size/digest mismatch','Release/image build identity mismatch','Release ZIP checksum mismatch'):
+            self.assertIn(token,g)
+        d=p[p.index('void Download(){'):p.index('void UpdateInstaller()')]
+        self.assertLess(d.index('GitHub.ReadIndex(client,release)'),d.index('Confirm("Download '));self.assertLess(d.index('Confirm("Download '),d.index('GitHub.Download(client,release,index,path,Append)'))
+        for token in ('wrong image version rejected','wrong run rejected','wrong attempt rejected','missing performance build identity rejected','wrong published part size rejected','wrong published part digest rejected','corrupt index rejected before ZIP download'):
+            self.assertIn(token,t)
 if __name__=='__main__':unittest.main(verbosity=2)

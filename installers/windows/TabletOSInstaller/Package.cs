@@ -162,6 +162,12 @@ sealed class Package : IDisposable {
 // Public releases are downloaded without authentication; the index binds all chunks.
 record ReleasePart(string Name,long Size,string Sha256);
 record ReleaseIndex(int Schema,string Device,string SystemVersion,long Size,string Sha256,ReleasePart[] Parts,ImageBuild? Build=null);
+record MiixAsset(string Name,long Size,string? Digest);
+record MiixRelease(string Tag,(Version Version,long Run,long Attempt) Key,bool Performance,DateTimeOffset Published,bool Prerelease,long Size,Dictionary<string,MiixAsset> Assets){
+    public string Channel=>Performance?"Performance / Aurora":"Classic";
+    public string Summary=>$"v{Key.Version} | {Channel} | {Published:yyyy-MM-dd} UTC | {Size/1073741824.0:F2} GiB"+(Prerelease?" | preview":"");
+    public override string ToString()=>$"v{Key.Version} | run {Key.Run}.{Key.Attempt} | {Published:yyyy-MM-dd} | {Size/1073741824.0:F2} GiB"+(Prerelease?" | preview":"");
+}
 static class GitHub {
     const string Api="https://api.github.com/repos/rocky57/TabletOS/releases";
     const string Prefix="https://github.com/rocky57/TabletOS/releases/download/";
@@ -174,30 +180,71 @@ static class GitHub {
     }
     internal static (Version Version,long Run,long Attempt)? MiixReleaseKey(string? tag){
         if(tag==null)return null;
-        var m=Regex.Match(tag,@"^miix-v([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})-([0-9]{1,19})-([0-9]{1,19})$");
+        var m=Regex.Match(tag,@"^miix(?:-performance)?-v([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})-([0-9]{1,19})-([0-9]{1,19})$");
         if(!m.Success||!Version.TryParse(m.Groups[1].Value,out var v)||v==null||v.CompareTo(new Version(0,4,0))<0||!long.TryParse(m.Groups[2].Value,out var run)||run<=0||!long.TryParse(m.Groups[3].Value,out var attempt)||attempt<=0)return null;
         return (v,run,attempt);
     }
-    public static async Task Download(string dest,Action<string> log){
-        using var client=new HttpClient{Timeout=TimeSpan.FromSeconds(60)};client.DefaultRequestHeaders.UserAgent.ParseAdd("TabletOS-Installer/0.5.10");
-        string? tag=null;
-        (Version Version,long Run,long Attempt)? best=null;
+    internal static List<MiixRelease> ParseReleases(JsonElement list){
+        var result=new List<MiixRelease>();
+        foreach(var r in list.EnumerateArray()){
+            OperationCancel.Check();
+            try{
+                string? tag=r.GetProperty("tag_name").GetString();var key=MiixReleaseKey(tag);
+                if(!key.HasValue||r.GetProperty("draft").GetBoolean()||!r.GetProperty("published_at").TryGetDateTimeOffset(out var published))continue;
+                var assets=new Dictionary<string,MiixAsset>(StringComparer.Ordinal);
+                bool invalid=false;
+                foreach(var a in r.GetProperty("assets").EnumerateArray()){
+                    string? name=a.GetProperty("name").GetString();
+                    if(name==null||!(name==IndexName||name.StartsWith("TabletOS-Miix.zip.part",StringComparison.Ordinal)))continue;
+                    if(a.GetProperty("state").GetString()!="uploaded"||a.GetProperty("browser_download_url").GetString()!=Prefix+tag+"/"+name||!a.GetProperty("size").TryGetInt64(out long size)||size<=0||size>(name==IndexName?32768:1024L*1024*1024)){invalid=true;break;}
+                    string? digest=null;
+                    if(a.TryGetProperty("digest",out var d)&&d.ValueKind!=JsonValueKind.Null){string? v=d.GetString();if(v==null||!v.StartsWith("sha256:",StringComparison.Ordinal)||!Checks.IsHash(v[7..])){invalid=true;break;}digest=v[7..];}
+                    if(!assets.TryAdd(name,new MiixAsset(name,size,digest))){invalid=true;break;}
+                }
+                int count=assets.Count-1;
+                if(invalid||!assets.ContainsKey(IndexName)||count<1||count>64||!Enumerable.Range(1,count).All(i=>assets.ContainsKey($"TabletOS-Miix.zip.part{i:D3}")))continue;
+                long total=assets.Values.Where(a=>a.Name!=IndexName).Sum(a=>a.Size);
+                result.Add(new MiixRelease(tag!,key.Value,tag!.StartsWith("miix-performance-v",StringComparison.Ordinal),published,r.GetProperty("prerelease").GetBoolean(),total,assets));
+            }catch(Exception e) when(e is KeyNotFoundException or InvalidOperationException or FormatException or OverflowException){/* Ignore malformed release metadata, never download it. */}
+        }
+        return result;
+    }
+    internal static List<MiixRelease> ForChannel(IEnumerable<MiixRelease> releases,int channel){
+        Checks.Require(channel is >=0 and <=2,"Unknown Miix channel");
+        return releases.Where(r=>channel==2||r.Performance==(channel==0)).OrderByDescending(r=>r.Key).ThenByDescending(r=>r.Published).ThenByDescending(r=>r.Tag,StringComparer.Ordinal).ToList();
+    }
+    public static async Task<List<MiixRelease>> Find(HttpClient client){
+        var all=new List<MiixRelease>();
         for(int page=1;page<=10;page++){
             using var response=await client.GetAsync(Api+$"?per_page=100&page={page}",OperationCancel.Token);
-            if(!response.IsSuccessStatusCode)throw new IOException($"Public GitHub Releases HTTP {(int)response.StatusCode}; try later or download the ZIP manually.");
+            if(!response.IsSuccessStatusCode)throw new IOException($"Public GitHub Releases HTTP {(int)response.StatusCode}; try later or select a local ZIP.");
             using var list=JsonDocument.Parse(await response.Content.ReadAsStringAsync(OperationCancel.Token));
-            foreach(var r in list.RootElement.EnumerateArray()){
-                string? t=r.GetProperty("tag_name").GetString();
-                var key=MiixReleaseKey(t);
-                if(key.HasValue&&!r.GetProperty("draft").GetBoolean()&&r.GetProperty("assets").EnumerateArray().Any(a=>a.GetProperty("name").GetString()==IndexName)&&(!best.HasValue||key.Value.CompareTo(best.Value)>0)){tag=t;best=key;}
-            }if(list.RootElement.GetArrayLength()<100)break;
+            all.AddRange(ParseReleases(list.RootElement));
+            if(list.RootElement.GetArrayLength()<100)return ForChannel(all.GroupBy(r=>r.Tag,StringComparer.Ordinal).Where(g=>g.Count()==1).Select(g=>g.First()),2);
         }
-        Checks.Require(tag!=null,"No compatible public Miix release yet. Run build-system.yml on main, or select a local ZIP.");
-        string baseUrl=Prefix+tag+"/";log("Public release: "+tag);
-        using var idx=await client.GetAsync(baseUrl+IndexName,HttpCompletionOption.ResponseHeadersRead,OperationCancel.Token);idx.EnsureSuccessStatusCode();
-        using var stream=await idx.Content.ReadAsStreamAsync(OperationCancel.Token);using var ms=new MemoryStream();var buf=new byte[1024*1024];int n;
-        while((n=await OperationCancel.ReadHttp(stream,buf.AsMemory(0,4096)))>0){Checks.Require(ms.Length+n<=32768,"Release index too large");ms.Write(buf,0,n);}
-        var index=JsonSerializer.Deserialize<ReleaseIndex>(ms.ToArray(),Checks.Json)??throw new InvalidDataException("Invalid release index");ValidateIndex(index);
+        throw new IOException("Release catalogue exceeds the scan limit; latest version could not be established. Use a local ZIP or the public Releases page.");
+    }
+    internal static void ValidateReleaseIdentity(MiixRelease release,ReleaseIndex index){
+        ValidateIndex(index);
+        Checks.Require(release.Assets.Count==index.Parts.Length+1&&release.Size==index.Size,"Release has missing, extra or incorrectly sized ZIP parts");
+        foreach(var p in index.Parts){Checks.Require(release.Assets.TryGetValue(p.Name,out var a)&&a.Size==p.Size&&(a.Digest==null||a.Digest==p.Sha256),"Published part differs from index: "+p.Name);}
+        if(index.Build is ImageBuild build){
+            Checks.Require(build.ImageVersion==release.Key.Version.ToString()&&build.BaseVersion=="0.4.0"&&build.RunId==release.Key.Run&&build.BuildAttempt==release.Key.Attempt&&build.BuildNumber>0&&Regex.IsMatch(build.Commit??"",@"^[a-f0-9]{40}$")&&Version.TryParse(build.ShellVersion,out _),"Release tag/build identity mismatch");
+        }else Checks.Require(!release.Performance,"Performance release is missing build identity");
+    }
+    public static async Task<ReleaseIndex> ReadIndex(HttpClient client,MiixRelease release){
+        using var idx=await client.GetAsync(Prefix+release.Tag+"/"+IndexName,HttpCompletionOption.ResponseHeadersRead,OperationCancel.Token);idx.EnsureSuccessStatusCode();
+        using var stream=await idx.Content.ReadAsStreamAsync(OperationCancel.Token);using var ms=new MemoryStream();var buf=new byte[4096];int n;
+        var meta=release.Assets[IndexName];
+        while((n=await OperationCancel.ReadHttp(stream,buf.AsMemory()))>0){Checks.Require(ms.Length+n<=32768&&ms.Length+n<=meta.Size,"Release index too large");ms.Write(buf,0,n);}
+        var bytes=ms.ToArray();Checks.Require(bytes.LongLength==meta.Size&&(meta.Digest==null||Checks.Hash(bytes)==meta.Digest),"Release index size/digest mismatch");
+        var index=JsonSerializer.Deserialize<ReleaseIndex>(bytes,Checks.Json)??throw new InvalidDataException("Invalid release index");ValidateReleaseIdentity(release,index);return index;
+    }
+    public static async Task Download(HttpClient client,MiixRelease release,ReleaseIndex index,string dest,Action<string> log){
+        ValidateReleaseIdentity(release,index);
+        Checks.Require(!File.Exists(dest),"Select a new filename; existing archives are never overwritten");
+        string baseUrl=Prefix+release.Tag+"/";log("Public release: "+release.Tag);
+        var buf=new byte[1024*1024];int n;
         string tmp=dest+".partial-"+Guid.NewGuid().ToString("N");
         try{
             using(var output=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None))using(var full=IncrementalHash.CreateHash(HashAlgorithmName.SHA256)){

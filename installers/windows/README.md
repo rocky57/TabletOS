@@ -20,8 +20,11 @@ software or Secure Boot to bypass warnings. Right-click > Run as administrator f
 storage actions. Make a separate backup of important data and the whole existing ESP.
 
 1. Download the EXE from public GitHub Releases (or the matching CI artifact).
-   Click Download latest in the installer. It selects a compatible public Miix
-   release, downloads the indexed parts without login or token, verifies each
+   Use Refresh latest versions (also runs at startup), select the desired channel
+   and release, and click Download selected. Performance / Aurora is the default.
+   Classic is an explicit choice; there is no silent fallback. The list includes
+   published previews, not drafts or unfinished builds. The installer downloads
+   the indexed parts without login or token, verifies each
    part and the assembled ZIP during download, then parses the manifest. No
    automatic full-image decompression before writing.
    You can also select a compatible local Actions ZIP. Keep the ZIP on a drive
@@ -198,3 +201,20 @@ reports missing config and recovery candidates; Recover EFI space refuses to
 clean without an active config. Safe Cancel remains cooperative. The packaged
 EXE self-tests use temporary directories, not a physical FAT32 ESP. Physical
 boot and durability tests of this C# implementation still required.
+
+## Windows 0.5.11: public image catalogue
+
+The installer and image versions are separate. On startup and Refresh latest
+versions, the catalogue shows the highest published version and run/attempt
+for both Performance/Aurora and Classic. It supports both `miix-performance-v`
+and `miix-v` tags, sorted by version, run ID and attempt. Select All published
+Miix releases to choose an older image explicitly. No draft, incomplete asset
+listing or unrelated installer/OTA release is offered. A missing Performance
+release is reported; Classic is never chosen silently. The listing is based
+on uploaded assets; the manifest is fetched and verified against the exact
+selected tag and asset sizes/digests before downloading the ZIP. A failed
+manifest check stops the download rather than silently switching release.
+The confirmation shows image version, build number, attempt, date, size and
+preview status. The saved ZIP name includes the exact tag. Local ZIPs show
+their actual manifest identity. A failed online check does not prevent local
+installation. No authentication or changes to raw disk/EFI safeguards.

@@ -16,6 +16,12 @@ static class Program {
 sealed class Installer : Form {
     readonly TextBox source=new(){ReadOnly=true,Dock=DockStyle.Fill};
     readonly ComboBox disks=new(){DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Fill};
+    readonly ComboBox channel=new(){DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Fill};
+    readonly ComboBox releases=new(){DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Fill};
+    readonly Label latestImages=new(){AutoSize=true,MaximumSize=new Size(740,0),Text="Latest published images: not checked"};
+    readonly Label selectedImage=new(){AutoSize=true,MaximumSize=new Size(740,0),Text="Selected ZIP: none"};
+    readonly Label releaseInfo=new(){AutoSize=true,MaximumSize=new Size(740,0),Text="Choose a release or open a local ZIP."};
+    List<MiixRelease> catalogue=new();
     readonly TextBox tools=new(){ReadOnly=true,Dock=DockStyle.Fill};
     readonly TextBox log=new(){Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,Dock=DockStyle.Fill,Font=new Font("Consolas",10),WordWrap=true};
     readonly TabControl tabs=new(){Dock=DockStyle.Fill};readonly Label state=new(){AutoSize=true,Text="Ready"};
@@ -24,13 +30,18 @@ sealed class Installer : Form {
     Task cancelDispatch=Task.CompletedTask;
     bool busy,closeRequested;
     public Installer(){
-        Text="TabletOS Installer 0.5.10 - development preview";Width=900;Height=690;MinimumSize=new Size(700,570);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;Font=new Font("Segoe UI",10);
+        Text="TabletOS Installer 0.5.11 - development preview";Width=900;Height=690;MinimumSize=new Size(700,570);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;Font=new Font("Segoe UI",10);
         var root=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(12),ColumnCount=1,RowCount=4};root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.Percent,60));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.Percent,40));Controls.Add(root);
         var head=new Label{AutoSize=true,Text="TabletOS  /  Windows installer",Font=new Font("Segoe UI",18,FontStyle.Bold),Margin=new Padding(0,0,0,8)};root.Controls.Add(head,0,0);root.Controls.Add(tabs,0,1);var statusRow=new TableLayoutPanel{Dock=DockStyle.Fill,AutoSize=true,ColumnCount=2,RowCount=1};statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));state.MaximumSize=new Size(650,0);statusRow.Controls.Add(state,0,0);statusRow.Controls.Add(cancelOperation,1,0);root.Controls.Add(statusRow,0,2);cancelOperation.Click+=(_,_)=>RequestCancel(false);root.Controls.Add(log,0,3);
         var miix=new TabPage("Miix 300-10IBY");tabs.TabPages.Add(miix);var m=PanelFor(miix);
         Add(m,new Label{AutoSize=true,Text="1. Select the QEMU-tested Miix ZIP or download it from rocky57/TabletOS."});
         Row(m,source,Btn("Open ZIP...",PickZip));
-        Row(m,new Label{AutoSize=true,Text="Public GitHub Releases - no sign-in or token"},Btn("Download latest",Download));
+        Add(m,selectedImage);
+        channel.Items.AddRange(new object[]{"Performance / Aurora (recommended)","Classic Edition","All published Miix releases"});channel.SelectedIndex=0;
+        Row(m,channel,Btn("Refresh latest versions",RefreshReleases));Add(m,latestImages);
+        Row(m,releases,Btn("Download selected",Download));Add(m,releaseInfo);
+        channel.SelectedIndexChanged+=(_,_)=>PopulateReleases();releases.SelectedIndexChanged+=(_,_)=>ShowRelease();
+        Add(m,new Label{AutoSize=true,MaximumSize=new Size(740,0),Text="Public GitHub Releases: no token. Preview images are experimental. A failed/unpublished build will not appear here."});
         Row(m,new Label{AutoSize=true,Text="Installer updates: download the next verified EXE"},Btn("Check installer update",UpdateInstaller));
         Add(m,new Label{AutoSize=true,Text="2. Connect a SPARE microSD through a USB reader. Only eligible USB/SD disks appear."});
         Row(m,disks,Btn("Refresh disks",RefreshDisks));
@@ -41,8 +52,9 @@ sealed class Installer : Form {
         Row(a,tools,Btn("Platform-tools folder...",PickTools));
         var ab=new FlowLayoutPanel{AutoSize=true,Dock=DockStyle.Fill};ab.Controls.Add(Btn("Open official download page",()=>Process.Start(new ProcessStartInfo("https://developer.android.com/tools/releases/platform-tools"){UseShellExecute=true})));ab.Controls.Add(Btn("Detect Android / Fastboot",Diagnose));Add(a,ab);
         Add(a,new Label{AutoSize=true,Text="ARM64 userspace/reference kernels are NOT flashable. Enable USB debugging and accept the device prompt for ADB."});
+        Shown+=(_,_)=>RefreshReleases();
         FormClosing+=(_,e)=>{if(busy){e.Cancel=true;RequestCancel(true);}};
-        Append("Installer 0.5.10 | image format 0.4.0 (legacy + current builds) | "+(Environment.Is64BitProcess?"x64":"x86"));Append(Shell.Admin?"Administrator: yes":"Administrator: no. Restart with Run as administrator for disk/EFI operations.");Append("No physical device tests yet. Use a spare SD and back up your EFI first.");
+        Append("Installer 0.5.11 | image format 0.4.0 (legacy + current builds) | "+(Environment.Is64BitProcess?"x64":"x86"));Append(Shell.Admin?"Administrator: yes":"Administrator: no. Restart with Run as administrator for disk/EFI operations.");Append("No physical device tests yet. Use a spare SD and back up your EFI first.");
     }
     static TableLayoutPanel PanelFor(TabPage tab){var panel=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(10),ColumnCount=1,AutoScroll=true,AutoSize=true};panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));tab.Controls.Add(panel);return panel;}
     static Button Btn(string label,Action action){var b=new Button{Text=label,AutoSize=true,Margin=new Padding(3),Padding=new Padding(5,2,5,2)};b.Click+=(_,_)=>{try{action();}catch(Exception e){MessageBox.Show(e.Message,"TabletOS",MessageBoxButtons.OK,MessageBoxIcon.Error);}};return b;}
@@ -73,8 +85,42 @@ sealed class Installer : Form {
         finally{try{await cancelDispatch;}catch(Exception e){Append("WARNING: cancellation notification: "+e.Message);}activeOperation=null;busy=false;tabs.Enabled=true;cancelOperation.Enabled=false;bool close=closeRequested;closeRequested=false;if(close)BeginInvoke(new Action(Close));}
     }
     void Work(string title,Action action)=>Work(title,()=>{action();return Task.CompletedTask;});
-    void PickZip(){using var f=new OpenFileDialog{Filter="TabletOS verified package (*.zip)|*.zip",CheckFileExists=true};if(f.ShowDialog(this)==DialogResult.OK)source.Text=f.FileName;}
-    void Download(){using var f=new SaveFileDialog{Filter="ZIP archive|*.zip",FileName="TabletOS-Miix-verified.zip",OverwritePrompt=true};if(f.ShowDialog(this)!=DialogResult.OK)return;string path=f.FileName;Checks.Require(!File.Exists(path),"Select a new filename; existing archives are never overwritten");Work("Downloading verified GitHub build",async()=>{await GitHub.Download(path,Append);Invoke(new Action(()=>source.Text=path));});}
+    void PickZip(){using var f=new OpenFileDialog{Filter="TabletOS verified package (*.zip)|*.zip",CheckFileExists=true};if(f.ShowDialog(this)!=DialogResult.OK)return;using var p=new Package(f.FileName);source.Text=f.FileName;selectedImage.Text="Selected ZIP: "+p.Description+" (metadata only; verify before use)";Append(selectedImage.Text);}
+    void PopulateReleases(){
+        string? prior=(releases.SelectedItem as MiixRelease)?.Tag;
+        releases.Items.Clear();
+        if(channel.SelectedIndex<0)return;
+        foreach(var r in GitHub.ForChannel(catalogue,channel.SelectedIndex))releases.Items.Add(r);
+        if(releases.Items.Count>0){int index=0;for(int i=0;i<releases.Items.Count;i++)if(releases.Items[i] is MiixRelease item&&item.Tag==prior){index=i;break;}releases.SelectedIndex=index;}
+        ShowRelease();
+    }
+    void ShowRelease(){releaseInfo.Text=releases.SelectedItem is MiixRelease r?"Selected release: "+r.Summary+"\n"+r.Tag:"No matching published release. Refresh or open a local ZIP. No automatic channel fallback.";}
+    void RefreshReleases(){
+        if(busy)return;
+        catalogue.Clear();latestImages.Text="Checking public GitHub Releases...";PopulateReleases();
+        Work("Checking latest TabletOS image versions",async()=>{
+            try{
+                using var client=InstallerUpdates.CreateClient();var list=await GitHub.Find(client);OperationCancel.Check();
+                var performance=GitHub.ForChannel(list,0).FirstOrDefault();var classic=GitHub.ForChannel(list,1).FirstOrDefault();
+                string Format(MiixRelease? r)=>r==null?"none published":$"v{r.Key.Version} (run {r.Key.Run}.{r.Key.Attempt}, {r.Published:yyyy-MM-dd} UTC)";
+                Invoke(new Action(()=>{catalogue=list;latestImages.Text="Latest published Performance / Aurora: "+Format(performance)+"\nLatest published Classic: "+Format(classic)+"\nListed assets; manifest and checksums verified on download.";PopulateReleases();}));
+                Append("Latest Performance / Aurora: "+Format(performance)+" | Classic: "+Format(classic));
+            }catch(OperationCanceledException) when(OperationCancel.Token.IsCancellationRequested){Invoke(new Action(()=>latestImages.Text="Latest versions: check cancelled"));throw;}
+            catch(Exception e){Invoke(new Action(()=>latestImages.Text="Latest versions: unavailable. Refresh to retry."));Append("Release check failed: "+e.Message);}
+        });
+    }
+    void Download(){
+        if(releases.SelectedItem is not MiixRelease release){MessageBox.Show(this,"Refresh latest versions and choose a published image first. No automatic fallback to Classic.","TabletOS",MessageBoxButtons.OK,MessageBoxIcon.Information);return;}
+        Work("Checking selected image manifest",async()=>{
+            using var client=InstallerUpdates.CreateClient();var index=await GitHub.ReadIndex(client,release);OperationCancel.Check();
+            string build=index.Build is ImageBuild b?$"Image v{b.ImageVersion}, build #{b.BuildNumber}.{b.BuildAttempt}, shell {b.ShellVersion}":$"Published tag v{release.Key.Version} (legacy manifest without build metadata)";
+            if(!Confirm("Download "+build+"?\n"+release.Summary+"\n"+release.Tag+"\nThis is a download only; no SD or EFI writes."+(release.Prerelease?"\nExperimental preview: use a spare SD.":"")))return;
+            string? path=(string?)Invoke(new Func<string?>(()=>{using var f=new SaveFileDialog{Filter="ZIP archive|*.zip",FileName="TabletOS-"+release.Tag+".zip",OverwritePrompt=true};return f.ShowDialog(this)==DialogResult.OK?f.FileName:null;}));
+            if(path==null){Append("Download cancelled.");return;}
+            await GitHub.Download(client,release,index,path,Append);
+            Invoke(new Action(()=>{source.Text=path;selectedImage.Text="Selected ZIP: "+build+" (download SHA256 verified)";}));
+        });
+    }
     void UpdateInstaller(){Work("Checking installer updates (public GitHub Releases)",async()=>{
         var current=InstallerUpdates.CurrentVersion;string arch=Environment.Is64BitOperatingSystem?"x64":"x86";
         using var client=InstallerUpdates.CreateClient();var update=await InstallerUpdates.Find(client,current,arch);
@@ -182,6 +228,7 @@ function Get-Disk { [CmdletBinding()]param([int]$Number) [pscustomobject]@{Numbe
         }
         espRejected=false;try{var different=espExtent with{Length=300L*1048576};Shell.RequireInternalEsp(different,espIdentity with{Bus="Unknown",Size=different.Length},safe.Number,windowsExtent with{Offset=400L*1048576});}catch(InvalidDataException){espRejected=true;}Test(espRejected,"unknown bus with non-Miix geometry rejected");
         InstallerUpdates.SelfTest(Test);
+        ReleaseCatalogueTests.SelfTest(Test);
         StageRecovery.SelfTest(Test);
         OperationCancel.SelfTest(Test);
         EfiCommit.SelfTest(Test);
