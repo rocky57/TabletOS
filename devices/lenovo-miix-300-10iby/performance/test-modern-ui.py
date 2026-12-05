@@ -100,13 +100,19 @@ class ModernUI(unittest.TestCase):
             q=p/'zram0';q.mkdir();(q/'mm_stat').write_text('1000 200 300 0 0 0 0');(q/'disksize').write_text('4096')
             self.assertEqual(UI.modern_zram(p),(1000,300,4096));(q/'mm_stat').write_text('bad')
             self.assertEqual(UI.modern_zram(p),(0,0,0))
+    def test_layout_geometry_gate(self):
+        self.assertFalse(UI.modern_layout_ready((632,705,1280,800,4,False)))
+        self.assertTrue(UI.modern_layout_ready((1280,800,1280,800,6,True)))
+        self.assertFalse(UI.modern_layout_ready((1280,800,1280,800,5,True)))
+        self.assertFalse(UI.modern_layout_ready((1280,800,1280,800,6,False)))
+        self.assertTrue(UI.modern_layout_ready((720,1440,720,1440,4,False)))
     def test_overlay_preserves_classic_and_compiles(self):
         f=ROOT/'common/tablet-shell/tabletos-launcher'
         if f.is_file(): source=f.read_text()
         else: source="def create_window():\n    pass\n\nif __name__ == '__main__':\n    window = create_window()\n    if '--smoke-test' in sys.argv:\n        GLib.timeout_add(200, lambda: (Gtk.main_quit(), False)[1])\n    Gtk.main()\n"
         out=PREP.modern_launcher(source);compile(out,'launcher','exec')
         self.assertIn('def create_classic_window():',out);self.assertIn('return create_modern_window()',out)
-        self.assertIn('MODERN_VERSION = \'0.6.4\'',out)
+        self.assertIn('MODERN_VERSION = \'0.6.5\'',out)
         self.assertIn('sys.exit(_MODERN_SMOKE_STATUS)',out)
         if f.is_file():
             self.assertIn('def diagnostics(window):',out);self.assertIn('def about(window):',out)
@@ -118,8 +124,8 @@ class ModernUI(unittest.TestCase):
         self.assertLess(wf.index('Render Modern UI with native GTK'),wf.index('Compute exact kernel cache identity'))
         self.assertIn('actions/cache/restore@v4',wf);self.assertIn('--require-gui',wf)
         self.assertIn('tabletos-modern-ready',probe);self.assertIn('grep -qx "$modern_pid"',probe)
-        self.assertIn('librsvg2-common',install);self.assertIn('== 0.6.4',install)
-        self.assertIn('miix-performance-v0.6.4-',wf)
+        self.assertIn('librsvg2-common',install);self.assertIn('== 0.6.5',install)
+        self.assertIn('miix-performance-v0.6.5-',wf)
         self.assertIn('--snapshot=',wf);self.assertIn('miix-modern-ui-preview-',wf)
         self.assertIn('MODERN_UI_REVISION', (HERE/'modern-ui.py').read_text())
 

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
 
@@ -59,5 +60,31 @@ static class ReleaseCatalogueTests {
         using var wrong=new HttpClient(new FixtureHttpHandler(new(){{prefix+latest+"/"+indexName,tampered}}));
         bool refused=false;try{GitHub.ReadIndex(wrong,selected).GetAwaiter().GetResult();}catch(InvalidDataException){refused=true;}
         test(refused,"corrupt index rejected before ZIP download");
+        string dir=Path.Combine(Path.GetTempPath(),"tabletos-package-test-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
+        try{
+            string root=Guid.NewGuid().ToString("D"),slot=root+"-fixture-0123456789ab",kit="internal-efi-kit/EFI/TabletOS/"+slot+"/";
+            string[] names=[Package.Image,"root-uuid.txt","internal-efi-kit/slot.txt",kit+"vmlinuz",kit+"initrd.img",kit+"grubia32.efi",kit+"loader.sha256"];
+            byte[] fixture=[1,2,3];var files=names.ToDictionary(n=>n,n=>new FileSpec(fixture.Length,Checks.Hash(fixture)));
+            var manifest=new Manifest(1,"MIIX-300-10IBY","0.4.0",root,slot,new RawSpec(2L<<30,sha,129L<<20,1L<<30,sha),files,build);
+            string original=Path.Combine(dir,"original.zip");
+            using(var z=new ZipArchive(File.Create(original),ZipArchiveMode.Create)){
+                using(var f=z.CreateEntry("WINDOWS-INSTALLER.json").Open())JsonSerializer.Serialize(f,manifest);
+                foreach(string n in names){using var f=z.CreateEntry(n).Open();f.Write(fixture);}
+            }
+            byte[] all=File.ReadAllBytes(original);var pieces=new[]{all[..(all.Length/2)],all[(all.Length/2)..]};
+            var parts=pieces.Select((b,n)=>new ReleasePart($"TabletOS-Miix.zip.part{n+1:D3}",b.LongLength,Checks.Hash(b))).ToArray();
+            for(int n=0;n<parts.Length;n++)File.WriteAllBytes(Path.Combine(dir,parts[n].Name),pieces[n]);
+            string idx=Path.Combine(dir,indexName),dest=Path.Combine(dir,"TabletOS-Miix.zip");
+            var local=new ReleaseIndex(1,"MIIX-300-10IBY","0.4.0",all.LongLength,Checks.Hash(all),parts,build);
+            File.WriteAllBytes(idx,JsonSerializer.SerializeToUtf8Bytes(local));
+            test(GitHub.IndexForPart(Path.Combine(dir,parts[0].Name))==idx,"local part resolves sibling index");
+            test(GitHub.MergeLocal(idx,dest,_=>{})==dest&&File.ReadAllBytes(dest).SequenceEqual(all),"local parts merge exact canonical ZIP");
+            File.Delete(Path.Combine(dir,parts[1].Name));test(GitHub.MergeLocal(idx,dest,_=>{})==dest,"verified existing ZIP reused without parts");
+            File.WriteAllBytes(Path.Combine(dir,parts[1].Name),new byte[pieces[1].Length]);File.Delete(dest);
+            bool corrupt=false;try{GitHub.MergeLocal(idx,dest,_=>{});}catch(InvalidDataException){corrupt=true;}
+            test(corrupt&&!File.Exists(dest),"corrupt local part never commits ZIP");
+            File.WriteAllBytes(dest,fixture);bool conflict=false;try{GitHub.MergeLocal(idx,dest,_=>{});}catch(InvalidDataException){conflict=true;}
+            test(conflict&&File.ReadAllBytes(dest).SequenceEqual(fixture),"existing different ZIP never overwritten");
+        }finally{Directory.Delete(dir,true);}
     }
 }

@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 root=$(realpath "${1:?CI rootfs}")
-[[ $EUID == 0 && $root != / && -f $root/usr/share/tabletos/image-version && $(cat "$root/usr/share/tabletos/image-version") == 0.6.4 ]]
+[[ $EUID == 0 && $root != / && -f $root/usr/share/tabletos/image-version && $(cat "$root/usr/share/tabletos/image-version") == 0.6.5 ]]
 run(){ chroot "$root" "$@"; }
 offline(){ run /usr/bin/systemctl --root=/ --no-reload "$@"; }
 for file in /usr/bin/gsettings /usr/bin/phosh-session /usr/bin/phoc /usr/libexec/phosh /usr/bin/gnome-session /usr/bin/chvt /usr/bin/wayland-info /usr/bin/busctl /usr/bin/wlopm /usr/bin/wlr-randr /usr/bin/grim; do
@@ -32,8 +32,8 @@ done
 run runuser -u tablet -- sh -c 'umask 077; f=$(mktemp /home/tablet/.config/dconf/.write-test.XXXXXX) && rm -- "$f"'
 printf 'PASS: tablet home and DConf directories writable by tablet\n'
 # Assert the DEB installed the expected modern shell, not a stale base launcher.
-[[ $(cat "$root/usr/share/tabletos/shell-version") == 0.6.4 ]]
-grep -qF "MODERN_VERSION = '0.6.4'" "$root/usr/bin/tabletos-launcher"
+[[ $(cat "$root/usr/share/tabletos/shell-version") == 0.6.5 ]]
+grep -qF "MODERN_VERSION = '0.6.5'" "$root/usr/bin/tabletos-launcher"
 # Preserve both the original launcher desktop ID and the GTK Wayland app ID.
 if [[ -f $root/usr/share/applications/tabletos.desktop && ! -e $root/usr/share/applications/tabletos-launcher.desktop ]]; then
   cat > "$root/usr/share/applications/tabletos-launcher.desktop" <<'DESKTOP'

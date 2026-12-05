@@ -202,7 +202,7 @@ clean without an active config. Safe Cancel remains cooperative. The packaged
 EXE self-tests use temporary directories, not a physical FAT32 ESP. Physical
 boot and durability tests of this C# implementation still required.
 
-## Windows 0.5.11: public image catalogue
+## Windows 0.5.12: public image catalogue
 
 The installer and image versions are separate. On startup and Refresh latest
 versions, the catalogue shows the highest published version and run/attempt
@@ -218,3 +218,17 @@ The confirmation shows image version, build number, attempt, date, size and
 preview status. The saved ZIP name includes the exact tag. Local ZIPs show
 their actual manifest identity. A failed online check does not prevent local
 installation. No authentication or changes to raw disk/EFI safeguards.
+
+## Unified package (installer 0.5.12)
+
+Use **Open package / parts...** with the same complete ZIP, download JSON, or
+numbered ZIP part used by Virtual Lab. JSON and all parts must be together.
+Choose a destination for the assembled ZIP. Each part and the assembled ZIP
+are SHA-256 checked, and its manifest must match the index build identity.
+An existing matching ZIP is reused; a conflicting ZIP is refused, never
+overwritten. This operation is cancellable and does not access SD/EFI.
+The downloaded ZIP can be opened directly by Virtual Lab, no IMG export
+required. All physical disk and EFI checks are unchanged.
+
+### Run the same package in QEMU
+Open/download a package once, then use **Run in QEMU** in a non-elevated installer. Python 3.9+ and QEMU must be installed. The EXE embeds the same Virtual Lab Python source used in CI; no separate checkout or Python script download is required. Optional custom QEMU directory. VM writes a temporary QCOW2 overlay only; Cancel / Stop terminates the VM process tree and may leave temporary files on forced cancellation. The image is unchanged. Diagnostics in `%LOCALAPPDATA%/TabletOS/VM-results`. Reopen as administrator only for SD/EFI operations.

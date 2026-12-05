@@ -22,12 +22,10 @@ python tools/TabletOS-VirtualLab.py --seconds 600
 
 Without an image argument, the lab enumerates the public `rocky57/TabletOS`
 GitHub releases (including prereleases), selects the newest published Miix image
-by publication time, downloads the index and all named ZIP parts, and verifies
+by version/run/attempt (Performance by default), downloads the index and all named ZIP parts, and verifies
 SHA-256 before use. Installer-only releases and drafts are excluded. It will
 fail rather than silently fall back to an older release if the selected release
-is incomplete or invalid. No token is required. The newest standard image may
-be newer than the experimental performance image; select `--channel performance`
-to require the latter. `--channel standard` selects the non-performance build
+is incomplete or invalid. No token is required. The default is Performance; use `--channel latest` for all compatible channels. `--channel standard` selects the non-performance build
 track (which may also be a prerelease). `--release TAG` pins one exact release.
 
 QEMU is detected in PATH and common Windows installation directories; use
@@ -51,7 +49,7 @@ actual raw image manifest. Use `--work-dir PATH` to override. Verified download
 parts stay under `downloads/<release-id>/` in the selected storage, so complete
 parts can be reused and corrupt parts are downloaded again. The cache is not
 automatically pruned; remove old cache directories manually when not running the
-lab. Temporary joined ZIP, raw extracted image and overlay are removed normally.
+lab. The assembled verified ZIP is cached for automatic downloads; temporary merged ZIPs, extracted raw images and overlays are removed normally.
 A forced kill can leave temporary/partial files. Large images may need more
 space than the initial estimate, and guest writes can grow the overlay.
 
@@ -165,3 +163,49 @@ scale 1, and its connected/enabled DRM connector. Retain all live shell,
 D-Bus, idle settings, VT and launcher checks, and the host's two subsequent
 usable QMP framebuffer captures. Do not turn old failed reports into PASS.
 The physical system, kernel and kernel cache inputs are unchanged.
+
+## Unified package and local display diagnostics (Aurora 2)
+
+The public release still consists of `TabletOS-Miix-download.json` and numbered
+ZIP parts for transfer. They are **one installer ZIP**, not separate image
+formats. Virtual Lab now defaults to Performance/Aurora, with the same
+version/run/attempt ordering as the Windows installer. A local ZIP, download
+JSON, any numbered part or a directory containing them is accepted. A complete
+sibling `TabletOS-Miix.zip` with matching SHA-256 can be reused without its parts.
+
+Windows CMD, repository root:
+
+```cmd
+python tools\TabletOS-VirtualLab.py --download-only "D:\Pobrane\TabletOS-Miix.zip"
+python tools\TabletOS-VirtualLab.py "D:\Pobrane\TabletOS-Miix.zip" --require-gui --seconds 840 --after-boot 30
+python tools\TabletOS-VirtualLab.py "D:\Pobrane\TabletOS-Miix-download.json" --merge-only "D:\Pobrane\TabletOS-Miix.zip"
+```
+
+The Windows installer 0.5.12 accepts the same ZIP/JSON/parts. It merges with
+SHA-256 checks and never overwrites a conflicting ZIP. Only Virtual Lab uses an
+internal disposable raw image/overlay; no manual decompression is necessary.
+The original download parts are kept in the cache to permit recovery, and a
+complete verified ZIP is cached for subsequent runs.
+
+The fifth mandatory CI gate now tests the actual packaged JSON/parts after the
+four raw/split boot tests, before uploading the release artifact. Both online
+local runs and CI use the pinned QEMU upstream v10.1.0 IA32 firmware pair by
+default; explicit firmware and offline/installed modes remain available. This
+changes the firmware used by the fifth test from the runner's distro firmware;
+that combination must pass CI before a new release is published. QEMU itself
+is not bundled and host versions may differ. The report records both firmware
+SHA-256 hashes, QEMU version, display backend, package SHA-256 and image build.
+
+QEMU and qemu-img are preflighted from the same directory before extraction.
+On Windows the default visible backend prefers SDL if available. If the host
+window stays black, use the same local ZIP with `--headless --require-gui
+--seconds 840 --after-boot 30`, then inspect `screen.png`, `guest-screen.png`
+and `report.json`. If headless passes with usable frames but the window is
+black, try `--display-backend gtk` or `--display-backend sdl` (if installed).
+If headless fails, send the result directory ZIP including serial.log.
+Modern build metadata automatically enables the GUI gate (0.6.2+); use
+`--boot-only` explicitly for a legacy boot-only investigation. A PASS still
+requires repeated nonblank QMP frames; the window frontend is not covered by CI.
+
+### Manual VM session
+Use `python tools/TabletOS-VirtualLab.py TabletOS-Miix.zip --seconds 0` to keep the VM running until closed. On Windows choose `--qemu-dir` for a custom installation. `--headless` tests the real QMP framebuffer without a host window; compare screen.png and guest-screen.png. Local JSON/parts input reuses a verified sibling ZIP or creates a verified canonical ZIP in the storage cache; the printed path can be opened by the installer.

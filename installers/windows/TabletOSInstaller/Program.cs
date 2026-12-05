@@ -30,12 +30,12 @@ sealed class Installer : Form {
     Task cancelDispatch=Task.CompletedTask;
     bool busy,closeRequested;
     public Installer(){
-        Text="TabletOS Installer 0.5.11 - development preview";Width=900;Height=690;MinimumSize=new Size(700,570);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;Font=new Font("Segoe UI",10);
+        Text="TabletOS Installer 0.5.12 - development preview";Width=900;Height=690;MinimumSize=new Size(700,570);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;Font=new Font("Segoe UI",10);
         var root=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(12),ColumnCount=1,RowCount=4};root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.Percent,60));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.Percent,40));Controls.Add(root);
         var head=new Label{AutoSize=true,Text="TabletOS  /  Windows installer",Font=new Font("Segoe UI",18,FontStyle.Bold),Margin=new Padding(0,0,0,8)};root.Controls.Add(head,0,0);root.Controls.Add(tabs,0,1);var statusRow=new TableLayoutPanel{Dock=DockStyle.Fill,AutoSize=true,ColumnCount=2,RowCount=1};statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));state.MaximumSize=new Size(650,0);statusRow.Controls.Add(state,0,0);statusRow.Controls.Add(cancelOperation,1,0);root.Controls.Add(statusRow,0,2);cancelOperation.Click+=(_,_)=>RequestCancel(false);root.Controls.Add(log,0,3);
         var miix=new TabPage("Miix 300-10IBY");tabs.TabPages.Add(miix);var m=PanelFor(miix);
-        Add(m,new Label{AutoSize=true,Text="1. Select the QEMU-tested Miix ZIP or download it from rocky57/TabletOS."});
-        Row(m,source,Btn("Open ZIP...",PickZip));
+        Add(m,new Label{AutoSize=true,Text="1. Open the same TabletOS ZIP, download JSON or ZIP part used by Virtual Lab, or download it from rocky57/TabletOS."});
+        Row(m,source,Btn("Open package / parts...",PickZip));
         Add(m,selectedImage);
         channel.Items.AddRange(new object[]{"Performance / Aurora (recommended)","Classic Edition","All published Miix releases"});channel.SelectedIndex=0;
         Row(m,channel,Btn("Refresh latest versions",RefreshReleases));Add(m,latestImages);
@@ -43,6 +43,7 @@ sealed class Installer : Form {
         channel.SelectedIndexChanged+=(_,_)=>PopulateReleases();releases.SelectedIndexChanged+=(_,_)=>ShowRelease();
         Add(m,new Label{AutoSize=true,MaximumSize=new Size(740,0),Text="Public GitHub Releases: no token. Preview images are experimental. A failed/unpublished build will not appear here."});
         Row(m,new Label{AutoSize=true,Text="Installer updates: download the next verified EXE"},Btn("Check installer update",UpdateInstaller));
+        Row(m,new Label{AutoSize=true,Text="Run selected ZIP in a disposable VM (Python 3 + QEMU installed; no SD/EFI writes)."},Btn("Run in QEMU",RunVirtualLab));
         Add(m,new Label{AutoSize=true,Text="2. Connect a SPARE microSD through a USB reader. Only eligible USB/SD disks appear."});
         Row(m,disks,Btn("Refresh disks",RefreshDisks));
         var buttons=new FlowLayoutPanel{AutoSize=true,Dock=DockStyle.Fill,WrapContents=true};buttons.Controls.Add(Btn("Verify package (optional)",ValidatePackage));buttons.Controls.Add(Btn("Check SD access",CheckAccess));buttons.Controls.Add(Btn("Check Miix EFI",CheckEfi));buttons.Controls.Add(Btn("Recover EFI space",RecoverEfi));buttons.Controls.Add(Btn("Export IMG for Rufus",ExportImage));buttons.Controls.Add(Btn("Write SD (verify during write)",Write));buttons.Controls.Add(Btn("Add / Repair TabletOS Boot",InstallRefind));Add(m,buttons);
@@ -54,7 +55,7 @@ sealed class Installer : Form {
         Add(a,new Label{AutoSize=true,Text="ARM64 userspace/reference kernels are NOT flashable. Enable USB debugging and accept the device prompt for ADB."});
         Shown+=(_,_)=>RefreshReleases();
         FormClosing+=(_,e)=>{if(busy){e.Cancel=true;RequestCancel(true);}};
-        Append("Installer 0.5.11 | image format 0.4.0 (legacy + current builds) | "+(Environment.Is64BitProcess?"x64":"x86"));Append(Shell.Admin?"Administrator: yes":"Administrator: no. Restart with Run as administrator for disk/EFI operations.");Append("No physical device tests yet. Use a spare SD and back up your EFI first.");
+        Append("Installer 0.5.12 | image format 0.4.0 (legacy + current builds) | "+(Environment.Is64BitProcess?"x64":"x86"));Append(Shell.Admin?"Administrator: yes":"Administrator: no. Restart with Run as administrator for disk/EFI operations.");Append("No physical device tests yet. Use a spare SD and back up your EFI first.");
     }
     static TableLayoutPanel PanelFor(TabPage tab){var panel=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(10),ColumnCount=1,AutoScroll=true,AutoSize=true};panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));tab.Controls.Add(panel);return panel;}
     static Button Btn(string label,Action action){var b=new Button{Text=label,AutoSize=true,Margin=new Padding(3),Padding=new Padding(5,2,5,2)};b.Click+=(_,_)=>{try{action();}catch(Exception e){MessageBox.Show(e.Message,"TabletOS",MessageBoxButtons.OK,MessageBoxIcon.Error);}};return b;}
@@ -85,7 +86,22 @@ sealed class Installer : Form {
         finally{try{await cancelDispatch;}catch(Exception e){Append("WARNING: cancellation notification: "+e.Message);}activeOperation=null;busy=false;tabs.Enabled=true;cancelOperation.Enabled=false;bool close=closeRequested;closeRequested=false;if(close)BeginInvoke(new Action(Close));}
     }
     void Work(string title,Action action)=>Work(title,()=>{action();return Task.CompletedTask;});
-    void PickZip(){using var f=new OpenFileDialog{Filter="TabletOS verified package (*.zip)|*.zip",CheckFileExists=true};if(f.ShowDialog(this)!=DialogResult.OK)return;using var p=new Package(f.FileName);source.Text=f.FileName;selectedImage.Text="Selected ZIP: "+p.Description+" (metadata only; verify before use)";Append(selectedImage.Text);}
+    void PickZip(){
+        using var f=new OpenFileDialog{Filter="TabletOS package or parts (*.zip;*.json;*.part*)|*.zip;*.json;*.part*|All files (*.*)|*.*",CheckFileExists=true};
+        if(f.ShowDialog(this)!=DialogResult.OK)return;
+        string input=f.FileName;
+        if(Path.GetExtension(input).Equals(".zip",StringComparison.OrdinalIgnoreCase)){
+            using var p=new Package(input);source.Text=input;selectedImage.Text="Selected ZIP: "+p.Description+" (metadata only; verify before use)";Append(selectedImage.Text);return;
+        }
+        string index=Path.GetExtension(input).Equals(".json",StringComparison.OrdinalIgnoreCase)?input:GitHub.IndexForPart(input);
+        using var save=new SaveFileDialog{Filter="TabletOS ZIP archive (*.zip)|*.zip",FileName="TabletOS-Miix.zip",InitialDirectory=Path.GetDirectoryName(index),OverwritePrompt=false};
+        if(save.ShowDialog(this)!=DialogResult.OK)return;
+        string dest=save.FileName;
+        Work("Assembling and verifying canonical TabletOS ZIP (no SD or EFI writes)",()=>{
+            string path=GitHub.MergeLocal(index,dest,Append);using var p=new Package(path);string description=p.Description;
+            Invoke(new Action(()=>{source.Text=path;selectedImage.Text="Selected ZIP: "+description+" (local parts SHA256 verified)";}));
+        });
+    }
     void PopulateReleases(){
         string? prior=(releases.SelectedItem as MiixRelease)?.Tag;
         releases.Items.Clear();
@@ -138,6 +154,44 @@ sealed class Installer : Form {
     void RefreshDisks(){Work("Detecting USB / SD disks",()=>{Checks.Require(Shell.Admin,"Restart as Administrator");var all=Shell.Disks();foreach(var d in all)Append((d.Eligible?"Eligible: ":"Excluded: ")+d);Invoke(new Action(()=>{disks.Items.Clear();foreach(var d in all.Where(x=>x.Eligible))disks.Items.Add(d);disks.SelectedIndex=-1;}));});}
     string ZipPath(){Checks.Require(File.Exists(source.Text),"Select a compatible Miix ZIP first");return source.Text;}
     Disk Selected(){Checks.Require(disks.SelectedItem is Disk,"Refresh and explicitly select the spare microSD");return (Disk)disks.SelectedItem!;}
+    void RunVirtualLab(){
+        if(Shell.Admin){MessageBox.Show(this,"For VM tests reopen TabletOS Manager normally (not as administrator). SD and EFI operations still require elevation.","Run QEMU",MessageBoxButtons.OK,MessageBoxIcon.Information);return;}
+        if(!File.Exists(source.Text)){MessageBox.Show(this,"Open or download a compatible ZIP first.");return;}
+        string path=ZipPath();
+        string? qemuDir=null;
+        if(MessageBox.Show(this,"Use a custom QEMU installation directory? Choose No for automatic detection.","QEMU directory",MessageBoxButtons.YesNo,MessageBoxIcon.Question)==DialogResult.Yes){
+            using var folder=new FolderBrowserDialog{Description="Directory containing qemu-system-x86_64.exe and qemu-img.exe"};
+            if(folder.ShowDialog(this)!=DialogResult.OK)return;
+            qemuDir=folder.SelectedPath;
+        }
+        string? qemu=qemuDir;
+        Work("Running the selected ZIP in Virtual Lab (no physical disk or EFI writes)",async()=>{
+            string results=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"TabletOS","VM-results",DateTime.UtcNow.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N")[..8]);
+            Directory.CreateDirectory(results);
+            string script=Path.Combine(Path.GetTempPath(),"TabletOS-VirtualLab-"+Guid.NewGuid().ToString("N")+".py");
+            try{
+                using(var embedded=typeof(Installer).Assembly.GetManifestResourceStream("TabletOS.VirtualLab.py")??throw new InvalidDataException("Missing embedded Virtual Lab"))
+                using(var output=new FileStream(script,FileMode.CreateNew,FileAccess.Write,FileShare.None)){embedded.CopyTo(output);}
+                ProcessStartInfo Setup(string exe,bool py){
+                    var si=new ProcessStartInfo(exe){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
+                    if(py)si.ArgumentList.Add("-3");si.ArgumentList.Add("-u");si.ArgumentList.Add(script);si.ArgumentList.Add(path);
+                    si.ArgumentList.Add("--seconds");si.ArgumentList.Add("0");si.ArgumentList.Add("--output");si.ArgumentList.Add(results);
+                    if(qemu!=null){si.ArgumentList.Add("--qemu-dir");si.ArgumentList.Add(qemu);}return si;
+                }
+                Process? process;
+                try{process=Process.Start(Setup("py.exe",true));}
+                catch(Win32Exception){process=Process.Start(Setup("python.exe",false));}
+                using var child=process??throw new IOException("Cannot start Python 3; install Python and QEMU first");
+                Append("Virtual Lab results: "+results);
+                async Task Pump(StreamReader reader){string? line;while((line=await reader.ReadLineAsync())!=null)Append(line);}
+                var stdout=Pump(child.StandardOutput);var stderr=Pump(child.StandardError);
+                try{await child.WaitForExitAsync(OperationCancel.Token);await Task.WhenAll(stdout,stderr);}
+                catch(OperationCanceledException){try{if(!child.HasExited)child.Kill(true);}catch(Exception e){Append("WARNING: cannot stop VM process: "+e.Message);}await child.WaitForExitAsync();await Task.WhenAll(stdout,stderr);throw;}
+                Append("VM exited: "+child.ExitCode+". Inspect report.json and screen.png in "+results);
+                if(child.ExitCode!=0)Append("VM ended before all diagnostic gates passed (or the user closed it). No physical device modified.");
+            }finally{try{File.Delete(script);}catch(IOException e){Append("Temporary script cleanup: "+e.Message);}}
+        });
+    }
     void ValidatePackage(){string path=ZipPath();Work("Validating package (no device writes)",()=>{using var p=new Package(path);p.Validate(Append);});}
     void ExportImage(){string path=ZipPath();using var dialog=new SaveFileDialog{Filter="Raw disk image (*.img)|*.img",FileName="TabletOS-Miix300-SD.img",OverwritePrompt=true};if(dialog.ShowDialog(this)!=DialogResult.OK)return;string dest=dialog.FileName;Checks.Require(!File.Exists(dest),"Choose a new file on a different drive than the target SD");Work("Exporting raw image with streaming verification (no physical disk write)",()=>{using var p=new Package(path);string tmp=dest+".partial-"+Guid.NewGuid().ToString("N");try{using(var output=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){p.CopyRawTo((b,n)=>output.Write(b,0,n),Append,"Export");output.Flush(true);}OperationCancel.Check();File.Move(tmp,dest);Append("Export ready: "+dest+". Use a separate image writer on the spare SD, then Add / Repair TabletOS Boot with the SAME original ZIP. Do not boot or format the card before rEFInd verification.");}finally{if(File.Exists(tmp))File.Delete(tmp);}});}
     void CheckAccess(){Disk d=Selected();Work("Read-only SD diagnostics",()=>{Shell.Recheck(d);Append("Disk: "+d);foreach(var path in LockedDisk.TargetVolumes(d.Number,Append))Append("Volume: "+path);using var handle=new LockedDisk(d,false,Append);handle.ProbeRead();Append("Physical read handle OK. Write lock is checked separately before any write.");});}

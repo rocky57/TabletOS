@@ -7,9 +7,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>TabletOS</RootNamespace>
     <AssemblyName>TabletOS-Installer</AssemblyName>
-    <Version>0.5.11</Version>
+    <Version>0.5.12</Version>
     <PublishTrimmed>false</PublishTrimmed>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
   <ItemGroup><PackageReference Include="ZstdSharp.Port" Version="0.8.8" /></ItemGroup>
+  <ItemGroup><EmbeddedResource Include="../../../tools/TabletOS-VirtualLab.py" LogicalName="TabletOS.VirtualLab.py" /></ItemGroup>
 </Project>

@@ -199,8 +199,104 @@ class LabTests(unittest.TestCase):
             (self.root / name).write_bytes(block)
             parts.append({'name': name, 'size': len(block), 'sha256': hashlib.sha256(block).hexdigest()})
         index = self.root / 'TabletOS-Miix-download.json'
-        index.write_text(json.dumps({'schema': 1, 'device': 'MIIX-300-10IBY', 'size': len(b), 'sha256': hashlib.sha256(b).hexdigest(), 'parts': parts}))
+        index.write_text(json.dumps({'schema': 1, 'device': 'MIIX-300-10IBY', 'systemVersion': '0.4.0', 'size': len(b), 'sha256': hashlib.sha256(b).hexdigest(), 'parts': parts}))
         return index, data
+
+    def canonical_parts(self):
+        raw=b'canonical SD'; digest=hashlib.sha256(raw).hexdigest()
+        build=dict(imageVersion='0.6.4',baseVersion='0.4.0',shellVersion='0.6.4',buildNumber=9,buildAttempt=1,runId=100,commit='a'*40)
+        path=self.root/'canonical.zip'
+        manifest=dict(device='MIIX-300-10IBY',systemVersion='0.4.0',build=build,files={'disk.img':dict(size=len(raw),sha256=digest)},raw=dict(size=len(raw),sha256=digest))
+        with zipfile.ZipFile(path,'w') as z:
+            z.writestr('disk.img',raw);z.writestr('WINDOWS-INSTALLER.json',json.dumps(manifest))
+        data=path.read_bytes(); parts=[]
+        for n,b in enumerate((data[:len(data)//2],data[len(data)//2:]),1):
+            name=f'TabletOS-Miix.zip.part{n:03}';(self.root/name).write_bytes(b);parts.append(dict(name=name,size=len(b),sha256=hashlib.sha256(b).hexdigest()))
+        j=dict(schema=1,device='MIIX-300-10IBY',systemVersion='0.4.0',build=build,parts=parts,size=len(data),sha256=hashlib.sha256(data).hexdigest())
+        index=self.root/LAB.INDEX;index.write_text(json.dumps(j));return index,path,raw,j
+
+    def test_canonical_merge_matches_original_and_all_inputs(self):
+        index,path,raw,j=self.canonical_parts();dest=self.root/'TabletOS-Miix.zip'
+        self.assertEqual(LAB.merge_package(index,dest),dest);self.assertEqual(dest.read_bytes(),path.read_bytes())
+        for n,arg in enumerate((self.root,index,self.root/j['parts'][0]['name'],dest)):
+            work=self.work/str(n);work.mkdir();report={}
+            self.assertEqual(LAB.extract_image(arg,work,report).read_bytes(),raw)
+            self.assertEqual(report['package_sha256'],j['sha256']);self.assertEqual(report['image_build'],j['build'])
+        # A previously verified full ZIP can be used without its transport chunks.
+        for p in j['parts']: (self.root/p['name']).unlink()
+        self.assertEqual(LAB.merge_package(index,dest),dest)
+
+    def test_merge_without_os_link_on_termux(self):
+        index,path,raw,j=self.canonical_parts();dest=self.root/'merged.zip'
+        # Do not mutate Python's real os module. Simulate an Android build
+        # where os.link does not exist at all.
+        from types import SimpleNamespace
+        with mock.patch.object(LAB,'os',SimpleNamespace(name='posix')):
+            self.assertEqual(LAB.merge_package(index,dest),dest)
+        self.assertEqual(dest.read_bytes(),path.read_bytes())
+        self.assertTrue(LAB.file_matches(dest,j['size'],j['sha256']))
+
+    def test_merge_hardlink_rejected_by_filesystem(self):
+        from types import SimpleNamespace
+        for i,error in enumerate((PermissionError('unsupported'),NotImplementedError('unsupported'))):
+            index,path,raw,j=self.canonical_parts();dest=self.root/f'merged-{i}.zip'
+            fake=SimpleNamespace(name='posix',link=mock.Mock(side_effect=error))
+            with mock.patch.object(LAB,'os',fake):
+                self.assertEqual(LAB.merge_package(index,dest),dest)
+            self.assertEqual(dest.read_bytes(),path.read_bytes())
+
+    def test_merge_fallback_does_not_overwrite_destination_race(self):
+        from types import SimpleNamespace
+        index,path,raw,j=self.canonical_parts();dest=self.root/'merged.zip'
+        def concurrent_destination(src,dst):
+            dst.write_bytes(b'other writer');raise FileExistsError(str(dst))
+        fake=SimpleNamespace(name='posix',link=concurrent_destination)
+        with mock.patch.object(LAB,'os',fake):
+            with self.assertRaises(FileExistsError):LAB.merge_package(index,dest)
+        self.assertEqual(dest.read_bytes(),b'other writer')
+
+    def test_merge_fallback_removes_only_failed_new_copy(self):
+        from types import SimpleNamespace
+        index,path,raw,j=self.canonical_parts();dest=self.root/'merged.zip'
+        with mock.patch.object(LAB,'os',SimpleNamespace(name='posix')),mock.patch.object(LAB,'file_matches',return_value=False):
+            with self.assertRaisesRegex(ValueError,'copy checksum mismatch'):
+                LAB.merge_package(index,dest)
+        self.assertFalse(dest.exists())
+        self.assertEqual(path.read_bytes(),b''.join((self.root/p['name']).read_bytes() for p in j['parts']))
+
+    def test_merge_never_overwrites_or_publishes_corrupt_parts(self):
+        index,path,raw,j=self.canonical_parts();dest=self.root/'TabletOS-Miix.zip';dest.write_bytes(b'old')
+        with self.assertRaisesRegex(ValueError,'Existing ZIP'):LAB.merge_package(index,dest)
+        self.assertEqual(dest.read_bytes(),b'old');dest.unlink()
+        part=self.root/j['parts'][0]['name'];part.write_bytes(b'X'*part.stat().st_size)
+        with self.assertRaisesRegex(ValueError,'Part checksum'):LAB.merge_package(index,dest)
+        self.assertFalse(dest.exists())
+
+    def test_manifest_build_identity_mismatch(self):
+        index,path,raw,j=self.canonical_parts();j['build']['runId']=999;index.write_text(json.dumps(j))
+        with self.assertRaisesRegex(ValueError,'different builds'):LAB.merge_package(index,self.root/'TabletOS-Miix.zip')
+        with self.assertRaisesRegex(ValueError,'different builds'):LAB.extract_image(index,self.work)
+
+    def test_release_default_same_order_as_installer(self):
+        old,_,_=self.release('miix-performance-v0.6.3-999-1','2026-12-05T12:00:00Z',1)
+        classic,_,_=self.release('miix-v0.5.3-999-1','2026-12-05T12:00:00Z',2)
+        new,_,_=self.release('miix-performance-v0.6.4-100-2','2026-12-05T10:00:00Z',3)
+        with mock.patch.object(LAB,'api',return_value=[old,classic,new]):self.assertEqual(LAB.choose_release(),new)
+
+    def test_display_backend_and_version_preflight(self):
+        exe=self.work/('qemu-system-x86_64.exe' if LAB.os.name=='nt' else 'qemu-system-x86_64');exe.touch()
+        img=exe.with_name('qemu-img.exe' if LAB.os.name=='nt' else 'qemu-img');img.touch()
+        def process(cmd,**kwargs):
+            text='sdl\ngtk\n' if cmd[1]=='-display' else 'QEMU emulator version 10.1.0\n'
+            return LAB.subprocess.CompletedProcess(cmd,0,text,'')
+        args=argparse.Namespace(display_backend='sdl',headless=False);report={}
+        with mock.patch.object(LAB,'executable',return_value=str(exe)),mock.patch.object(LAB.subprocess,'run',side_effect=process):
+            self.assertEqual(LAB.qemu_preflight(args,report),(str(exe),str(img)))
+            self.assertEqual(report['display_backend'],'sdl')
+            args.headless=True;LAB.qemu_preflight(args,report);self.assertEqual(report['display_backend'],'none')
+        def bad(cmd,**kwargs):return LAB.subprocess.CompletedProcess(cmd,1,'','missing DLL')
+        with mock.patch.object(LAB,'executable',return_value=str(exe)),mock.patch.object(LAB.subprocess,'run',side_effect=bad):
+            with self.assertRaisesRegex(RuntimeError,'preflight failed'):LAB.qemu_preflight(args,{})
 
     def test_split_index(self):
         index, data = self.parts()
@@ -423,22 +519,29 @@ class LabTests(unittest.TestCase):
         lab = s.index('Virtual Lab - capture')
         for gate in ('test-uefi.sh','test-split-boot.sh','test-refind-boot.sh'):
             self.assertLess(s.index(gate),lab)
-        self.assertLess(lab,s.index('      - name: Build Windows-compatible manifest'))
-        self.assertNotIn('continue-on-error: true',s[lab:s.index('      - name: Build Windows-compatible manifest')])
-        self.assertIn('--require-gui',s[lab:s.index('      - name: Build Windows-compatible manifest')])
+        pkg=s.index('      - name: Build canonical installer ZIP')
+        upload=s.index('name: TabletOS-Miix-Performance-v0.6.5-run')
+        self.assertLess(pkg,lab);self.assertLess(lab,upload)
+        gate=s[lab:s.index('      - uses: actions/upload-artifact@v4',lab)]
+        self.assertNotIn('continue-on-error: true',gate);self.assertIn('--require-gui',gate)
+        self.assertIn('miix-perf-release/TabletOS-Miix-download.json',gate);self.assertIn('--firmware-source qemu',gate)
         self.assertIn('miix-virtual-lab-${{ github.run_id }}-${{ github.run_attempt }}',s)
         self.assertIn('python3 tests/test-virtual-lab.py',s)
 
 
     def release(self, tag='miix-performance-v0.6.1-100-1', published='2026-12-04T10:00:00Z', ident=42):
         index,_=self.parts(); j=json.loads(index.read_text())
+        import re
+        m=re.fullmatch(r'miix-(?:performance-)?v(\d+\.\d+\.\d+)-(\d+)-(\d+)',tag)
+        j['build']=dict(imageVersion=m[1],baseVersion='0.4.0',shellVersion=m[1],buildNumber=1,runId=int(m[2]),buildAttempt=int(m[3]),commit='a'*40)
+        index.write_text(json.dumps(j))
         assets=[]
         for name in [LAB.INDEX]+[p['name'] for p in j['parts']]:
             b=(self.root/name).read_bytes()
-            assets.append(dict(name=name,size=len(b),digest='sha256:'+hashlib.sha256(b).hexdigest(),browser_download_url=f'https://github.com/{LAB.REPO}/releases/download/{tag}/{name}'))
+            assets.append(dict(name=name,state='uploaded',size=len(b),digest='sha256:'+hashlib.sha256(b).hexdigest(),browser_download_url=f'https://github.com/{LAB.REPO}/releases/download/{tag}/{name}'))
         return dict(tag_name=tag,published_at=published,id=ident,draft=False,prerelease=True,assets=assets),j,index.read_bytes()
 
-    def test_latest_uses_publish_date_and_includes_prerelease(self):
+    def test_latest_uses_version_and_includes_prerelease(self):
         newest,_,_=self.release()
         older,_,_=self.release('miix-v0.5.3-200-1','2026-12-03T10:00:00Z',43)
         installer=dict(newest,tag_name='windows-installer-v0.5.8',published_at='2026-12-05T00:00:00Z')
@@ -525,7 +628,7 @@ class LabTests(unittest.TestCase):
 
     def test_no_argument_defaults_to_download(self):
         def fake_run(a,out,r):
-            self.assertIsNone(a.image);self.assertEqual(a.channel,'latest');r['error']='fixture'
+            self.assertIsNone(a.image);self.assertEqual(a.channel,'performance');r['error']='fixture'
         with mock.patch.object(LAB,'run_vm',side_effect=fake_run),contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(LAB.main(['--output',str(self.root/'results')]),2)
 

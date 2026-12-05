@@ -107,7 +107,7 @@ class Userspace(unittest.TestCase):
     def test_state_age(self):
         f=self.file('state','{}')
         with mock.patch.object(c,'STATE',f):
-            self.assertIsNone(c.state_read());f.write_text(json.dumps({'monotonic':time.monotonic(),'version':'0.6.4'}));self.assertEqual(c.state_read()['version'],'0.6.4')
+            self.assertIsNone(c.state_read());f.write_text(json.dumps({'monotonic':time.monotonic(),'version':'0.6.5'}));self.assertEqual(c.state_read()['version'],'0.6.5')
             f.write_text(json.dumps({'monotonic':time.monotonic()-60}));self.assertIsNone(c.state_read())
 
     def test_benchmark_small_and_cleanup(self):
@@ -119,7 +119,7 @@ class Userspace(unittest.TestCase):
         for n in ('perf_core.py','perf_engine.py','perf_ui.py','perf_cli.py','tabletos-performance.service','tabletos-performance.desktop'):
             self.assertIn(n,s)
         self.assertIn('install-userspace.sh',k);self.assertIn('ExecStartPre=',s);self.assertIn('state_read()',s)
-        self.assertIn('test-userspace.py',w);self.assertIn('--smoke-test',w);self.assertIn('0.6.4',w)
+        self.assertIn('test-userspace.py',w);self.assertIn('--smoke-test',w);self.assertIn('0.6.5',w)
         engine=(HERE/'perf_engine.py').read_text();self.assertNotIn('scaling_max_freq',engine);self.assertNotIn('drop_caches',engine);self.assertNotIn('efibootmgr',engine)
         for f in HERE.glob('perf_*.py'): compile(f.read_text(),str(f),'exec')
         subprocess.run(['bash','-n',str(HERE/'install-userspace.sh')],check=True)

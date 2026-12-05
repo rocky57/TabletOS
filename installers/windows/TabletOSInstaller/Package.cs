@@ -240,6 +240,39 @@ static class GitHub {
         var bytes=ms.ToArray();Checks.Require(bytes.LongLength==meta.Size&&(meta.Digest==null||Checks.Hash(bytes)==meta.Digest),"Release index size/digest mismatch");
         var index=JsonSerializer.Deserialize<ReleaseIndex>(bytes,Checks.Json)??throw new InvalidDataException("Invalid release index");ValidateReleaseIdentity(release,index);return index;
     }
+    internal static ReleaseIndex ReadLocalIndex(string indexPath){
+        var info=new FileInfo(indexPath);Checks.Require(info.Exists&&info.Length>0&&info.Length<=32768,"Invalid local download index size");
+        var index=JsonSerializer.Deserialize<ReleaseIndex>(File.ReadAllBytes(indexPath),Checks.Json)??throw new InvalidDataException("Invalid local index");ValidateIndex(index);return index;
+    }
+    internal static string IndexForPart(string partPath){
+        Checks.Require(Regex.IsMatch(Path.GetFileName(partPath),@"^TabletOS-Miix[.]zip[.]part[0-9]{3}$"),"Unknown ZIP part name");
+        return Path.Combine(Path.GetDirectoryName(Path.GetFullPath(partPath))!,IndexName);
+    }
+    internal static string MergeLocal(string indexPath,string dest,Action<string> log){
+        var index=ReadLocalIndex(indexPath);string directory=Path.GetDirectoryName(Path.GetFullPath(indexPath))!;
+        dest=Path.GetFullPath(dest);
+        void VerifyZip(string path){
+            using(var f=File.OpenRead(path)){Checks.Require(f.Length==index.Size&&Checks.Hash(f)==index.Sha256,"Existing ZIP differs from download index");}
+            using var package=new Package(path);Checks.Require(Equals(package.M.Build,index.Build),"Local index/image build identity mismatch");log("Verified package: "+package.Description);
+        }
+        if(File.Exists(dest)){VerifyZip(dest);return dest;}
+        var buf=new byte[1024*1024];string tmp=dest+".partial-"+Guid.NewGuid().ToString("N");
+        try{
+            using(var output=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None))using(var full=IncrementalHash.CreateHash(HashAlgorithmName.SHA256)){
+                long total=0;
+                foreach(var part in index.Parts){
+                    OperationCancel.Check();using var input=File.OpenRead(Path.Combine(directory,part.Name));
+                    Checks.Require(input.Length==part.Size,"Wrong part size: "+part.Name);
+                    using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);long size=0;int n;
+                    while((n=input.Read(buf,0,buf.Length))>0){OperationCancel.Check();size+=n;Checks.Require(size<=part.Size,"Part exceeds declared size");output.Write(buf,0,n);hash.AppendData(buf,0,n);full.AppendData(buf,0,n);total+=n;}
+                    Checks.Require(size==part.Size&&Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant()==part.Sha256,"Part checksum mismatch: "+part.Name);log("Verified part: "+part.Name);
+                }
+                Checks.Require(total==index.Size&&Convert.ToHexString(full.GetHashAndReset()).ToLowerInvariant()==index.Sha256,"Combined ZIP checksum mismatch");output.Flush(true);
+            }
+            using(var package=new Package(tmp)){Checks.Require(Equals(package.M.Build,index.Build),"Local index/image build identity mismatch");log("Verified package: "+package.Description);}
+            OperationCancel.Check();File.Move(tmp,dest);return dest;
+        }finally{if(File.Exists(tmp))File.Delete(tmp);}
+    }
     public static async Task Download(HttpClient client,MiixRelease release,ReleaseIndex index,string dest,Action<string> log){
         ValidateReleaseIdentity(release,index);
         Checks.Require(!File.Exists(dest),"Select a new filename; existing archives are never overwritten");

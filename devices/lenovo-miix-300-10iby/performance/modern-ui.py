@@ -1,8 +1,8 @@
 # TabletOS Modern UI: appended to the existing native GTK3 launcher at build time.
 # Pure catalogue/appearance helpers are importable without GTK for Termux tests.
 
-MODERN_VERSION = '0.6.4'
-MODERN_UI_REVISION = 'aurora-2'
+MODERN_VERSION = '0.6.5'
+MODERN_UI_REVISION = 'aurora-3'
 # id, caption, category, action type, immutable action, background, icon foreground
 MODERN_APPS = (
     ('internet', 'Internet', 'Multimedia', 'url', 'https://www.google.com/', '#147bea', '#ffffff'),
@@ -338,7 +338,28 @@ def modern_box(vertical=True, spacing=8, style=None):
     return box
 
 
-def modern_ready_marker(window, theme):
+def modern_layout_metrics(window, grid, scroll, dock_scroll):
+    # GTK logical pixels; recomputed after output modes change, not cached at startup.
+    monitor = Gdk.Display.get_default().get_monitor_at_window(window.get_window())
+    if monitor is None: return (0,0,0,0,0,False)
+    rect=monitor.get_geometry(); width=window.get_allocated_width(); height=window.get_allocated_height()
+    children=[c for c in grid.get_children() if c.get_visible() and c.get_child_visible()]
+    first=min((c.get_allocation().y for c in children),default=-1)
+    columns=sum(c.get_allocation().y==first for c in children)
+    dock_adj=dock_scroll.get_hadjustment(); grid_adj=scroll.get_vadjustment()
+    fits=(dock_adj.get_upper() <= dock_adj.get_page_size()+2 and grid_adj.get_upper() <= grid_adj.get_page_size()+2)
+    return width,height,rect.width,rect.height,columns,fits
+
+
+def modern_layout_ready(metrics):
+    w,h,mw,mh,cols,fits=metrics
+    if not mw or not mh or w < mw*.95 or h < mh*.90: return False
+    if mw>=1150 and mh>=740 and mw>mh:
+        return cols==6 and fits
+    return cols>=2
+
+
+def modern_ready_marker(window, theme, metrics):
     # A mapped native launcher is required by CI in addition to the live shell
     # and QEMU framebuffer; never write a marker in host/Xvfb smoke tests.
     runtime = os.environ.get('XDG_RUNTIME_DIR')
@@ -347,7 +368,7 @@ def modern_ready_marker(window, theme):
     try:
         if folder.stat().st_uid != os.getuid(): return
         p = folder/'tabletos-modern-ready'
-        p.write_text(f'{MODERN_VERSION} {os.getpid()} {theme}\n')
+        p.write_text(f'{MODERN_VERSION} {os.getpid()} {theme} '+ ' '.join(map(str,metrics[:5]))+'\n')
         def cleanup(_w):
             try:
                 if p.read_text().split()[1] == str(os.getpid()): p.unlink()
@@ -359,6 +380,7 @@ def modern_ready_marker(window, theme):
 def create_modern_window():
     from gi.repository import GdkPixbuf, Pango
     window = Gtk.Window(title='TabletOS • Modern UI')
+    home = '--home' in sys.argv
     window.set_default_size(1248, 736)
     if '--portrait-test' in sys.argv: window.set_default_size(760, 960)
     window.set_name('tabletos-modern')
@@ -369,13 +391,26 @@ def create_modern_window():
     css.connect('parsing-error', lambda _provider, _section, error: css_errors.append(str(error)))
     Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
     theme = [modern_read_theme()]
-    css.load_from_data(modern_theme_css(theme[0]).encode())
-    header = Gtk.HeaderBar(show_close_button=True)
+    # Use real local SVG files; some GTK3 loaders do not paint data: URLs.
+    # The per-window temporary directory is private and is removed on close.
+    import tempfile, re
+    wallpaper_dir=tempfile.TemporaryDirectory(prefix='tabletos-wallpaper-')
+    window.connect('destroy',lambda *_:wallpaper_dir.cleanup())
+    def apply_theme(key):
+        data=modern_theme_css(key)
+        if key!='lite':
+            target=Path(wallpaper_dir.name)/(key+'.svg')
+            if not target.exists(): target.write_text(modern_wallpaper_svg(key),encoding='utf-8')
+            data=re.sub(r'data:image/svg\+xml;base64,[A-Za-z0-9+/=]+',target.as_uri(),data)
+        css.load_from_data(data.encode())
+    apply_theme(theme[0])
+    header = Gtk.HeaderBar(show_close_button=not home)
     brand = modern_label('▦  TabletOS', 'section'); header.pack_start(brand)
     top_status = modern_label('TabletOS '+modern_image_version(), 'muted'); header.pack_end(top_status)
     menu = Gtk.MenuButton(); menu.add(Gtk.Image.new_from_icon_name('open-menu-symbolic', Gtk.IconSize.BUTTON)); menu.set_tooltip_text('Wygląd i ustawienia')
     pop = Gtk.Popover.new(menu); options = modern_box(spacing=8); options.set_border_width(14); pop.add(options); menu.set_popover(pop); header.pack_end(menu)
-    header.set_name('tabletos-modern-header'); window.set_titlebar(header)
+    header.set_name('tabletos-modern-header')
+    if not home: window.set_titlebar(header)
     startup = Gtk.ToggleButton(label='Autostart'); startup.set_active(not PREF.exists())
     def startup_changed(b):
         try:
@@ -390,14 +425,15 @@ def create_modern_window():
     def change_theme(b):
         key = b.get_active_id()
         if key not in MODERN_THEMES: return
-        theme[0] = key; css.load_from_data(modern_theme_css(key).encode())
+        theme[0] = key; apply_theme(key)
         refresh()
         try: modern_save_theme(key)
         except OSError as err: print('Cannot save theme:', err, file=sys.stderr)
     chooser.connect('changed', change_theme); options.pack_start(modern_label('Motyw ekranu'), False, False, 0); options.pack_start(chooser, False, False, 0); options.show_all()
     page = modern_box(spacing=10)
-    page.set_margin_start(24); page.set_margin_end(24); page.set_margin_top(16); page.set_margin_bottom(12)
-    middle = modern_box(False, 22); page.pack_start(middle, True, True, 0)
+    page.set_margin_start(22); page.set_margin_end(22); page.set_margin_top(9); page.set_margin_bottom(10)
+    if home: page.pack_start(header,False,False,0)
+    middle = modern_box(False, 20); page.pack_start(middle, True, True, 0)
     side = modern_box(spacing=15); side.set_size_request(320,-1)
     middle.pack_start(side, False, False, 0)
     clocks = modern_box(spacing=1)
@@ -444,7 +480,7 @@ def create_modern_window():
     search_button.connect('toggled', toggle_search)
     scroll = Gtk.ScrolledWindow(); scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC); right.pack_start(scroll, True, True, 0)
     grid = Gtk.FlowBox(); grid.set_selection_mode(Gtk.SelectionMode.NONE); grid.set_homogeneous(True)
-    grid.set_min_children_per_line(2); grid.set_max_children_per_line(6); grid.set_row_spacing(11); grid.set_column_spacing(12); grid.set_valign(Gtk.Align.START)
+    grid.set_min_children_per_line(2); grid.set_max_children_per_line(6); grid.set_row_spacing(8); grid.set_column_spacing(8); grid.set_valign(Gtk.Align.START)
     scroll.add(grid)
     cache = {}
     def picture(app_id, size):
@@ -456,9 +492,9 @@ def create_modern_window():
         label = 'Aplikacje' if app_id == 'apps' else MODERN_BY_ID[app_id][1]
         b = Gtk.Button(); b.get_style_context().add_class('modern-app'); b.set_relief(Gtk.ReliefStyle.NONE)
         b.set_tooltip_text(label); b.get_accessible().set_name(label)
-        b.set_size_request(58 if dock else 109, 60 if dock else 112)
+        b.set_size_request(58 if dock else 108, 60 if dock else 108)
         v = modern_box(spacing=5); v.set_halign(Gtk.Align.CENTER); v.set_valign(Gtk.Align.CENTER)
-        v.pack_start(picture(app_id, 54 if dock else 84), False, False, 0)
+        v.pack_start(picture(app_id, 54 if dock else 80), False, False, 0)
         if not dock:
             text = Gtk.Label(label=label); text.set_max_width_chars(13); text.set_ellipsize(Pango.EllipsizeMode.END); v.pack_start(text, False, False, 0)
         b.add(v); b.connect('clicked', lambda _b, i=app_id:modern_launch(window,i)); b.modern_id = app_id
@@ -474,7 +510,9 @@ def create_modern_window():
     leave_full.set_halign(Gtk.Align.CENTER); page.pack_end(leave_full, False, False, 0)
     leave_full.connect('clicked', lambda *_:full.set_active(False))
     def toggle_full(b):
-        if b.get_active(): window.fullscreen(); leave_full.show(); pop.popdown()
+        if b.get_active():
+            window.fullscreen(); pop.popdown()
+            if not home: leave_full.show()
         else: window.unfullscreen(); leave_full.hide()
     full.connect('toggled', toggle_full)
     def keypress(_w, event):
@@ -496,7 +534,7 @@ def create_modern_window():
         value, bar = metrics[key]; value.set_text(text); bar.set_fraction(fraction)
     def refresh():
         now = datetime.datetime.now(); clock.set_text(now.strftime('%H:%M')); date.set_text(modern_date_label(now))
-        mem, battery = system_status(); status.set_text('TabletOS '+modern_image_version()+' · Aurora 2')
+        mem, battery = system_status(); status.set_text('TabletOS '+modern_image_version()+' · Aurora 3')
         network = modern_network_status(Path('/sys/class/net'))
         connection_value.set_text(network)
         battery_value.set_text('Bateria: '+str(battery)+'%' if battery is not None else 'Brak odczytu baterii')
@@ -521,26 +559,50 @@ def create_modern_window():
     window.connect('destroy',lambda *_:GLib.source_remove(timer))
     last_narrow = [None]
     def adapt(_w, allocation):
-        narrow = allocation.width < 850
-        if narrow == last_narrow[0]: return
-        last_narrow[0] = narrow
+        narrow = allocation.width < 900
+        wide = allocation.width >= 1150
+        if (narrow,wide) == last_narrow[0]: return
+        last_narrow[0] = (narrow,wide)
         middle.set_orientation(Gtk.Orientation.VERTICAL if narrow else Gtk.Orientation.HORIZONTAL)
         side.set_orientation(Gtk.Orientation.HORIZONTAL if narrow else Gtk.Orientation.VERTICAL)
         side.set_size_request(-1 if narrow else 320,-1)
-        grid.set_max_children_per_line(5 if narrow else 6)
+        grid.set_min_children_per_line(6 if wide else 2)
+        grid.set_max_children_per_line(6 if wide else (4 if narrow else 5))
         # Portrait keeps clock and live performance, with more room for touch tiles.
         storage.set_visible(not narrow); connection.set_visible(not narrow)
     window.add(page); window.connect('size-allocate', adapt)
     window.modern_widgets = (grid, dock, chooser, cache, search, category, css_errors, rings)
+    window.modern_layout = lambda: modern_layout_metrics(window,grid,scroll,dock_scroll)
     window.show_all()
     # Build hidden search controls but keep them out of the default composition.
     tools.set_no_show_all(False); tools.show_all(); tools.set_no_show_all(True); tools.hide()
-    if '--home' in sys.argv: window.maximize()
-    def mapped():
-        if window.get_mapped() and window.get_allocated_width() > 0:
-            modern_ready_marker(window, theme[0]); return False
-        return True
-    if '--home' in sys.argv: GLib.timeout_add(300, mapped)
+    if home:
+        full.set_active(True)
+        # Phoc can first announce a portrait mode, then reconfigure to 1280x800.
+        # Re-request fullscreen on monitor changes while the user wants it.
+        screen=window.get_screen()
+        def mode_changed(*_):
+            if full.get_active(): window.fullscreen()
+        handlers=[screen.connect('size-changed',mode_changed),screen.connect('monitors-changed',mode_changed)]
+        window.connect('destroy',lambda *_:[screen.disconnect(h) for h in handlers])
+        seen=[None]
+        def mapped():
+            if not window.get_mapped(): return True
+            metrics=modern_layout_metrics(window,grid,scroll,dock_scroll)
+            if modern_layout_ready(metrics):
+                if seen[0]!=(theme[0],metrics):
+                    modern_ready_marker(window,theme[0],metrics); seen[0]=(theme[0],metrics)
+            elif seen[0] is not None:
+                runtime=os.environ.get('XDG_RUNTIME_DIR')
+                if runtime:
+                    p=Path(runtime)/'tabletos-modern-ready'
+                    try:
+                        if p.read_text().split()[1]==str(os.getpid()):p.unlink()
+                    except (OSError,IndexError): pass
+                seen[0]=None
+            return True
+        timer_layout=GLib.timeout_add_seconds(2,mapped)
+        window.connect('destroy',lambda *_:GLib.source_remove(timer_layout))
     return window
 
 
@@ -560,6 +622,9 @@ def modern_smoke(window):
         assert len(grid.get_children()) == 24 and len(dock.get_children()) == 10
         assert len(cache) == 34 and all(p.get_width() > 0 and p.get_height() > 0 for p in cache.values())
         assert set(rings) == {'cpu','ram','zram'} and all(x[0].get_pixbuf() is not None for x in rings.values())
+        metrics=window.modern_layout()
+        if '--portrait-test' not in sys.argv:
+            assert metrics[0]>=1150 and metrics[4]==6 and metrics[5], metrics
         snapshot = modern_arg('--snapshot')
         if snapshot:
             # This path is used only with --smoke-test in Xvfb CI.

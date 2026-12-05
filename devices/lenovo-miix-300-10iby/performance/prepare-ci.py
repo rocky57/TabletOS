@@ -64,8 +64,8 @@ v=${k#vmlinuz-}; [[ -f $root/boot/$k && -f $root/boot/initrd.img-$v ]]''')
     image.write_text(img)
     if tile is not None:
         launcher.write_text(tile)
-        shell_version.write_text('0.6.4\n')
-    version.write_text('0.6.4\n')
+        shell_version.write_text('0.6.5\n')
+    version.write_text('0.6.5\n')
 
 if __name__ == '__main__':
     prepare(pathlib.Path(sys.argv[1]).resolve())

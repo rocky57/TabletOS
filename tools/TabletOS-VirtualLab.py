@@ -111,10 +111,10 @@ def asset_digest(asset):
 
 def release_assets(release):
     assets=release.get('assets',[])
-    return {a['name']:a for a in assets if a.get('state','uploaded')=='uploaded'}
+    return {a['name']:a for a in assets if a.get('state')=='uploaded'}
 
 
-def choose_release(channel='latest', tag=None):
+def choose_release(channel='performance', tag=None):
     if tag:
         releases=[api('/repos/'+REPO+'/releases/tags/'+urllib.parse.quote(tag,safe=''))]
     else:
@@ -130,18 +130,30 @@ def choose_release(channel='latest', tag=None):
         name=r.get('tag_name','')
         if r.get('draft') or not r.get('published_at') or not re.fullmatch(r'miix-(?:performance-)?v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[0-9]+',name): continue
         perf=name.startswith('miix-performance-')
-        if channel=='performance' and not perf or channel=='standard' and perf: continue
+        if not tag and (channel=='performance' and not perf or channel=='standard' and perf): continue
         assets=release_assets(r)
-        if INDEX in assets and 'TabletOS-Miix.zip.part001' in assets: candidates.append(r)
+        relevant=[x for x in r.get('assets',[]) if x.get('name')==INDEX or str(x.get('name','')).startswith('TabletOS-Miix.zip.part')]
+        if len(relevant)!=len({x['name'] for x in relevant}) or any(x.get('state')!='uploaded' for x in relevant): continue
+        try:
+            for x in relevant:
+                if type(x.get('size')) is not int or not 0<x['size']<=(32768 if x['name']==INDEX else GIB): raise ValueError('Invalid asset size')
+                asset_digest(x); asset_url(x,REPO)
+        except (ValueError,KeyError,TypeError): continue
+        parts=[n for n in assets if n.startswith('TabletOS-Miix.zip.part')]
+        if INDEX in assets and 1<=len(parts)<=64 and set(parts)=={f'TabletOS-Miix.zip.part{x:03}' for x in range(1,len(parts)+1)}:
+            candidates.append(r)
     if not candidates: raise RuntimeError('No published Miix image release found (drafts and installers excluded)')
-    return max(candidates,key=lambda r:(r['published_at'],r.get('id',0)))
+    def key(r):
+        m=re.fullmatch(r'miix-(?:performance-)?v(\d+)\.(\d+)\.(\d+)-(\d+)-(\d+)',r['tag_name'])
+        return tuple(map(int,m.groups()))+(r['published_at'],r.get('id',0))
+    return max(candidates,key=key)
 
 
 def read_index(data):
-    if len(data)>1024**2: raise ValueError('Index too large')
+    if len(data)>32768: raise ValueError('Index too large')
     j=json.loads(data)
     if not isinstance(j,dict): raise ValueError('Invalid index object')
-    if j.get('schema')!=1 or j.get('device')!='MIIX-300-10IBY' or not isinstance(j.get('parts'),list) or not 1<=len(j['parts'])<=64:
+    if j.get('schema')!=1 or j.get('device')!='MIIX-300-10IBY' or j.get('systemVersion')!='0.4.0' or not isinstance(j.get('parts'),list) or not 1<=len(j['parts'])<=64:
         raise ValueError('Not a TabletOS Miix download index')
     if not valid_digest(j.get('sha256')) or type(j.get('size')) is not int or not 0<j['size']<=64*GIB:
         raise ValueError('Invalid ZIP size or digest')
@@ -159,10 +171,12 @@ def release_plan(channel,tag):
     data=fetch(asset_url(a,REPO),1024**2,size=a['size'],digest=asset_digest(a))
     index=read_index(data)
     build=index.get('build')
+    if build is None and release['tag_name'].startswith('miix-performance-'): raise ValueError('Performance release is missing build identity')
     if build is not None:
         prefix='miix-performance-v' if release['tag_name'].startswith('miix-performance-') else 'miix-v'
         if not isinstance(build,dict) or prefix+str(build.get('imageVersion'))+'-'+str(build.get('runId'))+'-'+str(build.get('buildAttempt'))!=release['tag_name']:
             raise ValueError('Release tag does not match image build identity')
+    if {n for n in assets if n.startswith('TabletOS-Miix.zip.part')}!={p['name'] for p in index['parts']}: raise ValueError('Incomplete or extra published ZIP parts')
     for part in index['parts']:
         a=assets.get(part['name'])
         if not a or a.get('size')!=part['size'] or asset_digest(a) not in (None,part['sha256']):
@@ -225,6 +239,21 @@ def download_image(plan,storage):
         fetch(asset_url(assets[part['name']],REPO),part['size'],target,part['size'],part['sha256'])
     target=cache/INDEX
     target.write_bytes(data)
+    return target
+
+
+def download_package(plan,storage,dest=None):
+    release,index,data=plan
+    cache=storage/'downloads'/str(release['id'])
+    target=pathlib.Path(dest).resolve() if dest else cache/'TabletOS-Miix.zip'
+    if target.exists():
+        if not file_matches(target,index['size'],index['sha256']): raise ValueError('Existing ZIP differs from selected release; choose a different filename or remove only the invalid cache ZIP')
+        verify_package_identity(target,index)
+        print('Cached canonical ZIP:',target,flush=True)
+        return target
+    index_path=download_image(plan,storage)
+    target=merge_package(index_path,target)
+    print('Verified canonical installer ZIP:',target,flush=True)
     return target
 
 
@@ -292,8 +321,71 @@ def copy_hash(src, dst, limit=None, full=None):
     return count, h.hexdigest()
 
 
+class _Discard:
+    def write(self, data): return len(data)
+
+
 def valid_digest(v):
     return isinstance(v, str) and re.fullmatch('[a-f0-9]{64}', v) is not None
+
+
+def resolve_package(path):
+    p=pathlib.Path(path).resolve(strict=True)
+    if p.is_dir():
+        if (p/INDEX).is_file(): return regular(p/INDEX)
+        zips=sorted(p.glob('*.zip'))
+        if len(zips)==1: return regular(zips[0])
+        raise ValueError('Select a folder with the download JSON or exactly one ZIP')
+    if re.fullmatch(r'TabletOS-Miix\.zip\.part[0-9]{3}',p.name):
+        return regular(p.parent/INDEX)
+    return regular(p)
+
+
+def verify_package_identity(path, index):
+    with zipfile.ZipFile(path) as z:
+        e=z.getinfo('WINDOWS-INSTALLER.json')
+        if e.file_size>1024**2: raise ValueError('Installer manifest too large')
+        m=json.loads(z.read(e))
+        if m.get('device')!=index['device'] or m.get('systemVersion')!=index.get('systemVersion') or m.get('build')!=index.get('build'):
+            raise ValueError('Download index and installer manifest identify different builds')
+
+
+def merge_package(index_path, dest):
+    """Produce the identical installer ZIP from local verified parts; no overwrite."""
+    index_path=regular(index_path)
+    j=read_index(index_path.read_text(encoding='utf-8'))
+    dest=pathlib.Path(dest).resolve()
+    if dest.exists():
+        if not file_matches(dest,j['size'],j['sha256']): raise ValueError('Existing ZIP differs from index; choose another destination')
+        verify_package_identity(dest,j)
+        return dest
+    dest.parent.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='tabletos-merge-',dir=dest.parent) as temp:
+        joined=join_parts(index_path,pathlib.Path(temp))
+        verify_package_identity(joined,j)
+        # Avoid replacing a destination that appeared during the merge.
+        try:
+            if os.name=='nt': joined.rename(dest)
+            else:
+                # Android/Termux may omit os.link entirely; other filesystems
+                # may provide it but reject hardlinks. Both use the safe copy.
+                link = getattr(os, 'link', None)
+                if not callable(link):
+                    raise OSError('Hardlinks unavailable on this platform')
+                link(joined, dest)
+        except (OSError, NotImplementedError):
+            space(dest.parent,j['size'])
+            # Filesystems without hardlinks: exclusive creation, never overwrite.
+            created=False
+            try:
+                with dest.open('xb') as f:
+                    created=True
+                    with joined.open('rb') as g: copy_hash(g,f,j['size'])
+                if not file_matches(dest,j['size'],j['sha256']): raise ValueError('Merged ZIP copy checksum mismatch')
+            except BaseException:
+                if created: dest.unlink(missing_ok=True)
+                raise
+    return dest
 
 
 def join_parts(index, work):
@@ -354,10 +446,24 @@ def disk_zip_entry(z, manifest=None):
 
 def extract_image(src, work, report=None, offline=False):
     raw_spec = None
-    src = regular(src)
+    src = resolve_package(src)
+    index_spec=None
     if src.suffix.lower() == '.json':
-        print('Joining and verifying ZIP parts:', src, flush=True)
-        src = join_parts(src, work)
+        index_spec=read_index(src.read_text(encoding='utf-8'))
+        sibling=src.parent/'TabletOS-Miix.zip'
+        if sibling.is_file() and file_matches(sibling,index_spec['size'],index_spec['sha256']):
+            print('Using existing verified ZIP:', sibling,flush=True)
+            src=regular(sibling)
+        else:
+            print('Joining and verifying ZIP parts:', src, flush=True)
+            src = join_parts(src, work)
+    if report is not None and src.suffix.lower()=='.zip':
+        if index_spec: digest=index_spec['sha256']
+        else:
+            with src.open('rb') as f: _,digest=copy_hash(f,_Discard())
+        report['package_sha256']=digest
+        if index_spec: report['package_index_sha256']=index_spec['sha256']
+
     if src.suffix.lower() == '.zip':
         with zipfile.ZipFile(src) as z:
             manifest = None
@@ -368,6 +474,9 @@ def extract_image(src, work, report=None, offline=False):
                 manifest = json.loads(z.read(manifest_entries[0]))
                 if not isinstance(manifest, dict) or manifest.get('device') != 'MIIX-300-10IBY':
                     raise ValueError('Wrong installer device')
+            if index_spec is not None and index_spec.get('build') is not None:
+                if manifest is None or manifest.get('build') != index_spec['build'] or manifest.get('systemVersion') != index_spec.get('systemVersion'):
+                    raise ValueError('Download index and installer manifest identify different builds')
             entry, ignored = disk_zip_entry(z, manifest)
             print('Selected SD image:', entry.filename, flush=True)
             if ignored:
@@ -407,6 +516,7 @@ def extract_image(src, work, report=None, offline=False):
         raise ValueError('Expected .img, .img.zst, ZIP or TabletOS-Miix-download.json')
     if raw_spec:
         if not file_matches(src,raw_spec['size'],raw_spec['sha256']): raise ValueError('Raw image checksum mismatch')
+        if report is not None: report['raw_image_sha256']=raw_spec['sha256']
         print('PASS: raw SD disk size and SHA256 verified', flush=True)
     return regular(src)
 
@@ -603,6 +713,40 @@ def drive_path(path):
     return str(path).replace(',', ',,')
 
 
+def qemu_preflight(args, report):
+    qemu=pathlib.Path(executable('qemu-system-x86_64')).resolve()
+    imgtool=qemu.with_name('qemu-img'+('.exe' if os.name=='nt' else ''))
+    if not imgtool.is_file(): raise RuntimeError('qemu-img missing alongside '+str(qemu))
+    def probe(cmd):
+        # Avoid Windows missing-DLL modal dialogs blocking an unattended preflight.
+        previous=None
+        if os.name=='nt': previous=ctypes.windll.kernel32.SetErrorMode(0x0001|0x0002|0x8000)
+        try:
+            p=subprocess.run(cmd,capture_output=True,text=True,errors='replace',timeout=20)
+        finally:
+            if previous is not None: ctypes.windll.kernel32.SetErrorMode(previous)
+        if p.returncode: raise RuntimeError('QEMU preflight failed: '+str(cmd[0])+' (exit '+str(p.returncode)+'): '+(p.stdout+p.stderr).strip())
+        return p.stdout+p.stderr
+    versions=[probe([str(x),'--version']) for x in (qemu,imgtool)]
+    report['qemu_version']=versions[0].splitlines()[0] if versions[0] else ''
+    report['qemu_img_version']=versions[1].splitlines()[0] if versions[1] else ''
+    matches=[re.search(r'\bversion\s+(\d+\.\d+(?:\.\d+)?)',v,re.I) for v in versions]
+    if not all(matches) or matches[0][1]!=matches[1][1]: raise RuntimeError('QEMU and qemu-img versions are inconsistent')
+    requested=args.display_backend
+    if args.headless: args.effective_display='none'
+    elif requested=='default': args.effective_display=None
+    else:
+        supported=set(probe([str(qemu),'-display','help']).lower().split())
+        if requested=='auto':
+            choices=('sdl','gtk') if os.name=='nt' else ('gtk','sdl')
+            args.effective_display=next((x for x in choices if x in supported),None)
+        elif requested in supported: args.effective_display=requested
+        else: raise RuntimeError('QEMU display backend not installed: '+requested)
+    report['display_backend']=args.effective_display or 'qemu-default'
+    print(report['qemu_version']+' | display: '+report['display_backend'],flush=True)
+    return str(qemu),str(imgtool)
+
+
 def vm_command(qemu, disk, code, vars_file, work, out, port, args):
     cpu = getattr(args, 'cpu_model', None) or ('Westmere' if args.accel == 'tcg' else 'host')
     vga = getattr(args, 'vga', None) or 'std'
@@ -618,6 +762,8 @@ def vm_command(qemu, disk, code, vars_file, work, out, port, args):
         cmd += ['-bios', str(code)]
     if args.headless:
         cmd += ['-display', 'none']
+    elif getattr(args,'effective_display',None):
+        cmd += ['-display',args.effective_display]
     return cmd
 
 
@@ -650,7 +796,8 @@ def read_serial(out):
 
 
 def run_vm(args, out, report):
-    qemu, imgtool = executable('qemu-system-x86_64'), executable('qemu-img')
+    qemu, imgtool = qemu_preflight(args,report)
+    if args.image is not None: args.image=resolve_package(args.image)
     print('QEMU:',qemu,flush=True)
     plan=None
     minimum=2*GIB
@@ -668,14 +815,36 @@ def run_vm(args, out, report):
     print('Work storage:',storage,flush=True)
     with tempfile.TemporaryDirectory(prefix='tabletos-vm-',dir=storage) as tmp:
         work = pathlib.Path(tmp)
-        code, vars_file = firmware_paths(args.firmware, args.vars, work, args.offline)
+        # Reproducible firmware for online CI/local tests; explicit overrides and offline remain supported.
+        if args.firmware_source=='qemu' or (args.firmware_source=='auto' and not args.offline and not args.firmware and not args.vars):
+            code,vars_file=fetch_firmware(work)
+            report['firmware_source']='qemu/'+FIRMWARE_REF
+        else:
+            code, vars_file = firmware_paths(args.firmware, args.vars, work, args.offline or args.firmware_source=='installed')
+            report['firmware_source']='local'
         report['firmware']=[str(code),str(vars_file) if vars_file else None]
-        if plan: args.image=download_image(plan,storage)
+        report['firmware_sha256']=[hashlib.sha256(f.read_bytes()).hexdigest() if f else None for f in (code,vars_file)]
+        if plan: args.image=download_package(plan,storage)
+        elif args.image.suffix.lower()=='.json':
+            idx=read_index(args.image.read_text(encoding='utf-8'))
+            sibling=args.image.parent/'TabletOS-Miix.zip'
+            dest=sibling if sibling.is_file() and file_matches(sibling,idx['size'],idx['sha256']) else storage/'packages'/idx['sha256']/'TabletOS-Miix.zip'
+            args.image=merge_package(args.image,dest)
+            print('Verified reusable installer ZIP:',args.image,flush=True)
+        report['package_input']=str(args.image)
         src = extract_image(args.image, work, report, args.offline)
         if args.expect is None:
             if plan and not report.get('manifest_kernel'): raise ValueError('Downloaded image lacks exact kernel identity; supply --expect explicitly')
             args.expect=report.get('manifest_kernel',KERNEL)
         report['expected_kernel']=args.expect
+        build=report.get('image_build')
+        if plan and build!=plan[1].get('build'): raise ValueError('Downloaded package build identity mismatch')
+        if isinstance(build,dict): print('Image build:',json.dumps(build,sort_keys=True),flush=True)
+        if isinstance(build,dict) and not args.boot_only:
+            version=build.get('imageVersion','')
+            if isinstance(version,str) and re.fullmatch(r'\d+\.\d+\.\d+',version) and tuple(map(int,version.split('.')))>=(0,6,2):
+                args.require_gui=True
+        report['require_gui']=args.require_gui
         space(work,GIB)
         disk = work / 'overlay.qcow2'
         subprocess.run([imgtool, 'create', '-f', 'qcow2', '-F', 'raw', '-b', str(src), str(disk)], check=True)
@@ -687,10 +856,11 @@ def run_vm(args, out, report):
         with (out / 'qemu.log').open('wb') as log:
             proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
             try:
-                hard_deadline = time.monotonic() + args.seconds
+                hard_deadline = time.monotonic() + args.seconds if args.seconds else float("inf")
                 deadline = hard_deadline
                 conn = None
-                while time.monotonic() < deadline and proc.poll() is None:
+                startup_deadline=min(deadline,time.monotonic()+60)
+                while time.monotonic() < startup_deadline and proc.poll() is None:
                     try:
                         conn = socket.create_connection(('127.0.0.1', port), timeout=1)
                         break
@@ -738,6 +908,8 @@ def run_vm(args, out, report):
                                 report['frame_nonuniform'] = False
                             good_frames = good_frames + 1 if report['post_gui_capture'] else 0
                             report['consecutive_gui_frames'] = good_frames
+                            if good_frames==2:
+                                print('QMP framebuffer is active. If the host window remains black, compare screen.png and try --display-backend sdl or gtk.',flush=True)
                             # Start the short observation window only after two usable
                             # post-GUI captures. If output disappears, continue until
                             # the original deadline rather than publish a blank screen.
@@ -775,7 +947,7 @@ def run_vm(args, out, report):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('image', nargs='?', type=pathlib.Path, help='Local image or index; omit to download newest published Miix release')
-    p.add_argument('--channel', choices=['latest','performance','standard'], default='latest', help='Release selection (default: newest published Miix image including prereleases)')
+    p.add_argument('--channel', choices=['latest','performance','standard'], default='performance', help='Default: newest Performance release by version/run/attempt; standard=Classic; latest=all channels')
     p.add_argument('--release', help='Download a specific Miix release tag')
     p.add_argument('--work-dir', type=pathlib.Path, help='Storage for temporary VM files and verified release cache; default selects writable drive with most free space')
     p.add_argument('--qemu-dir', type=pathlib.Path, help='Directory containing QEMU executables')
@@ -783,20 +955,45 @@ def main(argv=None):
     p.add_argument('--firmware', type=pathlib.Path, help='IA32 OVMF CODE or combined firmware (auto-detect common IA32 paths if omitted)')
     p.add_argument('--vars', type=pathlib.Path, help='Matching OVMF VARS template (copied to temporary directory)')
     p.add_argument('--output', type=pathlib.Path, help='New or empty result directory; default creates a unique subdirectory of tabletos-vm-results')
-    p.add_argument('--seconds', type=int, default=540, help='Maximum VM run time, excluding extraction')
+    p.add_argument('--seconds', type=int, default=540, help='Maximum VM run time, excluding extraction; 0=manual, until closed')
     p.add_argument('--after-boot', type=int, help='Optionally stop this many seconds after confirmed boot, within the total time limit')
-    p.add_argument('--headless', action='store_true')
+    p.add_argument('--headless', action='store_true',help='No host window: capture framebuffer via QMP, as in CI')
+    p.add_argument('--display-backend',choices=['auto','sdl','gtk','default'],default='auto',help='Host window backend; Windows prefers SDL')
+    p.add_argument('--firmware-source',choices=['auto','qemu','installed'],default='auto',help='Online default: same pinned upstream IA32 pair as CI; installed/offline or explicit paths supported')
+    p.add_argument('--download-only',type=pathlib.Path,metavar='ZIP',help='Download and verify the same installer ZIP, without QEMU')
+    p.add_argument('--merge-only',type=pathlib.Path,metavar='ZIP',help='Verify local JSON/parts and save canonical installer ZIP without starting QEMU')
+    p.add_argument('--boot-only',action='store_true',help='Legacy diagnostic only; do not require GUI readiness automatically')
     p.add_argument('--require-gui', action='store_true', help='Require VM guest Phosh/Wayland/D-Bus marker and subsequent real framebuffer capture (v0.6.2+)')
     p.add_argument('--accel', choices=['tcg', 'kvm'], default='tcg', help='Portable TCG default; Linux KVM optional')
     p.add_argument('--cpu-model', choices=['Westmere', 'max', 'host'], help='Default: Westmere for TCG (no AVX), host for KVM; max is diagnostic only')
     p.add_argument('--vga', choices=['std', 'virtio'], help='Override the virtual GPU; default std (Bochs), virtio for comparison')
     p.add_argument('--expect', help='Exact expected kernel; otherwise read image manifest (raw/local legacy default: '+KERNEL+')')
     a = p.parse_args(argv)
+    if a.download_only:
+        if a.image is not None or a.offline or a.merge_only: p.error('--download-only requires an online release and no local image/merge option')
+        try:
+            plan=release_plan(a.channel,a.release)
+            storage=select_storage(a.work_dir,2*plan[1]['size']+GIB)
+            target=download_package(plan,storage,a.download_only)
+            print('VERIFIED ZIP:',target);return 0
+        except (OSError,ValueError,RuntimeError,KeyError,zipfile.BadZipFile) as exc:
+            print('ERROR:',exc);return 2
+    if a.merge_only:
+        if a.image is None or a.release: p.error('--merge-only requires a local download JSON, part or folder')
+        try:
+            index=resolve_package(a.image)
+            if index.name!=INDEX: raise ValueError('Select the download JSON or its parts')
+            target=merge_package(index,a.merge_only)
+            print('VERIFIED ZIP:',target);return 0
+        except (OSError,ValueError,RuntimeError,KeyError,zipfile.BadZipFile) as exc:
+            print('ERROR:',exc);return 2
+    if a.boot_only and a.require_gui: p.error('--boot-only conflicts with --require-gui')
+    if a.firmware_source=='qemu' and (a.offline or a.firmware or a.vars): p.error('--firmware-source qemu requires online access and no explicit firmware paths')
     if a.offline and a.image is None: p.error('--offline requires a local image')
     if a.image is not None and a.release: p.error('Choose a local image or --release, not both')
     EXTRA_PATHS.clear()
     if a.qemu_dir: EXTRA_PATHS.insert(0,a.qemu_dir.resolve())
-    if a.seconds < 10 or (a.after_boot is not None and a.after_boot < 1):
+    if (a.seconds != 0 and a.seconds < 10) or (a.after_boot is not None and a.after_boot < 1):
         p.error('Invalid run time')
     if (a.accel == 'tcg' and a.cpu_model == 'host') or (a.accel == 'kvm' and a.cpu_model == 'max'):
         p.error('CPU model incompatible with accelerator')

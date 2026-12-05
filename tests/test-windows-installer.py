@@ -45,8 +45,8 @@ class ManifestTests(unittest.TestCase):
             self.assertIn(x,p)
     def test_installer_version_and_publication(self):
         workflow=(R/'.github/workflows/build-windows-installer.yml').read_text();program=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text();project=(R/'installers/windows/TabletOSInstaller/TabletOSInstaller.csproj').read_text()
-        self.assertIn('<Version>0.5.11</Version>',project);self.assertIn('Installer 0.5.11',program)
-        self.assertIn('installer-v0.5.11-',workflow);self.assertIn('TabletOS-Installer-v0.5.11-win-$arch.exe',workflow)
+        self.assertIn('<Version>0.5.12</Version>',project);self.assertIn('Installer 0.5.12',program)
+        self.assertIn('installer-v0.5.12-',workflow);self.assertIn('TabletOS-Installer-v0.5.12-win-$arch.exe',workflow)
         self.assertIn('needs: windows',workflow)
     def test_internal_emmc_reported_as_sd(self):
         storage=(R/'installers/windows/TabletOSInstaller/Storage.cs').read_text();program=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text();refind=(R/'installers/windows/TabletOSInstaller/Refind.cs').read_text()
@@ -186,4 +186,18 @@ class ManifestTests(unittest.TestCase):
         self.assertLess(d.index('GitHub.ReadIndex(client,release)'),d.index('Confirm("Download '));self.assertLess(d.index('Confirm("Download '),d.index('GitHub.Download(client,release,index,path,Append)'))
         for token in ('wrong image version rejected','wrong run rejected','wrong attempt rejected','missing performance build identity rejected','wrong published part size rejected','wrong published part digest rejected','corrupt index rejected before ZIP download'):
             self.assertIn(token,t)
+    def test_local_package_merge_integration(self):
+        c=R/'installers/windows/TabletOSInstaller';p=(c/'Program.cs').read_text();g=(c/'Package.cs').read_text();t=(c/'ReleaseCatalogueTests.cs').read_text()
+        self.assertIn('Open package / parts...',p);self.assertIn('GitHub.IndexForPart(input)',p);self.assertIn('GitHub.MergeLocal(index,dest,Append)',p)
+        m=g[g.index('internal static string MergeLocal'):g.index('public static async Task Download')]
+        self.assertIn('ValidateIndex(index)',g);self.assertIn('Part checksum mismatch',m);self.assertIn('Combined ZIP checksum mismatch',m);self.assertIn('Equals(package.M.Build,index.Build)',m)
+        self.assertLess(m.index('Combined ZIP checksum mismatch'),m.index('File.Move(tmp,dest)'));self.assertNotIn('File.Move(tmp,dest,true)',m)
+        self.assertIn('local parts merge exact canonical ZIP',t);self.assertIn('corrupt local part never commits ZIP',t)
+    def test_manager_vm_integration(self):
+        c=R/'installers/windows/TabletOSInstaller';p=(c/'Program.cs').read_text();proj=(c/'TabletOSInstaller.csproj').read_text()
+        self.assertIn('LogicalName="TabletOS.VirtualLab.py"',proj)
+        method=p[p.index('void RunVirtualLab(){'):p.index('void ValidatePackage(){')]
+        for item in ('if(Shell.Admin)','GetManifestResourceStream("TabletOS.VirtualLab.py")','si.ArgumentList.Add(path)','child.Kill(true)','WaitForExitAsync(OperationCancel.Token)'):
+            self.assertIn(item,method)
+        self.assertNotIn('LockedDisk',method);self.assertNotIn('Refind.Install',method)
 if __name__=='__main__':unittest.main(verbosity=2)
