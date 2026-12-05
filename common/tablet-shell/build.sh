@@ -2,6 +2,9 @@
 set -Eeuo pipefail
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 OUT=${1:-$ROOT/artifacts}
+# AURORA_OTA_PROFILE_V1: normal rootfs/legacy builds retain the original layout.
+PROFILE=${2:-classic}
+[[ $PROFILE == classic || $PROFILE == performance ]]
 VERSION=$(cat "$ROOT/VERSION")
 [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 STAGE=$(mktemp -d)
@@ -21,6 +24,14 @@ for f in "$ROOT/tabletos.desktop" "$ROOT/tabletos-update.desktop" "$ROOT/../syst
  if command -v desktop-file-validate >/dev/null; then desktop-file-validate "$f"; fi
  install -m644 "$f" "$STAGE/usr/share/applications/"
 done
+if [[ $PROFILE == performance ]]; then
+ mode="$ROOT/../../devices/lenovo-miix-300-10iby/performance/mode_manager.py"
+ python3 - "$mode" <<'PYMODE'
+import pathlib,sys
+p=pathlib.Path(sys.argv[1]);compile(p.read_text(),str(p),'exec')
+PYMODE
+ install -D -m644 "$mode" "$STAGE/usr/lib/tabletos/performance/mode_manager.py"
+fi
 printf '%s\n' "$VERSION" > "$STAGE/usr/share/tabletos/shell-version"
 cat > "$STAGE/DEBIAN/control" <<CONTROL
 Package: tabletos-shell

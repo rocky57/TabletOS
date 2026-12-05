@@ -19,6 +19,25 @@ from pathlib import Path, PurePosixPath
 REPO = 'rocky57/TabletOS'
 API = f'https://api.github.com/repos/{REPO}/releases'
 PKG = 'tabletos-shell'
+# AURORA_OTA_CHANNEL_V1: old clients see the universal bridge only.
+BRIDGE_VERSION = (0, 6, 7)
+PERFORMANCE_VERSION = (0, 6, 8)
+PERFORMANCE_TAG = 'ota-performance-v'
+PERFORMANCE_PATH = 'usr/lib/tabletos/performance/mode_manager.py'
+PERFORMANCE_IMAGE_FILE = Path('/usr/share/tabletos/image-version')
+PERFORMANCE_KERNEL_FILE = Path('/usr/share/tabletos/miix-performance-kernel')
+PERFORMANCE_MODE_FILE = Path('/') / PERFORMANCE_PATH
+
+
+def performance_image():
+    # Only the existing Miix Performance image is eligible. The classic image
+    # and generic ARM userspace must never receive this extension.
+    try:
+        return (PERFORMANCE_IMAGE_FILE.read_text().strip() == '0.6.6'
+                and bool(re.fullmatch(r'6\.12\.\d+-tabletos-miix-p\d+', PERFORMANCE_KERNEL_FILE.read_text().strip()))
+                and PERFORMANCE_MODE_FILE.is_file())
+    except (OSError, ValueError):
+        return False
 VERSION_FILE = Path('/usr/share/tabletos/shell-version')
 DPKG_DEB = '/usr/bin/dpkg-deb'
 STAGING_DIR = '/var/tmp'
@@ -91,15 +110,26 @@ def fetch(url, limit, dest=None):
             return out.getvalue()
 
 
-def choose_release(releases, installed):
+def choose_release(releases, installed, performance=False):
     candidates = []
     for r in releases:
         if not isinstance(r, dict) or r.get('draft') is not False:
             continue
         tag = r.get('tag_name', '')
-        if not isinstance(tag, str) or not tag.startswith('ota-v') or not VERSION_RE.fullmatch(tag[5:]):
+        if not isinstance(tag, str):
             continue
-        v = tag[5:]
+        is_perf = tag.startswith(PERFORMANCE_TAG)
+        prefix = PERFORMANCE_TAG if is_perf else 'ota-v'
+        if not tag.startswith(prefix) or not VERSION_RE.fullmatch(tag[len(prefix):]):
+            continue
+        v = tag[len(prefix):]
+        if is_perf:
+            if not performance or version(installed) < BRIDGE_VERSION or version(v) < PERFORMANCE_VERSION:
+                continue
+        elif performance and version(installed) >= BRIDGE_VERSION:
+            # Never replace the Performance package with a generic one: dpkg
+            # would remove the extension file that the Performance package owns.
+            continue
         if version(v) <= version(installed):
             continue
         name = f'TabletOS-Shell_{v}_all.deb'
@@ -116,7 +146,7 @@ def choose_release(releases, installed):
             return a
         deb = asset(name, MAX_DEB); sums = asset('SHA256SUMS', 65536)
         if deb and sums:
-            candidates.append((version(v), {'version': v, 'tag': tag, 'deb': deb, 'sums': sums}))
+            candidates.append((version(v), {'version': v, 'tag': tag, 'deb': deb, 'sums': sums, 'performance': is_perf}))
     return max(candidates, key=lambda x: x[0])[1] if candidates else None
 
 
@@ -128,7 +158,7 @@ def latest(installed):
             raise ValueError('Nieprawidlowa odpowiedz GitHub')
         all_releases.extend(batch)
         if len(batch) < 100:
-            return choose_release(all_releases, installed)
+            return choose_release(all_releases, installed, performance=performance_image())
     raise RuntimeError('Zbyt wiele wydan. Nie mozna bezpiecznie wybrac najnowszego.')
 
 
@@ -192,12 +222,13 @@ def tar_members(package, option, allowed, required):
         raise ValueError('Niekompletny pakiet')
 
 
-def validate_deb(package, expected):
+def validate_deb(package, expected, performance=False):
     for field, value in [('Package', PKG), ('Version', expected), ('Architecture', 'all')]:
         if command([DPKG_DEB, '-f', str(package), field], True).strip() != value:
             raise ValueError('Nieprawidlowe pole DEB: ' + field)
     tar_members(package, '--ctrl-tarfile', {'control', 'md5sums'}, {'control'})
-    tar_members(package, '--fsys-tarfile', ALLOWED, ALLOWED)
+    paths = ALLOWED | {PERFORMANCE_PATH} if performance else ALLOWED
+    tar_members(package, '--fsys-tarfile', paths, paths)
 
 
 def protected(name):
@@ -262,7 +293,10 @@ def apply_update():
         if size != asset['size'] or digest != expected:
             raise ValueError('Niezgodny rozmiar lub SHA256 pakietu')
         verify_digest(asset, digest)
-        validate_deb(package, v)
+        is_perf = item.get('performance', False)
+        if is_perf and (not performance_image() or version(installed) < BRIDGE_VERSION):
+            raise RuntimeError('Pakiet Performance wymaga obrazu Miix 0.6.6 i OTA 0.6.7.')
+        validate_deb(package, v, performance=is_perf)
         args = ['--no-install-recommends', 'install', str(package)]
         plan = apt_simulate(args)
         verify_plan(plan, {PKG: v, PKG + ':all': v}, allow_new=True)
@@ -273,7 +307,12 @@ def apply_update():
         command(['/usr/bin/apt-get', '--no-remove', '-y', *args])
         if local_version() != v:
             raise RuntimeError('Nie potwierdzono nowej wersji. Sprawdz dpkg.')
-    print('OK. Zamknij i ponownie otworz launcher. Nie wymagano zmian EFI.')
+    if not is_perf and version(v) == BRIDGE_VERSION and performance_image():
+        print('OK. Zamknij i ponownie otworz Aktualizacje. Sprawdz ponownie, aby zainstalowac pakiet Performance 0.6.8.')
+    elif is_perf:
+        print('OK. Zapisz prace i uruchom tablet ponownie, aby przeladowac Mode Manager. Kernel i EFI bez zmian.')
+    else:
+        print('OK. Zamknij i ponownie otworz launcher. Nie wymagano zmian EFI.')
 
 
 def debian_update():

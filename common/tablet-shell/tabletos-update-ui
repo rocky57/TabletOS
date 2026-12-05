@@ -19,12 +19,13 @@ def window():
     v=Path('/usr/share/tabletos/shell-version')
     current=v.read_text().strip() if v.exists() else '0.5.3 (test)'
     status=Gtk.Label(label='Zainstalowany TabletOS Shell: '+current, xalign=0, wrap=True); body.pack_start(status,False,False,0)
-    details=Gtk.Label(label='Aktualizacje OTA: launcher, aplikacje TabletOS i diagnostyka. Bez ponownego nagrywania karty SD i bez tokena.', xalign=0, wrap=True); body.pack_start(details,False,False,0)
+    # AURORA_OTA_UI_V1
+    details=Gtk.Label(label='Aktualizacje OTA: launcher, aplikacje, diagnostyka i Mode Manager na zgodnym Miix Performance. Bez ponownego nagrywania karty SD.', xalign=0, wrap=True); body.pack_start(details,False,False,0)
     check=Gtk.Button(label='Sprawdź aktualizacje TabletOS'); apply=Gtk.Button(label='Pobierz i zainstaluj OTA'); apply.set_sensitive(False)
     debian=Gtk.Button(label='Aktualizacje pakietów Debiana'); boot=Gtk.Button(label='Informacje o kernelu i rozruchu')
     for b in (check,apply,debian,boot):
         b.set_size_request(-1,56); body.pack_start(b,False,False,0)
-    note=Gtk.Label(label='Instalacja otwiera terminal i wymaga hasła sudo. Kernel i firmware nie są aktualizowane automatycznie. Po OTA uruchom launcher ponownie.', xalign=0, wrap=True); body.pack_start(note,False,False,0)
+    note=Gtk.Label(label='Instalacja otwiera terminal i wymaga hasła sudo. Kernel i firmware nie są aktualizowane automatycznie. Po 0.6.7 zamknij i otworz Aktualizacje, sprawdz ponownie. Po 0.6.8 Performance zapisz prace i uruchom tablet ponownie.', xalign=0, wrap=True); body.pack_start(note,False,False,0)
     def run_check(_):
         check.set_sensitive(False);apply.set_sensitive(False);status.set_text('Sprawdzanie publicznych Releases…')
         def worker():
