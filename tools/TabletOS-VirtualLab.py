@@ -495,7 +495,7 @@ def gui_status(serial):
 
 def record_gui_diagnostics(report, serial):
     report['gui_failed'] = gui_failed(serial)
-    report['gui_diagnostics_complete'] = serial_marker(serial, 'TABLETOS_GUI_DIAGNOSTICS_END')
+    report['gui_diagnostics_complete'] = (serial_marker(serial, 'TABLETOS_GUI_DIAGNOSTICS_END') or serial_marker(serial, 'TABLETOS_GUI_CAPTURE_DIAGNOSTICS_END'))
     report['llvmpipe_segfaults'] = len(re.findall(r'llvmpipe[^\n]*: segfault', serial))
 
 
@@ -608,7 +608,7 @@ def vm_command(qemu, disk, code, vars_file, work, out, port, args):
     vga = getattr(args, 'vga', None) or 'std'
     cmd = [qemu, '-machine', 'q35', '-accel', args.accel, '-cpu', cpu, '-smp', '4', '-m', '2048',
            '-drive', f'if=none,id=sd,format=qcow2,file={drive_path(disk)}', '-device', 'virtio-blk-pci,drive=sd,bootindex=1',
-           '-vga', vga, '-device', 'qemu-xhci', '-device', 'usb-tablet', '-nic', 'none', '-monitor', 'none',
+           '-smbios', 'type=1,product=TabletOS Virtual Lab', '-vga', vga, '-device', 'qemu-xhci', '-device', 'usb-tablet', '-nic', 'none', '-monitor', 'none',
            '-serial', f'file:{out / "serial.log"}', '-qmp', f'tcp:127.0.0.1:{port},server=on,wait=off', '-no-reboot']
     if vars_file:
         var = work / 'vars.fd'

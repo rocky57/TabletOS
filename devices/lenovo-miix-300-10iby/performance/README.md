@@ -224,3 +224,6 @@ The readiness marker passed while QEMU showed an inactive output. Use std VGA
 for the next GUI run, and keep the virtio override for comparison. Guest
 Wayland output diagnostics and optional screenshot are independent of QMP;
 publication still requires actual repeated nonblank QEMU framebuffer captures.
+
+### Lab home/lock repair (0.6.3)
+The fresh rootfs corrects ownership of `/home/tablet` and tests writes to DConf as `tablet`. Virtual Lab sets an explicit SMBIOS product `TabletOS Virtual Lab` on its disposable overlay. Only this marked VM starts Phosh unlocked and disables idle locking. Physical devices and other VMs retain their normal screen lock policy. The guest verifies 1280x800 scale 1, power-on state, DConf values and the running launcher before the GUI marker; the host still requires repeated usable QMP frames. Inspect both PNGs manually; no image-content classifier proves the exact layout.

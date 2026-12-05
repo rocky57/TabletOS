@@ -151,3 +151,6 @@ tries a second capture via Wayland/`grim`. If the serial transfer succeeds,
 `guest-screen.png` is an additional diagnostic; it does not bypass the QMP
 framebuffer gate. Both captures require visual inspection. Physical power
 policy and kernel cache inputs remain unchanged.
+
+### Lab home/lock repair (0.6.3)
+The fresh rootfs corrects ownership of `/home/tablet` and tests writes to DConf as `tablet`. Virtual Lab sets an explicit SMBIOS product `TabletOS Virtual Lab` on its disposable overlay. Only this marked VM starts Phosh unlocked and disables idle locking. Physical devices and other VMs retain their normal screen lock policy. The guest verifies 1280x800 scale 1, power-on state, DConf values and the running launcher before the GUI marker; the host still requires repeated usable QMP frames. Inspect both PNGs manually; no image-content classifier proves the exact layout.

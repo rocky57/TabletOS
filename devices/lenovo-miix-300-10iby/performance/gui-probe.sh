@@ -2,6 +2,8 @@
 # VM-only graphical smoke test. Never start shell services manually.
 set -Eeuo pipefail
 systemd-detect-virt --vm --quiet || exit 0
+source /usr/local/lib/tabletos/vm-lab-env.sh
+is_tabletos_lab || exit 0
 [[ -c /dev/ttyS0 ]] || exit 0
 uid=$(id -u tablet)
 runtime=/run/user/$uid
@@ -9,6 +11,7 @@ as_tablet(){ timeout 10s runuser -u tablet -- env HOME=/home/tablet XDG_CONFIG_H
 probe(){
   local pid display info
   [[ -S $runtime/bus ]] || return 1
+  as_tablet systemctl --user is-active --quiet graphical-session.target || return 1
   as_tablet systemctl --user is-active --quiet mobi.phosh.Shell.service || return 1
   pid=$(as_tablet systemctl --user show -p MainPID --value mobi.phosh.Shell.service) || return 1
   [[ $pid =~ ^[1-9][0-9]*$ && $(readlink "/proc/$pid/exe") == /usr/libexec/phosh ]] || return 1
@@ -28,15 +31,10 @@ probe(){
 idle_configured=0
 configure_vm_display(){
   [[ -S $runtime/bus ]] || return 1
-  as_tablet gsettings set org.gnome.desktop.session idle-delay 0 || return 1
-  # dconf updates asynchronously; confirm the persistent backend saw the change.
-  for attempt in 1 2 3; do
-    [[ $(as_tablet gsettings get org.gnome.desktop.session idle-delay) == 'uint32 0' ]] && break
-    sleep 1
-  done
-  [[ $(as_tablet gsettings get org.gnome.desktop.session idle-delay) == 'uint32 0' ]] || return 1
+  as_tablet bash -c 'source /usr/local/lib/tabletos/vm-lab-env.sh; configure_lab_idle' || return 1
   as_tablet gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type nothing || true
   as_tablet gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type nothing || true
+  return 0
 }
 output_report(){
   echo '=== VM display state ==='
@@ -54,6 +52,34 @@ output_report(){
 shell_display(){
   tr '\0' '\n' < "/proc/$1/environ" | sed -n 's/^WAYLAND_DISPLAY=//p'
 }
+ensure_display_on(){
+  local pid=$1 display info output
+  display=$(shell_display "$pid") || return 1
+  [[ $display =~ ^wayland-[0-9]+$ && -S $runtime/$display ]] || return 1
+  info=$(as_tablet env "WAYLAND_DISPLAY=$display" wlr-randr) || return 1
+  output=$(printf '%s\n' "$info" | awk '/^[^[:space:]]/ && /^Virtual-[0-9]+([[:space:]]|$)/ {print $1}')
+  [[ $output =~ ^Virtual-[0-9]+$ ]] || { echo "Expected a single Virtual output; got: $output"; return 1; }
+  if ! grep -Eq '1280x800.*\([^)]*current' <<< "$info" || ! grep -Eq 'Scale:[[:space:]]+1(\.0+)?[[:space:]]*$' <<< "$info"; then
+    as_tablet env "WAYLAND_DISPLAY=$display" wlr-randr --output "$output" --on --mode 1280x800 --scale 1 --transform normal || return 1
+  fi
+  local power
+  power=$(as_tablet env "WAYLAND_DISPLAY=$display" wlopm) || return 1
+  if ! grep -qxF "$output on" <<< "$power"; then
+    as_tablet env "WAYLAND_DISPLAY=$display" wlopm --on "$output" || return 1
+  fi
+  info=$(as_tablet env "WAYLAND_DISPLAY=$display" wlr-randr) || return 1
+  grep -Eq '1280x800.*\([^)]*current' <<< "$info" || { printf "Mode mismatch:\n%s\n" "$info"; return 1; }
+  grep -Eq 'Scale:[[:space:]]+1(\.0+)?[[:space:]]*$' <<< "$info" || { printf "Scale mismatch:\n%s\n" "$info"; return 1; }
+  power=$(as_tablet env "WAYLAND_DISPLAY=$display" wlopm) || return 1
+  grep -qxF "$output on" <<< "$power" || { printf "Output still not powered on:\n%s\n" "$power"; return 1; }
+  [[ $(as_tablet gsettings get org.gnome.desktop.session idle-delay) == 'uint32 0' ]] || return 1
+  [[ $(as_tablet gsettings get org.gnome.desktop.screensaver lock-enabled) == false ]] || return 1
+  [[ $(as_tablet busctl --user --auto-start=no --timeout=5s call org.gnome.ScreenSaver /org/gnome/ScreenSaver org.gnome.ScreenSaver GetActive) == 'b false' ]] || return 1
+  # The existing desktop autostarts its native launcher. Its process alone is
+  # not visual proof; the host still requires two usable framebuffer captures.
+  pgrep -u "$uid" -f '(^|[[:space:]])/usr/bin/tabletos-launcher([[:space:]]|$)' >/dev/null || { echo "Launcher not running"; return 1; }
+  printf 'VM output verified: %s on; 1280x800; scale 1; launcher running\n' "$output"
+}
 capture_guest(){
   local pid=$1 display png bytes sum
   display=$(shell_display "$pid") || return 1
@@ -61,12 +87,7 @@ capture_guest(){
   echo '=== compositor outputs ==='
   as_tablet env "WAYLAND_DISPLAY=$display" wlr-randr || true
   as_tablet env "WAYLAND_DISPLAY=$display" wlopm || true
-  # Try to wake the virtual output explicitly. A working D-Bus service and
-  # enabled sysfs connector alone do not prove that scanout is active.
-  as_tablet env "WAYLAND_DISPLAY=$display" wlopm --on '*' || true
-  sleep 2
-  echo '=== compositor outputs after wake ==='
-  as_tablet env "WAYLAND_DISPLAY=$display" wlopm || true
+  # Diagnostics must not toggle the output after readiness has been checked.
   png=$(mktemp /tmp/tabletos-vm-screen.XXXXXX)
   if as_tablet env "WAYLAND_DISPLAY=$display" grim - > "$png"; then
     bytes=$(stat -c %s "$png")
@@ -92,7 +113,7 @@ while ((SECONDS < end)); do
       idle_configured=1
     fi
   fi
-  if pid=$(probe 2>/dev/null); then
+  if ((idle_configured == 1)) && pid=$(probe 2>/dev/null) && ensure_display_on "$pid" > /run/tabletos-vm-output.log 2>&1; then
     if [[ $pid == "$last" ]]; then stable=$((stable+1)); else stable=1; last=$pid; fi
     if ((stable >= 2)); then
       # Separate the marker from an unterminated serial-getty login prompt.
@@ -102,8 +123,11 @@ while ((SECONDS < end)); do
         if [[ -r /run/tabletos-vm-display-settings.log ]]; then
           cat /run/tabletos-vm-display-settings.log
         fi
-        printf '\nTABLETOS_GUI_OK\n'
+        cat /run/tabletos-vm-output.log
+        # Keep the optional independent guest capture; it is not a substitute
+        # for the host framebuffer gate. Emit readiness AFTER output checks.
         capture_guest "$pid" || true
+        printf '\nTABLETOS_GUI_OK\n'
         echo '=== graphical service log ==='
         journalctl -b -u phosh.service -n 50 --no-pager -l || true
         echo '=== user session log ==='
@@ -123,6 +147,12 @@ done
 {
   printf '\nTABLETOS_GUI_FAILED\n'
   output_report
+  echo "VM idle configuration verified: $idle_configured"
+  for f in /run/tabletos-vm-display-settings.log /run/tabletos-vm-output.log; do
+    [[ ! -r $f ]] || cat "$f"
+  done
+  stat -c '%U:%G %a %n' /home/tablet /home/tablet/.config /home/tablet/.config/dconf || true
+  if pid=$(probe 2>/dev/null); then capture_guest "$pid" || true; fi
   echo '=== kernel and renderer ==='
   uname -a
   grep -m1 '^flags' /proc/cpuinfo || true

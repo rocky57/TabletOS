@@ -34,6 +34,13 @@ class LabTests(unittest.TestCase):
         self.work = self.root / 'work'
         self.work.mkdir()
 
+    def test_lab_smbios_is_explicit_and_capture_diagnostics_complete(self):
+        disk=self.root/'disk.qcow2'; code=self.root/'code.fd'
+        cmd=LAB.vm_command('qemu',disk,code,None,self.work,self.root,12345,argparse.Namespace(accel='tcg',headless=True))
+        self.assertEqual(cmd[cmd.index('-smbios')+1],'type=1,product=TabletOS Virtual Lab')
+        report={}; LAB.record_gui_diagnostics(report,'TABLETOS_GUI_CAPTURE_DIAGNOSTICS_END\n')
+        self.assertTrue(report['gui_diagnostics_complete'])
+
     def test_std_gpu_default_for_gui(self):
         disk=self.root/'disk.img'; code=self.root/'code.fd'
         cmd=LAB.vm_command('qemu', disk, code, None, self.work, self.root, 12345,

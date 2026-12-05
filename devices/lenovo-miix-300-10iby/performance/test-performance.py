@@ -117,6 +117,46 @@ k=${kernels[-1]}; v=${k#vmlinuz-}; [[ -f $root/boot/initrd.img-$v ]]
         for pkg in ('dconf-gsettings-backend','wlopm','wlr-randr','grim'):
             self.assertIn(pkg,prepare)
 
+    def test_fresh_home_repaired_before_phosh(self):
+        s=(HERE/'install-graphics.sh').read_text()
+        for item in ('run chown -hR -- tablet:', 'run runuser -u tablet -- test -w', '/home/tablet/.config/dconf/.write-test.', 'tabletos-launcher.desktop'):
+            self.assertIn(item,s)
+            self.assertLess(s.index(item),s.index('offline enable phosh.service'))
+    def test_lab_only_unlock_and_persisted_settings(self):
+        env=(HERE/'vm-lab-env.sh').read_text(); shell=(HERE/'phosh-shell.sh').read_text(); start=(HERE/'phosh-start.sh').read_text()
+        self.assertIn('systemd-detect-virt --vm --quiet',env); self.assertIn('/sys/class/dmi/id/product_name',env)
+        self.assertIn('TabletOS Virtual Lab',env); self.assertIn('if is_tabletos_lab; then',shell)
+        self.assertIn('exec /usr/libexec/phosh "$@" --unlocked',shell)
+        self.assertIn('exec /usr/libexec/phosh "$@"',shell)
+        self.assertLess(start.index('configure_lab_idle'),start.index('exec /usr/bin/phosh-session'))
+        self.assertIn('org.gnome.desktop.screensaver lock-enabled false',env)
+    def test_gui_marker_requires_active_output_and_launcher(self):
+        s=(HERE/'gui-probe.sh').read_text()
+        for item in ('is_tabletos_lab || exit 0','idle_configured == 1','ensure_display_on "$pid"','--mode 1280x800 --scale 1','grep -qxF "$output on"','pgrep -u "$uid"','graphical-session.target'):
+            self.assertIn(item,s)
+        self.assertLess(s.index('ensure_display_on "$pid"'),s.index("printf '\\nTABLETOS_GUI_OK"))
+        for f in ('vm-lab-env.sh','phosh-shell.sh','phosh-start.sh','gui-probe.sh','install-graphics.sh'):
+            subprocess.run(['bash','-n',str(HERE/f)],check=True)
+    def test_lab_settings_helper_rejects_nonpersistent_settings(self):
+        # No dconf bus, GUI or root needed; exercise shell helper using functions.
+        command="""source "$1"
+sleep() { :; }
+gsettings() {
+  case "$*" in
+    'set org.gnome.desktop.session idle-delay 0'|'set org.gnome.desktop.screensaver lock-enabled false') return 0 ;;
+    'get org.gnome.desktop.session idle-delay') echo "$2" ;;
+    'get org.gnome.desktop.screensaver lock-enabled') echo false ;;
+    *) return 1 ;;
+  esac
+}
+# Positional arguments of shell functions are local, use exported fixture value.
+configure_lab_idle
+""".replace('echo "$2"','echo "$FIXTURE_IDLE"')
+        import os
+        for value,expected in (('uint32 0',0),('uint32 300',1)):
+            result=subprocess.run(['bash','-c',command,'test',str(HERE/'vm-lab-env.sh')],env={**os.environ,'FIXTURE_IDLE':value})
+            self.assertEqual(result.returncode,expected)
+
     def test_source_pinned(self):
         s=(HERE/'build-kernel.sh').read_text();self.assertIn('fa3ff5a9ce6f5ada4510bda0d8b891018a0be4b7',s);self.assertIn('FETCH_HEAD^{commit}',s);self.assertIn('KCFLAGS=-mtune=silvermont',s);self.assertNotIn('KCFLAGS=-march=native',s)
 

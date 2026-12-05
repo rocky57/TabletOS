@@ -16,11 +16,47 @@ run /usr/bin/env GSETTINGS_BACKEND=memory /usr/bin/gsettings get org.gnome.syste
 [[ -f $root/usr/lib/systemd/user/mobi.phosh.Shell.service && -f $root/usr/lib/systemd/user/mobi.phosh.Shell.target ]]
 [[ -f $root/usr/lib/systemd/user/gnome-session@phosh.target.d/session.conf ]]
 [[ -f $root/usr/share/gnome-session/sessions/phosh.session && -f $root/usr/lib/systemd/system/phosh.service ]]
+# The base rootfs creates /home/tablet/.config as root after useradd.
+# Repair the FRESH image only, without following symlinks or touching host users.
+# Verify as tablet: root's test -w would hide the real permission defect.
+[[ $(run getent passwd tablet | cut -d: -f6) == /home/tablet ]]
+[[ -d $root/home/tablet && ! -L $root/home/tablet ]]
+for dir in .config .config/dconf .cache .local .local/share; do
+  [[ ! -L $root/home/tablet/$dir ]]
+  run install -d -m700 -o tablet -g "$(run id -gn tablet)" "/home/tablet/$dir"
+done
+run chown -hR -- tablet:"$(run id -gn tablet)" /home/tablet
+for dir in /home/tablet /home/tablet/.config /home/tablet/.config/dconf /home/tablet/.cache /home/tablet/.local/share; do
+  run runuser -u tablet -- test -w "$dir"
+done
+run runuser -u tablet -- sh -c 'umask 077; f=$(mktemp /home/tablet/.config/dconf/.write-test.XXXXXX) && rm -- "$f"'
+printf 'PASS: tablet home and DConf directories writable by tablet\n'
+# Preserve both the original launcher desktop ID and the GTK Wayland app ID.
+if [[ -f $root/usr/share/applications/tabletos.desktop && ! -e $root/usr/share/applications/tabletos-launcher.desktop ]]; then
+  cat > "$root/usr/share/applications/tabletos-launcher.desktop" <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=TabletOS
+Exec=tabletos-launcher
+Icon=applications-system
+Terminal=false
+NoDisplay=true
+DESKTOP
+fi
 # One owner of the graphical seat. The vendor unit opens PAM with the
 # Wayland session type, rather than starting a tty session through agreety.
 offline disable greetd.service
 offline mask greetd.service
 install -D -m755 "$here/phosh-start.sh" "$root/usr/local/bin/tabletos-phosh-start"
+install -D -m644 "$here/vm-lab-env.sh" "$root/usr/local/lib/tabletos/vm-lab-env.sh"
+install -D -m755 "$here/phosh-shell.sh" "$root/usr/local/bin/tabletos-phosh-shell"
+# Retain the vendor unit and all its dependencies; change only ExecStart.
+# Preserve vendor arguments on real devices, fail closed for an unknown unit.
+vendor="$root/usr/lib/systemd/user/mobi.phosh.Shell.service"
+command=$(sed -n 's|^ExecStart=/usr/libexec/phosh\([[:space:]].*\)\?$|ExecStart=/usr/local/bin/tabletos-phosh-shell\1|p' "$vendor")
+[[ -n $command && $command != *$'\n'* ]] || { echo 'Unexpected vendor Phosh ExecStart; review before changing session' >&2; exit 1; }
+mkdir -p "$root/etc/systemd/user/mobi.phosh.Shell.service.d"
+printf '[Service]\nExecStart=\n%s\n' "$command" > "$root/etc/systemd/user/mobi.phosh.Shell.service.d/90-tabletos-lab.conf"
 mkdir -p "$root/etc/systemd/system/phosh.service.d"
 cat > "$root/etc/systemd/system/phosh.service.d/90-tabletos.conf" <<'UNIT'
 [Unit]
