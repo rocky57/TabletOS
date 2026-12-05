@@ -25,7 +25,10 @@ GitHub releases (including prereleases), selects the newest published Miix image
 by version/run/attempt (Performance by default), downloads the index and all named ZIP parts, and verifies
 SHA-256 before use. Installer-only releases and drafts are excluded. It will
 fail rather than silently fall back to an older release if the selected release
-is incomplete or invalid. No token is required. The default is Performance; use `--channel latest` for all compatible channels. `--channel standard` selects the non-performance build
+is incomplete or invalid. No token is required under normal API limits. Optional
+`GH_TOKEN` or `GITHUB_TOKEN` is used only for GitHub API metadata, never asset
+requests or redirects. A local package with installed dependencies needs no
+GitHub requests. The default is Performance; use `--channel latest` for all compatible channels. `--channel standard` selects the non-performance build
 track (which may also be a prerelease). `--release TAG` pins one exact release.
 
 QEMU is detected in PATH and common Windows installation directories; use
@@ -188,12 +191,13 @@ The original download parts are kept in the cache to permit recovery, and a
 complete verified ZIP is cached for subsequent runs.
 
 The fifth mandatory CI gate now tests the actual packaged JSON/parts after the
-four raw/split boot tests, before uploading the release artifact. Both online
-local runs and CI use the pinned QEMU upstream v10.1.0 IA32 firmware pair by
-default; explicit firmware and offline/installed modes remain available. This
-changes the firmware used by the fifth test from the runner's distro firmware;
-that combination must pass CI before a new release is published. QEMU itself
-is not bundled and host versions may differ. The report records both firmware
+four raw/split boot tests, before uploading the release artifact. Local runs now prefer the installed IA32 pair. CI explicitly uses its installed
+`ovmf-ia32` package and `--offline` for local package/diagnostic tests. Only if
+automatic local discovery fails does an online local run fetch the verified
+QEMU v10.1.0 pair; `--firmware-source qemu` explicitly requests it. Firmware
+and QEMU versions may differ across hosts; the same package and VM profile
+are used, and actual firmware hashes are recorded for comparison. QEMU itself
+is not bundled. The report records both firmware
 SHA-256 hashes, QEMU version, display backend, package SHA-256 and image build.
 
 QEMU and qemu-img are preflighted from the same directory before extraction.
@@ -209,3 +213,16 @@ requires repeated nonblank QMP frames; the window frontend is not covered by CI.
 
 ### Manual VM session
 Use `python tools/TabletOS-VirtualLab.py TabletOS-Miix.zip --seconds 0` to keep the VM running until closed. On Windows choose `--qemu-dir` for a custom installation. `--headless` tests the real QMP framebuffer without a host window; compare screen.png and guest-screen.png. Local JSON/parts input reuses a verified sibling ZIP or creates a verified canonical ZIP in the storage cache; the printed path can be opened by the installer.
+
+### Firmware/API regression (run 47532667037)
+The local packaged-image CI gate failed before VM startup because upstream
+firmware metadata hit the unauthenticated GitHub rate limit. Use installed
+IA32 firmware and zstd, with no external API request during the local test:
+
+```bash
+python3 tools/TabletOS-VirtualLab.py TabletOS-Miix-download.json --offline --firmware-source installed --headless --require-gui --seconds 840 --after-boot 30
+```
+The report now identifies the last execution stage as well as firmware source
+and hashes. For a published-release retest, only release metadata/downloads
+require network access; the runner uses its read-only GitHub token for metadata.
+No boot or GUI gate is removed. Kernel cache keys are unchanged.

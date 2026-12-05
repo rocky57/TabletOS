@@ -524,7 +524,7 @@ class LabTests(unittest.TestCase):
         self.assertLess(pkg,lab);self.assertLess(lab,upload)
         gate=s[lab:s.index('      - uses: actions/upload-artifact@v4',lab)]
         self.assertNotIn('continue-on-error: true',gate);self.assertIn('--require-gui',gate)
-        self.assertIn('miix-perf-release/TabletOS-Miix-download.json',gate);self.assertIn('--firmware-source qemu',gate)
+        self.assertIn('miix-perf-release/TabletOS-Miix-download.json',gate);self.assertIn('--offline --firmware-source installed',gate)
         self.assertIn('miix-virtual-lab-${{ github.run_id }}-${{ github.run_attempt }}',s)
         self.assertIn('python3 tests/test-virtual-lab.py',s)
 
@@ -610,6 +610,68 @@ class LabTests(unittest.TestCase):
             self.assertEqual(c.read_bytes()[:1],b'C')
         with mock.patch.object(LAB,'api',side_effect=api),mock.patch.object(LAB,'fetch',return_value=b'wrong'):
             with self.assertRaisesRegex(ValueError,'blob mismatch'): LAB.fetch_firmware(self.work)
+
+    def test_auto_firmware_uses_installed_without_api(self):
+        args=argparse.Namespace(firmware_source='auto',firmware=None,vars=None,offline=False)
+        code=self.root/'OVMF32_CODE_4M.fd';v=self.root/'OVMF32_VARS_4M.fd'
+        code.write_bytes(b'code');v.write_bytes(b'vars');report={}
+        with mock.patch.object(LAB,'firmware_paths',return_value=(code,v)) as local, mock.patch.object(LAB,'fetch_firmware',side_effect=AssertionError('unexpected API')):
+            self.assertEqual(LAB.select_firmware(args,self.work,report),(code,v))
+            local.assert_called_once_with(None,None,self.work,True)
+        self.assertEqual(report['firmware_source'],'local')
+
+    def test_missing_installed_firmware_never_fetches_offline(self):
+        for mode,offline in [('installed',False),('auto',True)]:
+            args=argparse.Namespace(firmware_source=mode,firmware=None,vars=None,offline=offline)
+            with mock.patch.object(LAB,'firmware_paths',side_effect=RuntimeError('IA32 OVMF not found')), mock.patch.object(LAB,'fetch_firmware',side_effect=AssertionError('unexpected API')):
+                with self.assertRaisesRegex(RuntimeError,'OVMF not found'): LAB.select_firmware(args,self.work,{})
+
+    def test_auto_firmware_falls_back_only_when_missing(self):
+        args=argparse.Namespace(firmware_source='auto',firmware=None,vars=None,offline=False)
+        pair=(self.root/'code',self.root/'vars');report={}
+        with mock.patch.object(LAB,'firmware_paths',side_effect=RuntimeError('IA32 OVMF not found')), mock.patch.object(LAB,'fetch_firmware',return_value=pair) as remote:
+            self.assertEqual(LAB.select_firmware(args,self.work,report),pair)
+            remote.assert_called_once_with(self.work)
+        self.assertEqual(report['firmware_source'],'qemu/'+LAB.FIRMWARE_REF)
+        with mock.patch.object(LAB,'firmware_paths',side_effect=ValueError('bad firmware')), mock.patch.object(LAB,'fetch_firmware',side_effect=AssertionError('unexpected API')):
+            with self.assertRaisesRegex(ValueError,'bad firmware'): LAB.select_firmware(args,self.work,{})
+
+    def test_explicit_upstream_firmware(self):
+        args=argparse.Namespace(firmware_source='qemu',firmware=None,vars=None,offline=False)
+        pair=(self.root/'code',self.root/'vars');report={}
+        with mock.patch.object(LAB,'firmware_paths',side_effect=AssertionError('unexpected local')), mock.patch.object(LAB,'fetch_firmware',return_value=pair):
+            self.assertEqual(LAB.select_firmware(args,self.work,report),pair)
+        self.assertEqual(report['firmware_source'],'qemu/'+LAB.FIRMWARE_REF)
+
+    def test_metadata_token_not_forwarded_to_asset_or_redirect(self):
+        class Response(io.BytesIO):
+            def geturl(self): return 'https://api.github.com/repos/example/example'
+        captured=[]
+        def opener(request,**kw):
+            captured.append(request);return Response(b'{}')
+        with mock.patch.dict(LAB.os.environ,{'GH_TOKEN':'test-only-token'}), mock.patch.object(LAB.urllib.request,'urlopen',side_effect=opener):
+            LAB.api('/repos/example/example')
+            LAB.fetch('https://raw.githubusercontent.com/qemu/qemu/v10.1.0/example',16)
+        self.assertEqual(captured[0].get_header('Authorization'),'Bearer test-only-token')
+        self.assertIsNone(captured[1].get_header('Authorization'))
+        redirected=LAB.urllib.request.HTTPRedirectHandler().redirect_request(captured[0],None,302,'Found',{},'https://example.org/redirect')
+        self.assertIsNone(redirected.get_header('Authorization'))
+
+    def test_rate_limit_error_identifies_metadata_stage(self):
+        err=LAB.urllib.error.HTTPError(LAB.API+'/repos/qemu/qemu/contents/firmware',403,'rate limit exceeded',{'X-RateLimit-Remaining':'0','X-RateLimit-Reset':'12345'},None)
+        with mock.patch.object(LAB,'fetch',side_effect=err):
+            with self.assertRaisesRegex(RuntimeError,'rate limit.*qemu/qemu.*reset epoch 12345'): LAB.api('/repos/qemu/qemu/contents/firmware')
+
+    def test_ci_local_artifact_retests_are_offline(self):
+        workflow=(ROOT/'.github/workflows/build-miix-performance.yml').read_text()
+        self.assertNotIn('--firmware-source qemu',workflow)
+        for name in ('Virtual Lab - capture','Retest saved diagnostic image without recompiling'):
+            step=workflow.split(name,1)[1].split('      - ',1)[0]
+            self.assertIn('--offline --firmware-source installed',step)
+            self.assertIn('--require-gui',step)
+        step=workflow.split('Test a published performance release without rebuilding',1)[1].split('      - ',1)[0]
+        self.assertIn('--firmware-source installed',step)
+        self.assertIn('GH_TOKEN: ${{ github.token }}',step)
 
     def test_edk2_companion_auto(self):
         c=self.root/'edk2-i386-code.fd';v=self.root/'edk2-i386-vars.fd';c.write_bytes(b'code');v.write_bytes(b'vars')

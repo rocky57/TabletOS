@@ -259,8 +259,10 @@ manifest and release parts, then runs the mandatory GUI test on that exact
 JSON/parts input. Only after GUI PASS are release parts uploaded for publishing.
 Failed diagnostic retention, when explicitly enabled, preserves the same
 package (or a legacy compressed image if packaging was not reached). Retests
-accept both. The online CI/local VM firmware selection is pinned to QEMU
-v10.1.0 IA32 and recorded with hashes. See tools/README-VirtualLab.md.
+accept both. Local-package CI tests use installed IA32 OVMF and zstd in
+offline mode. Local VM runs prefer installed firmware and fall back to verified
+QEMU v10.1.0 IA32 only when missing; the report records the actual hashes.
+See tools/README-VirtualLab.md.
 Kernel build and cache keys remain unchanged.
 
 ### Aurora 3 (0.6.5)

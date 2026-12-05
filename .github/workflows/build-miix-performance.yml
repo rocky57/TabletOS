@@ -227,7 +227,7 @@ jobs:
         timeout-minutes: 25
         run: |
           python3 tools/TabletOS-VirtualLab.py "$RUNNER_TEMP/miix-perf-release/TabletOS-Miix-download.json" \
-            --firmware-source qemu --expect 6.12.120-tabletos-miix-p1 --work-dir "$RUNNER_TEMP/virtual-lab-work" \
+            --offline --firmware-source installed --expect 6.12.120-tabletos-miix-p1 --work-dir "$RUNNER_TEMP/virtual-lab-work" \
             --headless --cpu-model Westmere --vga std --require-gui --seconds 840 --after-boot 30 --output "$RUNNER_TEMP/virtual-lab"
       - uses: actions/upload-artifact@v4
         if: always()
@@ -327,6 +327,7 @@ jobs:
         if: inputs.mode == 'test-release'
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           args=(--channel performance)
           if [[ -n $RELEASE_TAG ]]; then
@@ -334,7 +335,7 @@ jobs:
             args+=(--release "$RELEASE_TAG")
           fi
           python3 tools/TabletOS-VirtualLab.py "${args[@]}" \
-            --firmware-source qemu \
+            --firmware-source installed \
             --headless --cpu-model Westmere --vga std --require-gui --seconds 840 --after-boot 30 \
             --work-dir "$RUNNER_TEMP/virtual-lab-work" --output "$RUNNER_TEMP/virtual-lab"
       - name: Validate diagnostic artifact selection
@@ -361,7 +362,7 @@ jobs:
             input=diagnostic.img.zst
           fi
           python3 "$GITHUB_WORKSPACE/tools/TabletOS-VirtualLab.py" "$input" \
-            --firmware-source qemu \
+            --offline --firmware-source installed \
             --expect 6.12.120-tabletos-miix-p1 --headless --cpu-model Westmere --vga std \
             --require-gui --seconds 840 --after-boot 30 --work-dir "$RUNNER_TEMP/virtual-lab-work" --output "$RUNNER_TEMP/virtual-lab"
       - uses: actions/upload-artifact@v4

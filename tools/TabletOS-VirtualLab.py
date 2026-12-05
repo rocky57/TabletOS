@@ -9,6 +9,7 @@ import ctypes
 import platform
 import string
 import urllib.parse
+import urllib.error
 import urllib.request
 import hashlib
 import json
@@ -63,7 +64,14 @@ def fetch(url, limit, destination=None, size=None, digest=None):
     """HTTPS only; bounded streaming, atomic destination, verified expected digest."""
     if urllib.parse.urlsplit(url).scheme != 'https':
         raise ValueError('HTTPS required')
-    request = urllib.request.Request(url, headers={'User-Agent':'TabletOS-VirtualLab/1.2','Accept':'application/vnd.github+json' if url.startswith(API+'/') else '*/*'})
+    is_api = url.startswith(API+'/')
+    request = urllib.request.Request(url, headers={'User-Agent':'TabletOS-VirtualLab/1.2','Accept':'application/vnd.github+json' if is_api else '*/*'})
+    if is_api:
+        # Optional CI/local credentials, metadata only. Never forward the token
+        # to asset hosts or across urllib's redirect handler.
+        token = os.environ.get('GH_TOKEN') or os.environ.get('GITHUB_TOKEN')
+        if token:
+            request.add_unredirected_header('Authorization', 'Bearer '+token)
     partial = None
     if destination:
         fd, name = tempfile.mkstemp(prefix=destination.name+'.', suffix='.partial', dir=destination.parent)
@@ -92,7 +100,17 @@ def fetch(url, limit, destination=None, size=None, digest=None):
 
 
 def api(path):
-    return json.loads(fetch(API+path, 24*1024**2))
+    if not path.startswith('/repos/'):
+        raise ValueError('Unexpected GitHub metadata path')
+    try:
+        return json.loads(fetch(API+path, 24*1024**2))
+    except urllib.error.HTTPError as exc:
+        if exc.code in (403,429) and (exc.code==429 or exc.headers.get('X-RateLimit-Remaining')=='0' or 'rate limit' in str(exc.reason).lower() or exc.headers.get('Retry-After')):
+            reset=exc.headers.get('X-RateLimit-Reset')
+            retry=exc.headers.get('Retry-After')
+            detail=('; reset epoch '+reset if reset and reset.isdigit() else '')+('; retry after '+retry+' seconds' if retry and retry.isdigit() else '')
+            raise RuntimeError('GitHub API rate limit while reading '+path+detail+'. Use a verified local ZIP and installed firmware (--offline), or retry after the limit resets. Optional GH_TOKEN/GITHUB_TOKEN is supported for metadata.') from None
+        raise
 
 
 def asset_url(asset, repo):
@@ -546,6 +564,26 @@ def firmware_paths(code, vars_file, work=None, offline=False):
     return code, regular(vars_file) if vars_file else None
 
 
+def select_firmware(args, work, report):
+    # The runner already has ovmf-ia32. For local images prefer installed
+    # firmware too; an online metadata request is never needed if it exists.
+    if args.firmware_source=='qemu':
+        report['firmware_source']='qemu/'+FIRMWARE_REF
+        return fetch_firmware(work)
+    if args.firmware or args.vars or args.offline or args.firmware_source=='installed':
+        report['firmware_source']='local'
+        return firmware_paths(args.firmware,args.vars,work,True)
+    report['firmware_source']='local'
+    try:
+        return firmware_paths(None,None,work,True)
+    except RuntimeError:
+        # Missing local firmware is the only reason to use the verified upstream
+        # pair. Keep explicit/invalid firmware errors visible; no blind retries.
+        report['firmware_source']='qemu/'+FIRMWARE_REF
+        print('IA32 OVMF not installed; downloading verified QEMU '+FIRMWARE_REF+' firmware',flush=True)
+        return fetch_firmware(work)
+
+
 class QMPError(RuntimeError):
     pass
 
@@ -796,6 +834,7 @@ def read_serial(out):
 
 
 def run_vm(args, out, report):
+    report['stage']='qemu-preflight'
     qemu, imgtool = qemu_preflight(args,report)
     if args.image is not None: args.image=resolve_package(args.image)
     print('QEMU:',qemu,flush=True)
@@ -803,6 +842,7 @@ def run_vm(args, out, report):
     minimum=2*GIB
     if args.image is None:
         if args.offline: raise ValueError('--offline requires a local image')
+        report['stage']='release-catalogue'
         plan=release_plan(args.channel,args.release)
         report['release_tag']=plan[0]['tag_name']
         report['release_published_at']=plan[0]['published_at']
@@ -810,20 +850,17 @@ def run_vm(args, out, report):
         minimum+=3*plan[1]['size']+4*GIB
     elif args.image.suffix.lower()=='.json':
         minimum+=2*read_index(regular(args.image).read_text(encoding='utf-8'))['size']+4*GIB
+    report['stage']='work-storage'
     storage=select_storage(args.work_dir,minimum)
     report['work_storage']=str(storage)
     print('Work storage:',storage,flush=True)
     with tempfile.TemporaryDirectory(prefix='tabletos-vm-',dir=storage) as tmp:
         work = pathlib.Path(tmp)
-        # Reproducible firmware for online CI/local tests; explicit overrides and offline remain supported.
-        if args.firmware_source=='qemu' or (args.firmware_source=='auto' and not args.offline and not args.firmware and not args.vars):
-            code,vars_file=fetch_firmware(work)
-            report['firmware_source']='qemu/'+FIRMWARE_REF
-        else:
-            code, vars_file = firmware_paths(args.firmware, args.vars, work, args.offline or args.firmware_source=='installed')
-            report['firmware_source']='local'
+        report['stage']='firmware'
+        code,vars_file=select_firmware(args,work,report)
         report['firmware']=[str(code),str(vars_file) if vars_file else None]
         report['firmware_sha256']=[hashlib.sha256(f.read_bytes()).hexdigest() if f else None for f in (code,vars_file)]
+        report['stage']='package'
         if plan: args.image=download_package(plan,storage)
         elif args.image.suffix.lower()=='.json':
             idx=read_index(args.image.read_text(encoding='utf-8'))
@@ -832,6 +869,7 @@ def run_vm(args, out, report):
             args.image=merge_package(args.image,dest)
             print('Verified reusable installer ZIP:',args.image,flush=True)
         report['package_input']=str(args.image)
+        report['stage']='extract-image'
         src = extract_image(args.image, work, report, args.offline)
         if args.expect is None:
             if plan and not report.get('manifest_kernel'): raise ValueError('Downloaded image lacks exact kernel identity; supply --expect explicitly')
@@ -846,6 +884,7 @@ def run_vm(args, out, report):
                 args.require_gui=True
         report['require_gui']=args.require_gui
         space(work,GIB)
+        report['stage']='qemu-overlay'
         disk = work / 'overlay.qcow2'
         subprocess.run([imgtool, 'create', '-f', 'qcow2', '-F', 'raw', '-b', str(src), str(disk)], check=True)
         with socket.socket() as sock:
@@ -853,6 +892,7 @@ def run_vm(args, out, report):
             port = sock.getsockname()[1]
         cmd = vm_command(qemu, disk, code, vars_file, work, out, port, args)
         report['command'] = cmd
+        report['stage']='qemu-startup'
         with (out / 'qemu.log').open('wb') as log:
             proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
             try:
@@ -868,6 +908,7 @@ def run_vm(args, out, report):
                         time.sleep(1)
                 if conn is None:
                     raise RuntimeError('QEMU did not expose QMP; see qemu.log')
+                report['stage']='vm-running'
                 with conn:
                     conn.settimeout(10)
                     qmp = QMP(conn)
@@ -959,7 +1000,7 @@ def main(argv=None):
     p.add_argument('--after-boot', type=int, help='Optionally stop this many seconds after confirmed boot, within the total time limit')
     p.add_argument('--headless', action='store_true',help='No host window: capture framebuffer via QMP, as in CI')
     p.add_argument('--display-backend',choices=['auto','sdl','gtk','default'],default='auto',help='Host window backend; Windows prefers SDL')
-    p.add_argument('--firmware-source',choices=['auto','qemu','installed'],default='auto',help='Online default: same pinned upstream IA32 pair as CI; installed/offline or explicit paths supported')
+    p.add_argument('--firmware-source',choices=['auto','qemu','installed'],default='auto',help='auto: installed IA32 first, verified upstream only if missing; installed: never fetch firmware; qemu: force upstream pair')
     p.add_argument('--download-only',type=pathlib.Path,metavar='ZIP',help='Download and verify the same installer ZIP, without QEMU')
     p.add_argument('--merge-only',type=pathlib.Path,metavar='ZIP',help='Verify local JSON/parts and save canonical installer ZIP without starting QEMU')
     p.add_argument('--boot-only',action='store_true',help='Legacy diagnostic only; do not require GUI readiness automatically')
