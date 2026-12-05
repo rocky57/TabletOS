@@ -74,10 +74,10 @@ ensure_display_on(){
   # The existing desktop autostarts its native launcher. Its process alone is
   # not visual proof; the host still requires two usable framebuffer captures.
   pgrep -u "$uid" -f '(^|[[:space:]])/usr/bin/tabletos-launcher([[:space:]]|$)' >/dev/null || { echo "Launcher not running"; return 1; }
-  # New 0.6.5 image also requires a successfully mapped modern GTK window.
+  # New 0.6.6 image also requires a successfully mapped modern GTK window.
   [[ -f $runtime/tabletos-modern-ready && $(stat -c %u "$runtime/tabletos-modern-ready") == "$uid" ]] || { echo 'Modern launcher not mapped'; return 1; }
   read -r modern_ver modern_pid modern_theme modern_w modern_h monitor_w monitor_h modern_cols < "$runtime/tabletos-modern-ready" || return 1
-  [[ $modern_ver == 0.6.5 && $modern_pid =~ ^[1-9][0-9]*$ && $modern_theme =~ ^(aurora|midnight|light|lite)$ ]] || return 1
+  [[ $modern_ver == 0.6.6 && $modern_pid =~ ^[1-9][0-9]*$ && $modern_theme =~ ^(aurora|midnight|light|lite)$ ]] || return 1
   pgrep -u "$uid" -f '(^|[[:space:]])/usr/bin/tabletos-launcher([[:space:]]|$)' | grep -qx "$modern_pid" || return 1
   for n in "$modern_w" "$modern_h" "$monitor_w" "$monitor_h" "$modern_cols"; do [[ $n =~ ^[0-9]{1,5}$ ]] || return 1; done
   [[ $monitor_w == 1280 && $monitor_h == 800 && $modern_cols == 6 ]] || return 1
@@ -134,6 +134,10 @@ while ((SECONDS < end)); do
         # for the host framebuffer gate. Emit readiness AFTER output checks.
         capture_guest "$pid" || true
         printf '\nTABLETOS_GUI_OK\n'
+        echo '=== Tablet Experience diagnostics (VM, physical tests are N/A) ==='
+        if command -v tabletos-mode >/dev/null; then
+          as_tablet env "WAYLAND_DISPLAY=$(shell_display "$pid")" tabletos-mode || true
+        fi
         echo '=== graphical service log ==='
         journalctl -b -u phosh.service -n 50 --no-pager -l || true
         echo '=== user session log ==='

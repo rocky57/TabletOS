@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=TabletOS Health Check
+Name[pl]=TabletOS Health Check
+Comment=Check hardware, graphics and performance
+Exec=/usr/bin/tabletos-health-check
+TryExec=/usr/bin/tabletos-health-check
+Icon=utilities-system-monitor
+Terminal=false
+Categories=System;Monitor;

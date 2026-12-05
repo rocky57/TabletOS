@@ -520,7 +520,7 @@ class LabTests(unittest.TestCase):
         for gate in ('test-uefi.sh','test-split-boot.sh','test-refind-boot.sh'):
             self.assertLess(s.index(gate),lab)
         pkg=s.index('      - name: Build canonical installer ZIP')
-        upload=s.index('name: TabletOS-Miix-Performance-v0.6.5-run')
+        upload=s.index('name: TabletOS-Miix-Performance-v0.6.6-run')
         self.assertLess(pkg,lab);self.assertLess(lab,upload)
         gate=s[lab:s.index('      - uses: actions/upload-artifact@v4',lab)]
         self.assertNotIn('continue-on-error: true',gate);self.assertIn('--require-gui',gate)

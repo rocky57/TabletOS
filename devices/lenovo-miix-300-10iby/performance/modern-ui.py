@@ -1,8 +1,8 @@
 # TabletOS Modern UI: appended to the existing native GTK3 launcher at build time.
 # Pure catalogue/appearance helpers are importable without GTK for Termux tests.
 
-MODERN_VERSION = '0.6.5'
-MODERN_UI_REVISION = 'aurora-3'
+MODERN_VERSION = '0.6.6'
+MODERN_UI_REVISION = 'aurora-3-tablet-experience'
 # id, caption, category, action type, immutable action, background, icon foreground
 MODERN_APPS = (
     ('internet', 'Internet', 'Multimedia', 'url', 'https://www.google.com/', '#147bea', '#ffffff'),
@@ -312,7 +312,9 @@ def modern_error(window, text):
 def modern_launch(window, app_id):
     if app_id == 'apps': modern_app_list(window); return
     _, _, _, kind, value, _, _ = MODERN_BY_ID[app_id]
-    if kind == 'diagnostics': diagnostics(window)
+    if kind == 'diagnostics':
+        if shutil.which('tabletos-health-check'): subprocess.Popen(['tabletos-health-check'])
+        else: diagnostics(window)
     elif kind == 'about': about(window)
     elif kind == 'web':
         try:
@@ -377,6 +379,22 @@ def modern_ready_marker(window, theme, metrics):
     except OSError as err: print('Modern UI readiness marker:', err, file=sys.stderr)
 
 
+def modern_swipe_category(index, dx, dy, count):
+    if count < 2 or abs(dx)<70 or abs(dx)<abs(dy)*1.6: return index
+    return (index + (1 if dx<0 else -1)) % count
+
+
+def modern_mode_state():
+    import json, time
+    try:
+        runtime=os.environ.get('XDG_RUNTIME_DIR')
+        if not runtime: return None
+        state=json.loads((Path(runtime)/'tabletos-mode.json').read_text())
+        if not isinstance(state,dict) or not 0<=time.monotonic()-state.get('monotonic',-1000)<=90: return None
+        return state
+    except (OSError,ValueError,TypeError): return None
+
+
 def create_modern_window():
     from gi.repository import GdkPixbuf, Pango
     window = Gtk.Window(title='TabletOS • Modern UI')
@@ -418,6 +436,36 @@ def create_modern_window():
             else: PREF.parent.mkdir(parents=True, exist_ok=True); PREF.touch()
         except OSError as err: modern_error(window, str(err))
     startup.connect('toggled', startup_changed); options.pack_start(startup, False, False, 0)
+    mode_row=modern_box(False,5)
+    mode_label=modern_label('Tryb urządzenia','muted'); mode_row.pack_start(mode_label,True,True,0)
+    mode_chooser=Gtk.ComboBoxText()
+    for key,label in (('auto','Auto'),('laptop','Laptop'),('tablet','Tablet')): mode_chooser.append(key,label)
+    initial=modern_mode_state()
+    requested=(initial or {}).get('requested')
+    if requested not in ('auto','laptop','tablet'):
+        try: requested=(modern_pref_path().parent/'device-mode').read_text().strip()
+        except OSError: requested='auto'
+    mode_chooser.set_active_id(requested if requested in ('auto','laptop','tablet') else 'auto')
+    def mode_command(*args):
+        if '--smoke-test' in sys.argv: return
+        if shutil.which('tabletos-mode'):
+            try:
+                child=Gio.Subprocess.new(['tabletos-mode',*args],Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE)
+                def completed(proc,res):
+                    try:
+                        _ok,out,_err=proc.communicate_utf8_finish(res)
+                        if not proc.get_successful():mode_status.set_text('Ustawienie niedostępne — sprawdź Health Check')
+                    except GLib.Error:mode_status.set_text('Nie udało się wykonać zmiany')
+                child.communicate_utf8_async(None,None,completed)
+            except GLib.Error as err:mode_status.set_text(str(err)[:160])
+        else: modern_error(window,'Mode Manager niedostępny')
+    mode_chooser.connect('changed',lambda b:mode_command('--set',b.get_active_id()) if b.get_active_id() else None)
+    mode_row.pack_end(mode_chooser,False,False,0); options.pack_start(mode_row,False,False,0)
+    mode_status=modern_label('Auto • oczekiwanie na wykrycie','muted');options.pack_start(mode_status,False,False,0)
+    rotation=Gtk.Button(label='Blokuj / odblokuj obrót');rotation.connect('clicked',lambda *_:mode_command('--toggle-rotation'));options.pack_start(rotation,False,False,0)
+    osk=Gtk.Button(label='Pokaż klawiaturę');osk.connect('clicked',lambda *_:(pop.popdown(),mode_command('--keyboard','show')));options.pack_start(osk,False,False,0)
+    hide_osk=Gtk.Button(label='Ukryj klawiaturę');hide_osk.connect('clicked',lambda *_:mode_command('--keyboard','hide'));options.pack_start(hide_osk,False,False,0)
+    classic_diag=Gtk.Button(label='Klasyczna diagnostyka');classic_diag.connect('clicked',lambda *_:(pop.popdown(),diagnostics(window)));options.pack_start(classic_diag,False,False,0)
     full = Gtk.ToggleButton(label='Pełny ekran'); options.pack_start(full, False, False, 0)
     chooser = Gtk.ComboBoxText()
     for key, data in MODERN_THEMES.items(): chooser.append(key, data[0])
@@ -497,12 +545,47 @@ def create_modern_window():
         v.pack_start(picture(app_id, 54 if dock else 80), False, False, 0)
         if not dock:
             text = Gtk.Label(label=label); text.set_max_width_chars(13); text.set_ellipsize(Pango.EllipsizeMode.END); v.pack_start(text, False, False, 0)
-        b.add(v); b.connect('clicked', lambda _b, i=app_id:modern_launch(window,i)); b.modern_id = app_id
+        b.add(v); b.modern_id = app_id
+        import time
+        suppress=[0.0]
+        def click(_b):
+            if time.monotonic()>=suppress[0]:modern_launch(window,app_id)
+        b.connect('clicked',click)
+        def app_menu():
+            popup=Gtk.Popover.new(b);box=modern_box(spacing=8);box.set_border_width(12)
+            box.pack_start(modern_label(label,'section'),False,False,0)
+            open_app=Gtk.Button(label='Otwórz');open_app.set_size_request(-1,46)
+            open_app.connect('clicked',lambda *_:(popup.popdown(),modern_launch(window,app_id)))
+            box.pack_start(open_app,False,False,0)
+            if app_id!='apps':
+                app=MODERN_BY_ID[app_id];box.pack_start(modern_label('Kategoria: '+app[2],'muted'),False,False,0)
+            close=Gtk.Button(label='Zamknij');close.connect('clicked',lambda *_:popup.popdown());box.pack_start(close,False,False,0)
+            popup.add(box);popup.connect('closed',lambda p:p.destroy());popup.show_all();popup.popup()
+        hold=Gtk.GestureLongPress.new(b);hold.set_touch_only(True);hold.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        def held(gesture,_x,_y):
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED);suppress[0]=time.monotonic()+1.5;app_menu()
+        hold.connect('pressed',held)
+        def secondary(_b,event):
+            if event.button==3:app_menu();return True
+            return False
+        b.connect('button-press-event',secondary);b.modern_hold=hold
         return b
     for app in MODERN_APPS: grid.add(button(app[0]))
     def matches(child, *_): return modern_match(MODERN_BY_ID[child.get_child().modern_id], search.get_text(), category.get_active_text() or 'Wszystkie')
     grid.set_filter_func(matches)
     search.connect('search-changed', lambda *_:grid.invalidate_filter()); category.connect('changed', lambda *_:grid.invalidate_filter())
+    category_badge=modern_label('Wszystkie','muted')
+    header.pack_start(category_badge)
+    category.connect('changed',lambda *_:category_badge.set_text((category.get_active_text() or 'Wszystkie')))
+    swipe=Gtk.GestureDrag.new(grid);swipe.set_touch_only(True);swipe.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+    def claim_drag(gesture,dx,dy):
+        if abs(dx)>=70 and abs(dx)>=abs(dy)*1.6:gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+    swipe.connect('drag-update',claim_drag)
+    def finish_drag(gesture,dx,dy):
+        index=category.get_active();next_index=modern_swipe_category(index,dx,dy,len(MODERN_CATEGORIES))
+        if next_index!=index:
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED);category.set_active(next_index)
+    swipe.connect('drag-end',finish_drag);window.modern_swipe=swipe
     dock = modern_box(False, 8, 'modern-dock'); dock.set_halign(Gtk.Align.CENTER)
     for app_id in MODERN_DOCK: dock.pack_start(button(app_id, True), False, False, 0)
     dock_scroll = Gtk.ScrolledWindow(); dock_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER); dock_scroll.set_propagate_natural_height(True); dock_scroll.add(dock); page.pack_end(dock_scroll, False, False, 0)
@@ -535,6 +618,10 @@ def create_modern_window():
     def refresh():
         now = datetime.datetime.now(); clock.set_text(now.strftime('%H:%M')); date.set_text(modern_date_label(now))
         mem, battery = system_status(); status.set_text('TabletOS '+modern_image_version()+' · Aurora 3')
+        current_mode=modern_mode_state()
+        if current_mode:
+            requested=current_mode.get('requested','auto');effective=current_mode.get('effective','unknown')
+            mode_status.set_text({'auto':'Auto','laptop':'Laptop','tablet':'Tablet'}.get(requested,requested)+' → '+{'vm':'VM','laptop':'Laptop','tablet':'Tablet','unknown':'Nieznany'}.get(effective,effective))
         network = modern_network_status(Path('/sys/class/net'))
         connection_value.set_text(network)
         battery_value.set_text('Bateria: '+str(battery)+'%' if battery is not None else 'Brak odczytu baterii')

@@ -77,7 +77,7 @@ class Dashboard:
         self.window.set_default_size(420, 470)
         self.window.connect('destroy', Gtk.main_quit)
         header = Gtk.HeaderBar(title='Performance Center', show_close_button=True)
-        header.set_subtitle('Miix Performance 0.6.5')
+        header.set_subtitle('Miix Performance 0.6.6')
         self.window.set_titlebar(header)
         scroll = Gtk.ScrolledWindow(); scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.window.add(scroll)

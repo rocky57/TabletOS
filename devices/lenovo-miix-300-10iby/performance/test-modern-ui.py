@@ -112,7 +112,7 @@ class ModernUI(unittest.TestCase):
         else: source="def create_window():\n    pass\n\nif __name__ == '__main__':\n    window = create_window()\n    if '--smoke-test' in sys.argv:\n        GLib.timeout_add(200, lambda: (Gtk.main_quit(), False)[1])\n    Gtk.main()\n"
         out=PREP.modern_launcher(source);compile(out,'launcher','exec')
         self.assertIn('def create_classic_window():',out);self.assertIn('return create_modern_window()',out)
-        self.assertIn('MODERN_VERSION = \'0.6.5\'',out)
+        self.assertIn('MODERN_VERSION = \'0.6.6\'',out)
         self.assertIn('sys.exit(_MODERN_SMOKE_STATUS)',out)
         if f.is_file():
             self.assertIn('def diagnostics(window):',out);self.assertIn('def about(window):',out)
@@ -124,8 +124,8 @@ class ModernUI(unittest.TestCase):
         self.assertLess(wf.index('Render Modern UI with native GTK'),wf.index('Compute exact kernel cache identity'))
         self.assertIn('actions/cache/restore@v4',wf);self.assertIn('--require-gui',wf)
         self.assertIn('tabletos-modern-ready',probe);self.assertIn('grep -qx "$modern_pid"',probe)
-        self.assertIn('librsvg2-common',install);self.assertIn('== 0.6.5',install)
-        self.assertIn('miix-performance-v0.6.5-',wf)
+        self.assertIn('librsvg2-common',install);self.assertIn('== 0.6.6',install)
+        self.assertIn('miix-performance-v0.6.6-',wf)
         self.assertIn('--snapshot=',wf);self.assertIn('miix-modern-ui-preview-',wf)
         self.assertIn('MODERN_UI_REVISION', (HERE/'modern-ui.py').read_text())
 

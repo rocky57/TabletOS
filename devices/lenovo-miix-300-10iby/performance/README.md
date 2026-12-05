@@ -1,4 +1,4 @@
-# TabletOS Miix Performance v0.6.5 (experimental) — Modern UI
+# TabletOS Miix Performance v0.6.6 (experimental) — Tablet Experience
 
 Target: Lenovo Miix 300-10IBY, Intel Atom Z3735F, x86-64 kernel / IA32 UEFI.
 Includes the Silvermont kernel and the new GTK3 Performance Center. This is a separate preview, not a stable image or an OTA update. Use a spare
@@ -21,7 +21,7 @@ is omitted to reduce build size; module signing remains enabled (new key).
 Debian's distro key is not available; the custom kernel is not Secure Boot
 signed. Existing Secure Boot requirements do not change automatically.
 
-The experimental CI checkout alone selects image version 0.6.5 and adds an
+The experimental CI checkout alone selects image version 0.6.6 and adds an
 explicit custom-kernel selector to the existing image/GRUB scripts. The
 standard Debian kernel and its initramfs remain on the experimental card.
 They are not automatically exposed as a second internal ESP menu entry;
@@ -40,7 +40,7 @@ Do not use the raw kernel payload as an installer.
 ## Download the experimental ZIP (public release, no token)
 
 Download **all** `TabletOS-Miix.zip.partNNN` and `TabletOS-Miix-download.json`
-from the *same* `miix-performance-v0.6.5-...` GitHub prerelease. Do not mix
+from the *same* `miix-performance-v0.6.6-...` GitHub prerelease. Do not mix
 parts from different runs. The stable Windows installer's automatic download
 intentionally does not select this preview. In Termux, go to the directory
 containing only those files and run the following Python program. It checks
@@ -50,7 +50,7 @@ all part hashes, size and whole ZIP hash before publishing the local ZIP.
 python3 - <<'PY'
 import hashlib,json,pathlib,re,os
 p=pathlib.Path('.'); j=json.loads((p/'TabletOS-Miix-download.json').read_text())
-assert j['device']=='MIIX-300-10IBY' and j['build']['imageVersion']=='0.6.5'
+assert j['device']=='MIIX-300-10IBY' and j['build']['imageVersion']=='0.6.6'
 assert 1<=len(j['parts'])<=64
 out=p/'TabletOS-Miix.zip'; tmp=p/'TabletOS-Miix.zip.partial'
 assert not out.exists() and not tmp.exists(), 'Move existing ZIP/partial first'
@@ -267,3 +267,32 @@ Kernel build and cache keys remain unchanged.
 
 ### Aurora 3 (0.6.5)
 The home launcher requests fullscreen and rechecks window/monitor geometry after output changes. A real GTK layout at 1280x800 must show six columns and an unclipped dock before the GUI readiness marker is accepted. Wallpaper is a local static SVG loaded by GTK; no runtime blur. Same canonical ZIP in Virtual Lab and Windows Manager; existing format/manifest remain compatible.
+
+## Tablet Experience (0.6.6)
+
+Aurora retains the six-column landscape layout and the same kernel/cache. The
+header menu offers Auto/Laptop/Tablet, manual rotation lock and Squeekboard
+show/hide. The user-session mode manager watches input udev events (debounced,
+30-second reconciliation). It classifies full USB/Bluetooth keyboards, not
+power buttons or virtual input. Proprietary docks not exposed as such require
+manual selection. Laptop locks orientation and requests landscape only for a
+single identifiable internal output after a dry run. Tablet unlocks rotation
+and enables the screen keyboard. Automatic VM mode changes neither. Changes
+are applied on transitions, not continuously over user overrides. Phosh owns
+system gestures. The launcher implements local horizontal category swipes and
+long-press application menus. Physical touch mapping and docking must be tested.
+
+Open **Diagnostyka / Health Check** for on-demand checks, or run
+`tabletos-health-check --json` from a graphical session as `tablet`. A separate
+**Test rozszerzony** runs a bounded GTK GLArea render/readback and reports its
+frame callback intervals, decodes a bundled 24-frame synthetic H.264 clip via
+VA-API (requires hardware frames and hwdownload), and invokes the small
+CPU/RAM/fsync benchmark. Tests are skipped if safe temperature, RAM and power
+conditions are not known. No raw device writes or network tests. A report is
+saved to `$XDG_STATE_HOME/tabletos-health/last-report.json` (default
+`~/.local/state`). `PASS` confirms only the specific observation; unknown,
+manual and warning checks are REVIEW. VM results never confirm physical i915,
+VA-API, touch, dock or sensor functionality. EGL/GL client evidence does not
+prove the compositor or Chromium uses the same driver. GPU hangs are still
+possible with a faulty driver. The existing mandatory boot and screenshot gates
+are retained. Health Check does not run permanently or collect private data.

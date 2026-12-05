@@ -66,7 +66,7 @@ k=${kernels[-1]}; v=${k#vmlinuz-}; [[ -f $root/boot/initrd.img-$v ]]
         return boot
     def test_prepare_selects_custom_and_preserves_base(self):
         b=self.fixture();P.prepare(self.p)
-        self.assertEqual((self.p/'TABLETOS_VERSION').read_text(),'0.6.5\n')
+        self.assertEqual((self.p/'TABLETOS_VERSION').read_text(),'0.6.6\n')
         for name in ('Install-TabletOS-Miix.sh','build-sd-image.sh'):
             self.assertIn('miix-performance-kernel',(b/name).read_text());subprocess.run(['bash','-n',str(b/name)],check=True)
         self.assertIn('set default=1',(b/'Install-TabletOS-Miix.sh').read_text())
@@ -85,7 +85,7 @@ k=${kernels[-1]}; v=${k#vmlinuz-}; [[ -f $root/boot/initrd.img-$v ]]
         w=(ROOT/'.github/workflows/build-miix-performance.yml').read_text();s=(HERE/'install-rootfs.sh').read_text()
         for test in ('test-uefi.sh','test-split-boot.sh','test-refind-boot.sh'):
             self.assertLess(w.index(test),w.index('      - name: Build canonical installer ZIP'))
-        self.assertIn('needs: image',w);self.assertIn('--prerelease --latest=false',w);self.assertIn('miix-performance-v0.6.5-',w)
+        self.assertIn('needs: image',w);self.assertIn('--prerelease --latest=false',w);self.assertIn('miix-performance-v0.6.6-',w)
         self.assertIn('$(uname -r)',s);self.assertIn('/proc/pressure/memory',s);self.assertIn('/sys/kernel/mm/lru_gen/enabled',s)
         self.assertNotIn('grub-install ',s);self.assertNotIn('efibootmgr ',s);self.assertNotIn('mitigations=off',s)
     def test_gui_integration(self):

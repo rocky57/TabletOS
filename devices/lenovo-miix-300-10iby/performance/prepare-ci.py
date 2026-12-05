@@ -44,7 +44,7 @@ v=${k#vmlinuz-}; [[ -f $root/boot/$k && -f $root/boot/initrd.img-$v ]]''')
     rootfs = root/'common/system/build-rootfs.sh'
     fs = rootfs.read_text()
     fs = replace_once(fs, 'phosh phoc greetd squeekboard',
-                      'phosh-core phosh phoc greetd squeekboard libglib2.0-bin gsettings-desktop-schemas gnome-session-common libpam-systemd kbd wayland-utils dconf-gsettings-backend dconf-service wlopm wlr-randr grim librsvg2-common')
+                      'phosh-core phosh phoc greetd squeekboard libglib2.0-bin gsettings-desktop-schemas gnome-session-common libpam-systemd kbd wayland-utils dconf-gsettings-backend dconf-service wlopm wlr-randr grim librsvg2-common python3-pyudev mesa-utils vainfo ffmpeg iio-sensor-proxy')
     # Install after base service assertions and before cleaning the rootfs.
     fs = replace_once(fs, '# Assert the session entrypoints exist before publishing the rootfs.',
                       'bash "$repo/devices/lenovo-miix-300-10iby/performance/install-graphics.sh" "$root"\n# Assert the session entrypoints exist before publishing the rootfs.')
@@ -64,8 +64,8 @@ v=${k#vmlinuz-}; [[ -f $root/boot/$k && -f $root/boot/initrd.img-$v ]]''')
     image.write_text(img)
     if tile is not None:
         launcher.write_text(tile)
-        shell_version.write_text('0.6.5\n')
-    version.write_text('0.6.5\n')
+        shell_version.write_text('0.6.6\n')
+    version.write_text('0.6.6\n')
 
 if __name__ == '__main__':
     prepare(pathlib.Path(sys.argv[1]).resolve())

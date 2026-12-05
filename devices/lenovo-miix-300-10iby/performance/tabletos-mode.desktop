@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=TabletOS Mode Manager
+Exec=/usr/bin/tabletos-mode --watch
+TryExec=/usr/bin/tabletos-mode
+OnlyShowIn=Phosh;
+NoDisplay=true
+Terminal=false
+X-GNOME-Autostart-enabled=true

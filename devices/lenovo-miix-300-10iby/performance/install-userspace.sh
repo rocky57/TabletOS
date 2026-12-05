@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# CI: only install into a fresh TabletOS 0.6.5 rootfs, never the running host.
+# CI: only install into a fresh TabletOS 0.6.6 rootfs, never the running host.
 set -Eeuo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 root=$(realpath "${1:?CI rootfs directory}")
-[[ $EUID == 0 && $root != / && -f $root/usr/share/tabletos/image-version && $(cat "$root/usr/share/tabletos/image-version") == 0.6.5 ]]
+[[ $EUID == 0 && $root != / && -f $root/usr/share/tabletos/image-version && $(cat "$root/usr/share/tabletos/image-version") == 0.6.6 ]]
 [[ -f $root/usr/share/tabletos/miix-performance-kernel && -x $root/usr/bin/python3 ]]
 for f in perf_core.py perf_engine.py perf_ui.py perf_cli.py; do
   install -D -m644 "$here/$f" "$root/usr/lib/tabletos/performance/$f"
@@ -51,13 +51,14 @@ systemctl --root="$root" is-enabled tabletos-performance.service
 # Verify target interpreter, GTK and policy modules without starting a GUI or touching hardware.
 chroot "$root" /usr/bin/python3 -B /usr/lib/tabletos/performance/perf_engine.py --self-test
 chroot "$root" /usr/bin/tabletos-performance-center --self-test
+chroot "$root" /usr/bin/tabletos-health-check --help >/dev/null
 # Gate every QEMU boot on fresh service data, not just a successful kernel launch.
 cat > "$root/usr/lib/tabletos/performance/boot-check.py" <<'PY'
 import sys,time
 from perf_core import state_read
 for _ in range(20):
     s=state_read()
-    if s and s.get('version')=='0.6.5' and s.get('requested') in ('eco','balanced','turbo','stock') and s.get('mem',{}).get('MemTotal',0)>0:
+    if s and s.get('version')=='0.6.6' and s.get('requested') in ('eco','balanced','turbo','stock') and s.get('mem',{}).get('MemTotal',0)>0:
         sys.exit(0)
     time.sleep(1)
 sys.exit('Performance service failed to provide real metrics')
