@@ -72,10 +72,10 @@ if [[ $mode == baseline ]]; then
   grep -qxF 'Restart=on-failure' "$unit" || { echo 'Unexpected base restart policy' >&2; exit 1; }
   install -D -m644 "$perf/phosh-vt-start.conf" "$root/etc/systemd/system/phosh.service.d/91-tabletos-vt-start.conf"
   install -m755 "$perf/gui-probe.sh" "$root/usr/local/lib/tabletos/gui-probe"
-  # Test against current Aurora 0.6.15, not the original 0.6.6 shell.
-  [[ $(dpkg-deb -f "$ota" Package) == tabletos-shell && $(dpkg-deb -f "$ota" Version) == 0.6.15 ]]
+  # Test against current Aurora 0.6.16, not the original 0.6.6 shell.
+  [[ $(dpkg-deb -f "$ota" Package) == tabletos-shell && $(dpkg-deb -f "$ota" Version) == 0.6.16 ]]
   install -m644 "$ota" "$work/aurora.deb"; run dpkg -i /var/tmp/tabletos-phosh-ci/aurora.deb
-  [[ $(cat "$root/usr/share/tabletos/shell-version") == 0.6.15 ]]
+  [[ $(cat "$root/usr/share/tabletos/shell-version") == 0.6.16 ]]
   cp -r "$repo" "$work/repo"
   (cd "$work/repo"; sha256sum -c SHA256SUMS)
   localapt="$root/etc/apt/sources.list.d/tabletos-phosh-ci.list"
@@ -118,7 +118,7 @@ else
   run python3 /var/tmp/tabletos-phosh-ci/phosh-update.py apply /var/tmp/tabletos-phosh-ci/bundle --lab
   run python3 /var/lib/tabletos/phosh-070-rollback/recover.py rollback --lab
   # Disposable VM only, after the exact package rollback was verified.
-  [[ $(cat "$root/usr/share/tabletos/shell-version") == 0.6.15 ]]
+  [[ $(cat "$root/usr/share/tabletos/shell-version") == 0.6.16 ]]
   rm -rf "$root/var/lib/tabletos/phosh-070-rollback"
   run python3 /var/tmp/tabletos-phosh-ci/phosh-update.py apply /var/tmp/tabletos-phosh-ci/bundle --lab
   run dpkg-query -W phosh phoc phosh-mobile-settings squeekboard

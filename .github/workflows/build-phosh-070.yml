@@ -71,7 +71,7 @@ jobs:
         run: |
           python3 tools/build-aurora-ota.py "$RUNNER_TEMP/ota"
           python3 tests/test-aurora-ota.py "$RUNNER_TEMP/ota"
-          test -f "$RUNNER_TEMP/ota/performance/TabletOS-Shell_0.6.15_all.deb"
+          test -f "$RUNNER_TEMP/ota/performance/TabletOS-Shell_0.6.16_all.deb"
       - name: Fetch and verify published Miix image
         env:
           GH_TOKEN: ${{ github.token }}
@@ -94,16 +94,16 @@ jobs:
           PY
           rm -f "$RUNNER_TEMP/phosh-lab/TabletOS-Miix.zip" "$RUNNER_TEMP/phosh-lab/input.img.zst"
           rm -rf "$RUNNER_TEMP/virtual-cache"
-      - name: Prepare baseline 0.6.15 and resolve exact upgrade and rollback packages
+      - name: Prepare baseline 0.6.16 and resolve exact upgrade and rollback packages
         run: |
-          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_TEMP bash tools/phosh-update/lab-image.sh baseline "$RUNNER_TEMP/phosh-lab/miix.img" "$RUNNER_TEMP/phosh-lab" "$RUNNER_TEMP/phosh-build/repo" "$RUNNER_TEMP/ota/performance/TabletOS-Shell_0.6.15_all.deb"
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_TEMP bash tools/phosh-update/lab-image.sh baseline "$RUNNER_TEMP/phosh-lab/miix.img" "$RUNNER_TEMP/phosh-lab" "$RUNNER_TEMP/phosh-build/repo" "$RUNNER_TEMP/ota/performance/TabletOS-Shell_0.6.16_all.deb"
           sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/phosh-lab"
       - name: Baseline IA32 QEMU (Phosh 0.46)
         run: |
           python3 tools/TabletOS-VirtualLab.py "$RUNNER_TEMP/phosh-lab/miix.img" --offline --firmware-source installed --expect "$(cat "$RUNNER_TEMP/phosh-lab/kernel.txt")" --work-dir "$RUNNER_TEMP" --headless --cpu-model Westmere --vga std --require-gui --seconds 720 --after-boot 20 --output "$RUNNER_TEMP/phosh-lab/baseline-vm"
       - name: Verify offline package upgrade, rollback and re-upgrade in the disposable image
         run: |
-          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_TEMP bash tools/phosh-update/lab-image.sh candidate "$RUNNER_TEMP/phosh-lab/miix.img" "$RUNNER_TEMP/phosh-lab" "$RUNNER_TEMP/phosh-build/repo" "$RUNNER_TEMP/ota/performance/TabletOS-Shell_0.6.15_all.deb"
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_TEMP bash tools/phosh-update/lab-image.sh candidate "$RUNNER_TEMP/phosh-lab/miix.img" "$RUNNER_TEMP/phosh-lab" "$RUNNER_TEMP/phosh-build/repo" "$RUNNER_TEMP/ota/performance/TabletOS-Shell_0.6.16_all.deb"
           sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/phosh-lab"
       - name: Candidate IA32 QEMU - require Phosh 0.59, responsive Wayland and real framebuffer
         run: |

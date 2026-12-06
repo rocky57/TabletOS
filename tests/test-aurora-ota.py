@@ -34,6 +34,12 @@ class Migration(unittest.TestCase):
         self.assertEqual(ota.choose_release(rs+[release('ota-v0.7.0')],'0.6.7',False)['version'],'0.7.0')
         self.assertIsNone(ota.choose_release([release('ota-performance-v0.6.8')],'0.6.6',True))
 
+    def test_keyboard_rotation_release(self):
+        rs=[release('ota-performance-v0.6.15'),release('ota-performance-v0.6.16')]
+        self.assertEqual(ota.choose_release(rs,'0.6.15',True)['version'],'0.6.16')
+        self.assertIsNone(ota.choose_release(rs,'0.6.15',False))
+        self.assertIsNone(ota.choose_release(rs,'0.6.16',True))
+
     def test_device_eligibility(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d); image=p/'image'; kernel=p/'kernel'; mode=p/'mode'
@@ -58,9 +64,9 @@ class Migration(unittest.TestCase):
 
 # AURORA_0615_REAL_DEB
 def test_packages(folder):
-    package=folder/'performance/TabletOS-Shell_0.6.15_all.deb'
-    ota.validate_deb(package,'0.6.15',True)
-    try: ota.validate_deb(package,'0.6.15',False)
+    package=folder/'performance/TabletOS-Shell_0.6.16_all.deb'
+    ota.validate_deb(package,'0.6.16',True)
+    try: ota.validate_deb(package,'0.6.16',False)
     except ValueError: pass
     else: raise AssertionError('Performance payload accepted as classic')
     with tempfile.TemporaryDirectory() as d:
@@ -92,8 +98,9 @@ def test_packages(folder):
         assert 'AURORA_31_DOCK_ORIENTATION' in mode.read_text()
         assert 'AURORA_0613_SMART_WAKE' in mode.read_text()
         assert 'AURORA_0615_LOCK_GUARD' in mode.read_text()
+        assert 'AURORA_0616_KEYBOARD_ROTATION' in mode.read_text()
         compile(mode.read_text(),str(mode),'exec')
-    print('PASS: real Performance 0.6.15 DEB, unchanged exact payload profile')
+    print('PASS: real Performance 0.6.16 DEB, unchanged exact payload profile')
 
 
 if __name__ == '__main__':

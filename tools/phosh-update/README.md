@@ -1,6 +1,6 @@
 # TabletOS 0.7.0 - Phosh/Phoc 0.59 RC
 
-This experimental graphics update is separate from the Aurora 0.6.15 OTA.
+This experimental graphics update is separate from the Aurora 0.6.16 OTA.
 The base image remains Miix Performance 0.6.6, Debian 13 amd64 and IA32 EFI.
 The RC rebuilds Debian source packages for Debian 13; no Testing binary APT
 repository is installed on the tablet. The source versions are pinned in
@@ -15,7 +15,7 @@ Push the new files to the TabletOS main branch. In GitHub Actions open
 **TabletOS 0.7.0 Phosh backport lab** (`build-phosh-070.yml`). This is a separate
 workflow and does not change ordinary Aurora OTA release selection. The two jobs
 build the source packages and then test a disposable verified published Miix
-image, upgraded to Aurora 0.6.15. The VM test first boots the baseline, then
+image, upgraded to Aurora 0.6.16. The VM test first boots the baseline, then
 applies the offline transaction, rolls it back, reapplies it, and boots the
 candidate. Both QEMU GUI gates require an actual framebuffer and Phosh/Wayland
 readiness. The candidate also requires the precise Phosh/Phoc 0.59 package
@@ -35,7 +35,7 @@ acceleration; the VM probe deliberately disables locking. Check those on Miix.
 
 1. Make a full backup of the SD card or test on a spare card with a known-good
    original. Connect the charger and a physical keyboard. Install Aurora
-   0.6.15 first, expand the SD partition if needed, and confirm at least 2 GiB
+   0.6.16 first, expand the SD partition if needed, and confirm at least 2 GiB
    free (`df -h /`). Check that Ctrl+Alt+F3 opens a text login and that sudo works.
 2. Download and unpack the tested artifact in a local directory (for example
    `~/Downloads/TabletOS-Phosh-070-RC`). It must contain `phosh-update.py`,
@@ -63,7 +63,7 @@ acceleration; the VM probe deliberately disables locking. Check those on Miix.
 
    Type INSTALL at the confirmation prompt. Reboot only after successful
    completion; if installation is interrupted, see Recovery below. The Aurora
-   version marker is still 0.6.15; use `dpkg-query -W phosh phoc` to inspect the
+   version marker is still 0.6.16; use `dpkg-query -W phosh phoc` to inspect the
    new stack. There is no ordinary OTA 0.7.0 yet. Avoid unrelated graphical
    package upgrades until the RC has been validated on hardware.
 

@@ -63,6 +63,39 @@ class TabletExperience(unittest.TestCase):
         with patch.object(M,'set_bool',return_value=(True,'ok')) as setter,patch.object(M,'request_landscape') as landscape:
             M.apply_mode('tablet');setter.assert_any_call(M.ROT,False);setter.assert_any_call(M.OSK,True);landscape.assert_not_called()
             M.apply_mode('laptop',True);setter.assert_any_call(M.ROT,True);setter.assert_any_call(M.OSK,False);landscape.assert_not_called()
+    # AURORA_0616_KEYBOARD_ROTATION_TESTS
+    def test_keyboard_attach_never_forces_display_transform(self):
+        for bus in ('bluetooth','usb'):
+            with self.subTest(bus=bus), patch.object(M,'set_bool',return_value=(True,'ok')) as setter,patch.object(M,'request_landscape') as landscape:
+                keyboard=M.external_keyboard(self.keyboard(ID_BUS=bus))
+                self.assertTrue(keyboard)
+                M.apply_mode(M.effective_mode('auto',keyboard),False)
+                setter.assert_any_call(M.ROT,True)
+                setter.assert_any_call(M.OSK,False)
+                M.apply_mode(M.effective_mode('auto',False),False)
+                setter.assert_any_call(M.ROT,False)
+                setter.assert_any_call(M.OSK,True)
+                landscape.assert_not_called()
+    def test_reconciliation_never_changes_transform(self):
+        import ast, inspect
+        for fn in (M.watch,M.apply_mode):
+            tree=ast.parse(inspect.getsource(fn))
+            self.assertFalse(any(isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='request_landscape' for n in ast.walk(tree)))
+    def test_manual_rotation_is_relative_to_current_transform(self):
+        for dimensions in ('1280x800','800x1280'):
+            for initial,opposite in (('normal','180'),('180','normal'),('90','270'),('270','90')):
+                text=f'DSI-1 panel\n  Enabled: yes\n  {dimensions} px (current)\n  Transform: {initial}'
+                self.assertEqual(M.landscape_transform(text,reverse_current=True),('DSI-1',opposite))
+        self.assertIsNone(M.landscape_transform('HDMI-A-1\n  Enabled: yes\n  800x1280 px (current)\n  Transform: 90',reverse_current=True))
+    def test_explicit_manual_rotation_dryrun_and_readback(self):
+        initial='DSI-1 panel\n  Enabled: yes\n  800x1280 px (current)\n  Transform: 270'
+        final=initial.replace('270','90')
+        with patch.object(M,'rotation_unlocked',return_value=True),patch.object(M,'command',side_effect=[(0,initial),(0,''),(0,''),(0,final)]) as cmd:
+            self.assertIn('readback checked',M.request_landscape(reverse_current=True))
+            args=['wlr-randr','--output','DSI-1','--transform','90']
+            cmd.assert_any_call(args+['--dryrun']);cmd.assert_any_call(args)
+        with patch.object(M,'rotation_unlocked',return_value=False),patch.object(M,'command') as cmd:
+            self.assertIn('deferred',M.request_landscape(reverse_current=True));cmd.assert_not_called()
     def test_atomic_preferences(self):
         with tempfile.TemporaryDirectory() as t:
             p=Path(t)/'tabletos'/'device-mode'

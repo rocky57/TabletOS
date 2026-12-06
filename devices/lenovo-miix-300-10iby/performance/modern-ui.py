@@ -488,7 +488,7 @@ def modern_screen_policy(width, height):
 
 def modern_shell_version():
     try: return Path('/usr/share/tabletos/shell-version').read_text().strip()
-    except OSError: return '0.6.15'
+    except OSError: return '0.6.16'
 
 
 # AURORA_0611_NAVIGATION: no visible navigation bars, no raw input capture.

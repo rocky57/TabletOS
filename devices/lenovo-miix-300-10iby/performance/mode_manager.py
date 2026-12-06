@@ -100,7 +100,7 @@ def landscape_flipped():
     except OSError: return False
 
 
-def landscape_transform(text, flipped=False):
+def landscape_transform(text, flipped=False, reverse_current=False):
     """Only one enabled internal output, current mode known. Never switch HDMI.
     Return a transform request or None. Leave ambiguous panel orientation alone.
     """
@@ -116,6 +116,8 @@ def landscape_transform(text, flipped=False):
     mode = next((re.match(r'(\d+)x(\d+) px.*\bcurrent\b',x) for x in output['lines'] if re.match(r'(\d+)x(\d+) px.*\bcurrent\b',x)), None)
     transform = next((x.split(':',1)[1].strip() for x in output['lines'] if x.startswith('Transform:')),None)
     if mode is None or transform not in ('normal','90','180','270'): return None
+    if reverse_current:
+        return output['name'], {'normal':'180','180':'normal','90':'270','270':'90'}[transform]
     w,h = map(int,mode.groups())
     # The former policy accepted an upside-down landscape (180/270).
     # Pick a deterministic dock transform with a persistent user reversal.
@@ -131,11 +133,11 @@ def rotation_unlocked():
     return rc==0 and out=='b false'
 
 
-def request_landscape():
+def request_landscape(reverse_current=False):
     if not rotation_unlocked():return 'Display rotation deferred: locked or lock status unknown'
     rc, text = command(['wlr-randr'])
     if rc: return 'Display query unavailable'
-    change = landscape_transform(text, landscape_flipped())
+    change = landscape_transform(text, landscape_flipped(), reverse_current)
     if not change: return 'No safe transform change required or identified'
     output, transform = change
     args = ['wlr-randr','--output',output,'--transform',transform]
@@ -146,7 +148,7 @@ def request_landscape():
     if rc: return 'Landscape request failed: '+err
     rc, current = command(['wlr-randr'])
     if rc: return 'Landscape requested; readback unavailable'
-    if landscape_transform(current, landscape_flipped()) == change:
+    if landscape_transform(current, landscape_flipped(), reverse_current) == change:
         return 'Landscape requested; waiting for compositor'
     return 'Landscape requested; readback checked'
 
@@ -156,7 +158,9 @@ def apply_mode(mode, vm=False):
     ok, detail = set_bool(ROT, mode=='laptop')
     osk_ok, osk_detail = set_bool(OSK, mode=='tablet')
     result = {'rotation_setting':ok,'rotation_readback':detail,'osk_setting':osk_ok,'osk_readback':osk_detail}
-    if mode=='laptop' and ok and not vm: result['landscape']=request_landscape()
+    # TABLETOS_KEYBOARD_ROTATION_FREEZE: AURORA_0616_KEYBOARD_ROTATION
+    # Lock the current orientation; never force an output transform on
+    # keyboard attach, detach, mode changes, or automatic reconciliation.
     return result
 
 
@@ -488,10 +492,6 @@ def watch():
                 settings[0]=apply_mode(state['effective'],vm)
                 if state['effective'] not in ('laptop','tablet') or (settings[0].get('rotation_setting') and settings[0].get('osk_setting')):previous[0]=key
                 print('TabletOS mode:',key,settings[0],flush=True)
-            elif state['effective']=='laptop' and not vm:
-                # Reconcile a late output/sensor event even when keyboard mode
-                # did not change. Do not touch tablet-mode auto rotation.
-                settings[0]['landscape']=request_landscape()
             state['settings']=settings[0]
             path=runtime_path()
             if path: atomic_text(path,json.dumps(state,ensure_ascii=False)+'\n')
@@ -543,7 +543,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__); g=p.add_mutually_exclusive_group()
     g.add_argument('--watch',action='store_true'); g.add_argument('--set',choices=MODES)
     g.add_argument('--toggle-rotation',action='store_true'); g.add_argument('--keyboard',choices=('show','hide'))
-    g.add_argument('--flip-landscape',action='store_true',help='Remember a 180-degree reversal for physical laptop mode')
+    g.add_argument('--flip-landscape',action='store_true',help='Explicitly rotate the current internal display by 180 degrees in laptop mode')
     a=p.parse_args()
     if a.watch: watch(); return 0
     if a.set:
@@ -554,8 +554,7 @@ def main():
         state=inspect_mode()
         if os.getuid()==0 or state['vm'] or state['effective']!='laptop':
             print('Select physical Laptop mode first'); return 1
-        atomic_text(landscape_pref_path(),'normal\n' if landscape_flipped() else 'flipped\n')
-        print(request_landscape()); return 0
+        print(request_landscape(reverse_current=True)); return 0
     if a.toggle_rotation:
         rc, val=command(['gsettings','get',*ROT]); ok, detail=set_bool(ROT,val=='false') if rc==0 and val in ('true','false') else (False,val)
         print(detail); return 0 if ok else 1
