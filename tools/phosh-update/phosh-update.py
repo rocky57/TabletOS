@@ -224,6 +224,7 @@ def apply(bundle,lab=False,check=False):
     data,expected,total=read_manifest(bundle,not lab)
     current_matches(expected)
     verify_dconf_plan(installed(),expected)
+    verify_wayland_plan(installed(),expected)
     for name,(old,new) in expected.items():
         if old:run(['/usr/bin/dpkg','--compare-versions',new,'gt',old])
     if shutil.disk_usage('/').free<max(2*1024**3,total*3+512*1024**2):raise RuntimeError('At least 2 GiB free required for graphics RC and rollback')
@@ -238,10 +239,12 @@ def apply(bundle,lab=False,check=False):
     if data2!=data:raise RuntimeError('Manifest changed during staging')
     args=apt_args(STATE,data2)
     current_matches(expected);verify_dconf_plan(installed(),expected);simulate(args,expected)
+    verify_wayland_plan(installed(),expected)
     # Store rollback information before APT changes anything. No network downloads.
     write_json(STATE/'transaction.json',{'phase':'prepared','target':TARGET})
     run([APT,'-y',*args])
     current_matches(expected,True);verify_dconf_plan(installed(),{});run([APT,'check'])
+    verify_wayland_plan(installed(),{})
     write_json(STATE/'transaction.json',{'phase':'installed','target':TARGET})
     print('PASS: installed exact Phosh/Phoc RC; reboot manually. Rollback: sudo python3 '+str(STATE/'recover.py')+' rollback')
 
@@ -299,6 +302,21 @@ def verify_dconf_plan(baseline,ops):
         if actual!=v:raise RuntimeError('DConf plan version mismatch: '+n)
 
 
+# RC10_WAYLAND_RUNTIME
+WAYLAND_VERSION = '1.26.0-1~bpo13+1'
+WAYLAND_REQUIRED = ('libwayland-server0', 'libwayland-client0')
+WAYLAND_OPTIONAL = ('libwayland-cursor0', 'libwayland-egl1', 'libwayland-bin')
+
+def wayland_targets(baseline):
+    return {n: WAYLAND_VERSION for n in WAYLAND_REQUIRED + WAYLAND_OPTIONAL
+            if n in WAYLAND_REQUIRED or n in baseline}
+
+def verify_wayland_plan(baseline, ops):
+    for n,v in wayland_targets({**baseline, **ops}).items():
+        actual = ops[n][1] if n in ops else baseline.get(n)
+        if actual != v:
+            raise RuntimeError('Wayland plan version mismatch: '+n)
+
 def assemble(repo,bundle):
     """Run against the ACTUAL disposable Miix rootfs with CI-only APT repo configured."""
     check_device(True)
@@ -320,9 +338,13 @@ def assemble(repo,bundle):
     for n,v in xkb.items():
         if n in targets and targets[n]!=v:raise RuntimeError('Conflicting local XKB build: '+n)
         targets[n]=v
+    for n,v in wayland_targets(baseline).items():
+        if n in targets and targets[n]!=v:raise RuntimeError('Conflicting local Wayland build: '+n)
+        targets[n]=v
     out=run([APT,'-s','--no-remove','--no-install-recommends','install',*[n+'='+v for n,v in sorted(targets.items())]],True)
     print(out,flush=True);ops=plan_ops(out)
     verify_xkb_plan(baseline,xkb,ops)
+    verify_wayland_plan(baseline,ops)
     verify_dconf_plan(baseline,ops)
     if any(ops.get(n,(None,None))[1]!=TARGET for n in ('phosh','phoc')):raise RuntimeError('No target upgrade in plan')
     bundle.mkdir();(bundle/'new').mkdir();(bundle/'old').mkdir();entries=[]
