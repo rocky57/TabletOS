@@ -80,6 +80,7 @@ class Forky(unittest.TestCase):
             self.assertIn('TABLETOS_FORKY_NATIVE_GUI_READY',(clone/PERF/'gui-probe.sh').read_text())
             self.assertIn('$modern_ver == 0.7.0',(clone/PERF/'gui-probe.sh').read_text())
             self.assertIn("MODERN_VERSION = '0.7.0'",(clone/'common/tablet-shell/tabletos-launcher').read_text())
+            self.assertIn('AURORA_0618_LANDSCAPE_EDGE',(clone/'common/tablet-shell/tabletos-launcher').read_text())
             self.assertIn('Forky Edition: aktualizacje obrazu',(clone/'common/tablet-shell/tabletos-update').read_text())
             for name in ('build-kernel.sh','kernel-cache.py','kernel.config','debian-config.sh','mode_manager.py','phosh-vt-start.conf'):
                 self.assertEqual((clone/PERF/name).read_bytes(),(ROOT/PERF/name).read_bytes(),name)

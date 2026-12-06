@@ -5,7 +5,7 @@ MODERN_VERSION = '0.6.6'
 # AURORA_0610_CLEAN_HOME
 # AURORA_0612_MICROSOFT
 # AURORA_0615_MAINTENANCE_VERSION
-MODERN_UI_REVISION = 'aurora-3.8-maintenance'
+MODERN_UI_REVISION = 'aurora-3.9-landscape-edge'
 # Previous revision: aurora-3.1-tablet-experience
 # id, caption, category, action type, immutable action, background, icon foreground
 MODERN_APPS = (
@@ -422,7 +422,10 @@ def modern_edge_action(x, y, dx, dy, width, height):
     # Edge-only single-finger navigation. Ordinary vertical scrolling and
     # horizontal category swipes are unchanged; diagonal gestures are ignored.
     if width <= 0 or height <= 0: return None
-    if y >= height-85 and dy <= -75 and abs(dy) >= 1.5*abs(dx): return 'menu'
+    # Keep the existing 85px start region; tolerate a shorter upward drag
+    # in a landscape-shaped Aurora window without claiming more app content.
+    landscape = width > height
+    if y >= height-85 and dy <= (-48 if landscape else -75) and abs(dy) >= (1.25 if landscape else 1.5)*abs(dx): return 'menu'
     if x >= width-65 and dx <= -75 and abs(dx) >= 1.5*abs(dy): return 'back'
     return None
 
@@ -593,16 +596,17 @@ def modern_focus_home(window):
 
 
 # AURORA_0614_WIDE_EDGE: adapt to the actual logical monitor geometry.
+# AURORA_0618_LANDSCAPE_EDGE
+# Use logical monitor dimensions; preserve the portrait target exactly.
 def modern_bottom_zone(width,height):
-    # Portrait preserves the known working 220 x 22 logical pixel target.
     if width<=0 or height<=0:return None
-    if width>height:return (max(28,width//10),36,True)
+    if width>height:return (max(12,width//20),min(56,max(36,height//10)),True)
     return (max(0,(width-220)//2),22,False)
 
 
 def modern_system_swipe(direction,dx,dy,landscape=False):
     if direction=='menu':
-        return dy<=(-42 if landscape else -55) and abs(dy)>=(1.25 if landscape else 1.5)*abs(dx)
+        return dy<=(-28 if landscape else -55) and abs(dy)>=(1.15 if landscape else 1.5)*abs(dx)
     return direction=='back' and dx<=-55 and abs(dx)>=1.5*abs(dy)
 
 
@@ -629,7 +633,7 @@ def modern_start_system_gestures(window, local_navigation):
         if policy is None or policy==bottom_policy[0]:return
         margin,height,_landscape=policy;surface,area=bottom[0]
         Layer.set_margin(surface,Layer.Edge.LEFT,margin);Layer.set_margin(surface,Layer.Edge.RIGHT,margin)
-        area.set_size_request(1,height);surface.set_size_request(1,height);surface.resize(1,1)
+        area.set_size_request(1,height);surface.set_size_request(1,height);surface.resize(1,height)
         bottom_policy[0]=policy
     def show_if_safe():
         visible=not dead[0] and unlocked[0] and display.get_n_monitors()==1

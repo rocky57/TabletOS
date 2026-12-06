@@ -104,7 +104,7 @@ class Experience(unittest.TestCase):
         self.assertIsNone(OTA.choose_release([release],'0.6.13',True))
     # AURORA_0614_REGRESSION
     def test_wide_landscape_edge(self):
-        self.assertEqual(UI.modern_bottom_zone(1280,800),(128,36,True))
+        self.assertEqual(UI.modern_bottom_zone(1280,800),(64,56,True))
         self.assertEqual(UI.modern_bottom_zone(800,1280),(290,22,False))
         self.assertIsNone(UI.modern_bottom_zone(0,800))
         self.assertTrue(UI.modern_system_swipe('menu',12,-45,True))
@@ -113,6 +113,28 @@ class Experience(unittest.TestCase):
         for dx,dy in [(90,-45),(0,60),(5,-10),(50,-40)]:self.assertFalse(UI.modern_system_swipe('menu',dx,dy,True))
         self.assertTrue(UI.modern_system_swipe('back',-70,5,True))
         self.assertFalse(UI.modern_system_swipe('back',-45,5,True))
+    def test_landscape_edge_0618(self):
+        self.assertEqual(UI.modern_bottom_zone(1024,600),(51,56,True))
+        self.assertEqual(UI.modern_bottom_zone(640,360),(32,36,True))
+        self.assertEqual(UI.modern_bottom_zone(600,1024),(190,22,False))
+        self.assertEqual(UI.modern_bottom_zone(800,800),(290,22,False))
+        self.assertIsNone(UI.modern_bottom_zone(800,0))
+        for dx,dy in ((0,-28),(12,-32),(25,-33),(-25,-33)):
+            self.assertTrue(UI.modern_system_swipe('menu',dx,dy,True))
+            self.assertFalse(UI.modern_system_swipe('menu',dx,dy,False))
+        for dx,dy in ((0,-27),(28,-30),(70,-40),(0,60),(0,0)):
+            self.assertFalse(UI.modern_system_swipe('menu',dx,dy,True))
+        self.assertTrue(UI.modern_system_swipe('menu',0,-55,False))
+        self.assertFalse(UI.modern_system_swipe('menu',0,-54,False))
+        self.assertTrue(UI.modern_system_swipe('back',-55,0,True))
+        self.assertFalse(UI.modern_system_swipe('back',-54,0,True))
+        a=UI.modern_edge_action
+        self.assertEqual(a(400,760,12,-48,1280,800),'menu')
+        self.assertIsNone(a(400,760,12,-47,1280,800))
+        self.assertIsNone(a(400,700,0,-100,1280,800))
+        self.assertIsNone(a(400,1240,0,-48,800,1280))
+        self.assertEqual(a(400,1240,0,-75,800,1280),'menu')
+        self.assertIsNone(a(400,760,60,-48,1280,800))
     def test_brave_launcher(self):
         self.assertEqual(UI.MODERN_BY_ID['brave'][1:4],('Brave','Multimedia','brave'))
         self.assertIsNone(UI.modern_brave_command(lambda _:None,True))

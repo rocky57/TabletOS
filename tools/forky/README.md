@@ -20,6 +20,11 @@ Only the isolated image build checkout receives the Forky overlay.
   Smart Wake, performance engine and hardware diagnostics. The image/shell
   identity is 0.7.0; internal performance-state protocol stays 0.6.6.
 - The rootfs retains existing Intel VA-API, Mesa, firmware and hardware tools.
+- Aurora landscape Home gesture (0.6.18 shared launcher): 90% screen width,
+  up to 56 logical pixels high and a 28px upward-drag threshold. Portrait,
+  native Phosh home bar, right-edge Back and opt-in behavior are unchanged.
+  The transparent Wayland input strip may overlap controls near the bottom;
+  disable system gestures if needed.
 - LocalSend 1.19.0 (official, SHA256-pinned DEB); installed by the shared Trixie/Forky rootfs builder, without a new APT repository or autostart.
 - Stable shell OTA selection is disabled in this new image. A separate Forky
   OTA may be added later. Debian package updates remain distinct from OTA.

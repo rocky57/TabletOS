@@ -60,7 +60,7 @@ jobs:
         run: |
           xvfb-run -a /usr/bin/python3 common/tablet-shell/tabletos-launcher --smoke-test
           xvfb-run -a /usr/bin/python3 common/tablet-shell/tabletos-update-ui --smoke-test
-      - name: Build Aurora OTA Performance 0.6.17 (LocalSend)
+      - name: Build Aurora OTA Performance 0.6.18 (LocalSend + landscape edge)
         run: |
           # AURORA_OTA_WORKFLOW_V1
           # AURORA_069_WORKFLOW
@@ -125,4 +125,4 @@ jobs:
             gh release upload "$tag" "$folder/TabletOS-Shell_${v}_all.deb" "$folder/SHA256SUMS" "$folder/Install-LocalSend-TabletOS.py" --repo "$GITHUB_REPOSITORY"
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
           }
-          publish performance 0.6.17 ota-performance-v0.6.17
+          publish performance 0.6.18 ota-performance-v0.6.18
