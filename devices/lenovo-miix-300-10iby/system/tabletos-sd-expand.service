@@ -1,0 +1,14 @@
+[Unit]
+Description=TabletOS first-boot SD capacity expansion
+After=local-fs.target
+Before=greetd.service
+ConditionPathExists=!/var/lib/tabletos-sd-expanded-0615
+ConditionPathExists=/usr/share/tabletos/version
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/tabletos-update sd-expand-auto
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=multi-user.target

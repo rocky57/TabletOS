@@ -56,11 +56,11 @@ class Migration(unittest.TestCase):
             self.assertEqual(tar.call_args.args[3],ota.ALLOWED|{ota.PERFORMANCE_PATH})
 
 
-# AURORA_0614_REAL_DEB
+# AURORA_0615_REAL_DEB
 def test_packages(folder):
-    package=folder/'performance/TabletOS-Shell_0.6.14_all.deb'
-    ota.validate_deb(package,'0.6.14',True)
-    try: ota.validate_deb(package,'0.6.14',False)
+    package=folder/'performance/TabletOS-Shell_0.6.15_all.deb'
+    ota.validate_deb(package,'0.6.15',True)
+    try: ota.validate_deb(package,'0.6.15',False)
     except ValueError: pass
     else: raise AssertionError('Performance payload accepted as classic')
     with tempfile.TemporaryDirectory() as d:
@@ -80,6 +80,9 @@ def test_packages(folder):
         assert 'AURORA_0614_BRAVE_INSTALL' in (dest/'usr/bin/tabletos-update').read_text()
         assert 'AURORA_0614_TUBE_PLAYBACK' in launcher.read_text()
         assert 'AURORA_0614_TUBE_INSTALL' in (dest/'usr/bin/tabletos-update').read_text()
+        assert 'AURORA_0615_MAINTENANCE' in (dest/'usr/bin/tabletos-update').read_text()
+        assert 'AURORA_0615_MAINTENANCE_UI' in (dest/'usr/bin/tabletos-update-ui').read_text()
+        assert 'AURORA_0615_WIFI_READBACK' in (dest/'usr/bin/tabletos-hardware-report').read_text()
         assert 'AURORA_0611_GESTURE_DEPS' in (dest/'usr/bin/tabletos-update').read_text()
         assert 'def modern_nav_button(' not in launcher.read_text()
         assert 'def modern_open_gemini(' not in launcher.read_text()
@@ -88,8 +91,9 @@ def test_packages(folder):
         mode=dest/ota.PERFORMANCE_PATH
         assert 'AURORA_31_DOCK_ORIENTATION' in mode.read_text()
         assert 'AURORA_0613_SMART_WAKE' in mode.read_text()
+        assert 'AURORA_0615_LOCK_GUARD' in mode.read_text()
         compile(mode.read_text(),str(mode),'exec')
-    print('PASS: real Performance 0.6.14 DEB, unchanged exact payload profile')
+    print('PASS: real Performance 0.6.15 DEB, unchanged exact payload profile')
 
 
 if __name__ == '__main__':

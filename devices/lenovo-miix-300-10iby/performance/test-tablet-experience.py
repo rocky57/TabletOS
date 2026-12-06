@@ -16,6 +16,15 @@ spec=importlib.util.spec_from_file_location('modern_ui',HERE/'modern-ui.py');UI=
 class TabletExperience(unittest.TestCase):
     def keyboard(self,**changes):
         return dict({'ID_INPUT_KEYBOARD':'1','ID_BUS':'usb','DEVNAME':'/dev/input/event4'},**changes)
+    # AURORA_0615_MODE_TEST
+    def test_lock_guard_no_output_change(self):
+        for response in [(0,'b true'),(1,'missing'),(0,'invalid')]:
+            with patch.object(M,'command',return_value=response) as call:
+                self.assertIn('deferred',M.request_landscape());self.assertEqual(call.call_count,1)
+    def test_rtl8723bs_readback(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);(p/'rtw_ips_mode').write_text('0\n');(p/'rtw_power_mgnt').write_text('0\n')
+            self.assertTrue(M.rtl8723bs_state(p)['active']);(p/'rtw_power_mgnt').write_text('1\n');self.assertFalse(M.rtl8723bs_state(p)['active'])
     def test_external_keyboard_full_usb(self):self.assertTrue(M.external_keyboard(self.keyboard()))
     def test_external_keyboard_bluetooth(self):self.assertTrue(M.external_keyboard(self.keyboard(ID_BUS='bluetooth')))
     def test_ignore_virtual_osk(self):self.assertFalse(M.external_keyboard(self.keyboard(ID_BUS='virtual')))

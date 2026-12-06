@@ -119,7 +119,8 @@ class DebianPackageOta(unittest.TestCase):
             if '-s' in args:return f'Inst tabletos-shell [0.5.1] ({self.v} local [all])'
             return None
         with patch.object(ota,'local_version',side_effect=['0.5.1',self.v]),patch.object(ota,'latest',return_value=item),patch.object(ota,'fetch',side_effect=fake_fetch),patch.object(ota,'dpkg_ready'),patch.object(ota,'confirm'),patch.object(ota,'command',side_effect=fake_command):ota.apply_update()
-        self.assertEqual(len(commands),3);self.assertEqual(commands[-1][:3],['/usr/bin/apt-get','--no-remove','-y'])
+        # AURORA_0615_APT_CLEAN_TEST: actual install before cache clean.
+        self.assertEqual(len(commands),4);self.assertEqual(commands[-2][:3],['/usr/bin/apt-get','--no-remove','-y']);self.assertEqual(commands[-1],['/usr/bin/apt-get','clean'])
 
 
 if __name__=='__main__':

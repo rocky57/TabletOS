@@ -124,7 +124,15 @@ def landscape_transform(text, flipped=False):
     return output['name'], target
 
 
+# AURORA_0615_LOCK_GUARD
+
+def rotation_unlocked():
+    rc,out=command(['/usr/bin/busctl','--user','--auto-start=no','call','org.gnome.ScreenSaver','/org/gnome/ScreenSaver','org.gnome.ScreenSaver','GetActive'],timeout=1)
+    return rc==0 and out=='b false'
+
+
 def request_landscape():
+    if not rotation_unlocked():return 'Display rotation deferred: locked or lock status unknown'
     rc, text = command(['wlr-randr'])
     if rc: return 'Display query unavailable'
     change = landscape_transform(text, landscape_flipped())
@@ -133,6 +141,7 @@ def request_landscape():
     args = ['wlr-randr','--output',output,'--transform',transform]
     rc, err = command(args+['--dryrun'])
     if rc: return 'Landscape dry run rejected: '+err
+    if not rotation_unlocked():return 'Display rotation deferred: lock status changed'
     rc, err = command(args)
     if rc: return 'Landscape request failed: '+err
     rc, current = command(['wlr-randr'])
@@ -163,6 +172,14 @@ def runtime_path():
     return None
 
 
+def rtl8723bs_state(root=Path('/sys/module/r8723bs/parameters')):
+    values={}
+    for key in ('rtw_ips_mode','rtw_power_mgnt'):
+        try:values[key]=(root/key).read_text().strip()
+        except OSError:values[key]=None
+    return {'parameters':values,'active':all(v=='0' for v in values.values())}
+
+
 def inspect_mode(context=None, vm=None):
     try:
         devices = input_inventory(context)
@@ -173,7 +190,8 @@ def inspect_mode(context=None, vm=None):
     vm = vm_detected() if vm is None else vm
     request = preference()
     return {'requested':request,'effective':effective_mode(request,connected,vm),
-            'external_keyboard':connected,'devices':devices,'vm':vm,'monotonic':time.monotonic()}
+            'external_keyboard':connected,'devices':devices,'vm':vm,'monotonic':time.monotonic(),
+            'rtl8723bs':rtl8723bs_state()}
 
 
 # AURORA_0613_SMART_WAKE: opt-in policy, no privilege escalation or unlock API.
@@ -491,6 +509,15 @@ def watch():
     config_monitor=Gio.File.new_for_path(str(config_path().parent)).monitor_directory(Gio.FileMonitorFlags.NONE,None)
     watched={config_path().name,landscape_pref_path().name}
     config_monitor.connect('changed',lambda _m,f,o,e:schedule() if f.get_basename() in watched or (o and o.get_basename() in watched) else None)
+    # Reconcile the dock mode promptly after unlocking, not during PIN entry.
+    rotation_bus=None;rotation_signal=None
+    if not vm:
+        try:
+            rotation_bus=Gio.bus_get_sync(Gio.BusType.SESSION,None)
+            def lock_changed(_bus,_sender,_path,_interface,_signal,params):
+                if params.unpack()==(False,):schedule()
+            rotation_signal=rotation_bus.signal_subscribe('org.gnome.ScreenSaver','org.gnome.ScreenSaver','ActiveChanged','/org/gnome/ScreenSaver',None,Gio.DBusSignalFlags.NONE,lock_changed)
+        except GLib.Error:pass
     def fallback(): schedule(); return True
     GLib.timeout_add_seconds(30,fallback)
     # Phoc can announce its panel and the accelerometer after autostart.
@@ -507,6 +534,7 @@ def watch():
         wake_thread.start()
     try: GLib.MainLoop().run()
     finally:
+        if rotation_bus is not None and rotation_signal is not None:rotation_bus.signal_unsubscribe(rotation_signal)
         if wake_stop is not None:
             wake_stop.set();wake_thread.join(timeout=3)
 

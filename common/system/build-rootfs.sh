@@ -46,7 +46,7 @@ run apt-get update
 # Use the packaged mobile session instead of inventing a compositor.
 packages=(systemd-sysv dbus-user-session ca-certificates sudo locales network-manager wpasupplicant bluez rfkill iproute2 phosh phoc greetd squeekboard phosh-mobile-settings gnome-session-bin gnome-settings-daemon gnome-keyring gnome-control-center iio-sensor-proxy pipewire pipewire-pulse wireplumber alsa-ucm-conf pipewire-alsa libgl1-mesa-dri mesa-vulkan-drivers mesa-utils libinput-tools xwayland xdg-utils xdg-desktop-portal-gtk python3-gi gir1.2-gtk-3.0 adwaita-icon-theme fonts-dejavu-core fonts-liberation chromium firefox-esr mpv thunar gnome-console v4l-utils vainfo systemd-zram-generator zstd alsa-utils upower polkitd kmod pciutils usbutils iw libcamera-tools xdg-user-dirs)
 if [[ $arch == amd64 ]]; then
-  packages+=(linux-image-amd64 initramfs-tools firmware-intel-graphics firmware-intel-sound firmware-intel-misc firmware-misc-nonfree firmware-brcm80211 firmware-realtek firmware-iwlwifi i965-va-driver intel-microcode grub-common grub-efi-ia32-bin)
+  packages+=(cloud-guest-utils gdisk linux-image-amd64 initramfs-tools firmware-intel-graphics firmware-intel-sound firmware-intel-misc firmware-misc-nonfree firmware-brcm80211 firmware-realtek firmware-iwlwifi i965-va-driver intel-microcode grub-common grub-efi-ia32-bin)
 fi
 run apt-get install -y --no-install-recommends "${packages[@]}"
 run test -x /usr/bin/systemctl || { echo "Missing systemctl in target rootfs" >&2; exit 1; }
@@ -72,6 +72,11 @@ install -D -m644 "$repo/common/tablet-shell/tabletos-home.desktop" "$root/etc/xd
 if [[ $arch == amd64 ]]; then
   miix="$repo/devices/lenovo-miix-300-10iby/system"
   install -D -m644 "$miix/90-miix-wifi.conf" "$root/etc/NetworkManager/conf.d/90-miix-wifi.conf"
+  # AURORA_0615_FRESH_IMAGE: install before initramfs generation, never on host.
+  install -D -m644 "$miix/92-tabletos-rtl8723bs.conf" "$root/etc/modprobe.d/92-tabletos-rtl8723bs.conf"
+  install -D -m644 "$miix/tabletos-sd-expand.service" "$root/etc/systemd/system/tabletos-sd-expand.service"
+  offline_systemctl enable tabletos-sd-expand.service
+  offline_systemctl is-enabled tabletos-sd-expand.service
   install -m755 "$miix/miix-hardware-report.sh" "$root/usr/bin/tabletos-miix-hardware-report"
   install -m755 "$repo/devices/lenovo-miix-300-10iby/boot/Install-TabletOS-Miix.sh" "$root/usr/sbin/tabletos-sync-boot"
   mkdir -p "$root/boot/efi"

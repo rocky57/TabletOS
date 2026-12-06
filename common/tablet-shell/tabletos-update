@@ -267,9 +267,22 @@ def apt_simulate(args):
     return command(['/usr/bin/apt-get', '-s', '--no-remove', *args], True)
 
 
+# AURORA_0615_APT_CLEAN: cached DEBs only, never autoremove or package lists.
+def clean_apt_cache():
+    try:
+        command(['/usr/bin/apt-get','clean'])
+        print('APT: cache pakietow wyczyszczony.')
+        return True
+    except (OSError,subprocess.CalledProcessError) as err:
+        print('UWAGA: czyszczenie cache APT nie powiodlo sie: '+str(err),file=sys.stderr)
+        return False
+
+
 def dpkg_ready():
     if command(['/usr/bin/dpkg', '--audit'], True).strip():
         raise RuntimeError('DPKG wymaga naprawy. Sprawdz sudo dpkg --audit.')
+    if os.statvfs('/').f_bavail * os.statvfs('/').f_frsize < 512*1024*1024:
+        clean_apt_cache()
     if os.statvfs('/').f_bavail * os.statvfs('/').f_frsize < 512*1024*1024:
         raise RuntimeError('Za malo wolnego miejsca na rootfs (min. 512 MiB).')
 
@@ -308,6 +321,7 @@ def apply_update():
         command(['/usr/bin/apt-get', '--no-remove', '-y', *args])
         if local_version() != v:
             raise RuntimeError('Nie potwierdzono nowej wersji. Sprawdz dpkg.')
+    clean_apt_cache()
     if not is_perf and version(v) == BRIDGE_VERSION and performance_image():
         print('OK. Zamknij i ponownie otworz Aktualizacje. Sprawdz ponownie, aby zainstalowac pakiet Performance 0.6.8.')
     elif is_perf:
@@ -332,6 +346,7 @@ def debian_update():
     confirm('Zainstalowac powyzsze aktualizacje Debiana? Kernel, firmware i EFI nie sa celem tego trybu. Nie wykonuje autoremove.')
     verify_plan(apt_simulate(args), allowed)
     command(['/usr/bin/apt-get', '--no-remove', '-y', *args])
+    clean_apt_cache()
     print('OK. Sprawdz komunikaty APT. Restart wykonaj recznie po zapisaniu pracy.')
 
 
@@ -366,6 +381,7 @@ def install_feature(action):
     if feature_plan(apt_simulate(args),allowed)!=actual:
         raise RuntimeError('Plan APT zmienil sie; przerwano.')
     command(['/usr/bin/apt-get','--no-remove','-y',*args])
+    clean_apt_cache()
     print('OK. W przypadku audio uruchom tablet ponownie.')
 
 
@@ -456,7 +472,7 @@ def brave_install():
     confirm('Zainstalowac powyzsze pakiety? Nie usuwamy Chromium, Firefoksa ani kernela.')
     if brave_plan(apt_simulate(args))!=actual:raise RuntimeError('Brave: plan APT zmienil sie; przerwano.')
     command(['/usr/bin/apt-get','--no-remove','-y',*args])
-    command(['/usr/bin/apt-get','clean'])
+    clean_apt_cache()
     print('OK. Otworz kafelek Brave. Nie trzeba restartowac tabletu.')
 
 
@@ -498,8 +514,230 @@ def tube_install():
     confirm('Zainstalowac tylko powyzsze pakiety? EJS moze byc pobierany przez yt-dlp z jego oficjalnego projektu przy odtwarzaniu.')
     if tube_install_plan(apt_simulate(args))!=actual:raise RuntimeError('AuroraTube: plan APT zmienil sie; przerwano.')
     command(['/usr/bin/apt-get','--no-remove','-y',*args])
-    command(['/usr/bin/apt-get','clean'])
+    clean_apt_cache()
     print('OK. Otworz ponownie AuroraTube. Restart nie jest potrzebny.')
+
+
+# AURORA_0615_MAINTENANCE: fixed actions only, no arbitrary device or path arguments.
+WIFI_OPTIONS = {'rtw_ips_mode':'0','rtw_power_mgnt':'0'}
+WIFI_CONFIG = Path('/etc/modprobe.d/92-tabletos-rtl8723bs.conf')
+WIFI_CONFIG_DATA = b'# TabletOS Miix: disable RTL8723BS firmware power saving\noptions r8723bs rtw_ips_mode=0 rtw_power_mgnt=0\n'
+
+
+def wifi_effective_options(text):
+    import shlex
+    seen={k:set() for k in WIFI_OPTIONS}
+    for line in text.splitlines():
+        if not re.match(r'^\s*options\s+r8723bs(?:\s|$)',line):continue
+        fields=shlex.split(line,comments=True)
+        for field in fields[2:]:
+            key,sep,val=field.partition('=')
+            if key in seen:seen[key].add(val if sep else '')
+    return seen
+
+
+def wifi_driver_values(root=Path('/sys/module/r8723bs/parameters')):
+    values={}
+    for key in WIFI_OPTIONS:
+        try:values[key]=(root/key).read_text().strip()
+        except OSError:values[key]=None
+    return values
+
+
+def wifi_driver_report():
+    values=wifi_driver_values()
+    print('RTL8723BS runtime: '+json.dumps(values),flush=True)
+    if values==WIFI_OPTIONS:print('PASS: oba parametry aktywne.')
+    else:print('REVIEW: parametry niepotwierdzone. Sprawdz po restarcie; nie przeładowujemy sterownika.')
+    return values
+
+
+def wifi_driver_apply():
+    if not performance_image():raise RuntimeError('Wymagany Miix Performance')
+    info=command(['/usr/sbin/modinfo','-p','r8723bs'],True)
+    if not set(WIFI_OPTIONS).issubset({line.split(':',1)[0].strip() for line in info.splitlines()}):
+        raise RuntimeError('Sterownik nie udostepnia obu parametrow; nic nie zmieniono.')
+    def configured():
+        seen=wifi_effective_options(command(['/usr/sbin/modprobe','-c'],True))
+        if any(values-{WIFI_OPTIONS[k]} for k,values in seen.items()):
+            raise RuntimeError('Sprzeczne opcje r8723bs w modprobe.d; sprawdz reczna konfiguracje. Nie nadpisujemy.')
+        return all(values=={WIFI_OPTIONS[k]} for k,values in seen.items())
+    if configured():
+        print('Oba parametry juz sa zapisane, np. w recznym pliku testowym. Nie tworzymy duplikatu.')
+        wifi_driver_report();return
+    if WIFI_CONFIG.exists() or WIFI_CONFIG.is_symlink():
+        raise RuntimeError('Istnieje '+str(WIFI_CONFIG)+'; nie nadpisujemy.')
+    confirm('Zapisac opcje RTL8723BS: rtw_ips_mode=0 rtw_power_mgnt=0? Radio, kernel i EFI pozostana bez zmian. Zastosowanie po restarcie.')
+    if configured():wifi_driver_report();return
+    # Existing secure create-only helper also works in portable Python tests.
+    brave_new_file(WIFI_CONFIG,WIFI_CONFIG_DATA)
+    if not configured():raise RuntimeError('Nie potwierdzono efektywnej konfiguracji modprobe. Sprawdz '+str(WIFI_CONFIG))
+    print('Zapisano '+str(WIFI_CONFIG)+'. Po restarcie sprawdz Diagnostyka Wi-Fi.')
+    wifi_driver_report()
+
+
+class UnsafeSD(RuntimeError):
+    """Storage does not match the shipped Miix SD layout. No partition writes."""
+
+
+SD_ESP='c12a7328-f81f-11d2-ba4b-00a0c93ec93b'
+SD_LINUX='0fc63daf-8483-4772-8e79-3d69d8477de4'
+SD_MARKER=Path('/var/lib/tabletos-sd-expanded-0615')
+SD_TOOLS=('/usr/sbin/sfdisk','/usr/bin/growpart','/usr/sbin/resize2fs','/usr/sbin/tune2fs')
+SD_ALLOWED={'cloud-guest-utils','fdisk','e2fsprogs','libfdisk1','gdisk','libpopt0'}
+
+
+def sd_names(name,number,media):
+    if not re.fullmatch(r'mmcblk[0-9]+p2',name) or number!='2' or media!='SD':
+        raise UnsafeSD('Root nie jest partycja 2 fizycznej karty SD. eMMC/USB/VM pozostaja nietkniete.')
+    return '/dev/'+name[:-2],'/dev/'+name
+
+
+def sd_identity():
+    import stat
+    fields=command(['/usr/bin/findmnt','-n','-o','MAJ:MIN,FSTYPE,OPTIONS','--target','/'],True).strip().split()
+    if len(fields)!=3 or not re.fullmatch(r'\d+:\d+',fields[0]) or fields[1]!='ext4' or 'rw' not in fields[2].split(','):
+        raise UnsafeSD('Wymagany rzeczywisty root ext4 RW.')
+    sysnode=(Path('/sys/dev/block')/fields[0]).resolve(strict=True)
+    if not re.fullmatch(r'mmcblk[0-9]+p2',sysnode.name):raise UnsafeSD('Root nie jest oczekiwana partycja SD.')
+    disk_node=sysnode.parent
+    disk,part=sd_names(sysnode.name,(sysnode/'partition').read_text().strip(),(disk_node/'device/type').read_text().strip())
+    if disk_node.name!=Path(disk).name:raise UnsafeSD('Niezgodny rodzic partycji.')
+    for node,path in ((disk_node,disk),(sysnode,part)):
+        st=Path(path).stat()
+        if not stat.S_ISBLK(st.st_mode) or f'{os.major(st.st_rdev)}:{os.minor(st.st_rdev)}'!=(node/'dev').read_text().strip():
+            raise UnsafeSD('Niezgodne urzadzenie blokowe.')
+    if (sysnode/'dev').read_text().strip()!=fields[0]:raise UnsafeSD('Zmiana aktywnego root.')
+    if (disk_node/'queue/logical_block_size').read_text().strip()!='512':raise UnsafeSD('Nieobslugiwany rozmiar sektora.')
+    if command(['/usr/sbin/blkid','-p','-s','LABEL','-o','value',part],True).strip()!='TABLETOS04':raise UnsafeSD('Root nie ma etykiety TabletOS.')
+    if command(['/usr/sbin/blkid','-p','-s','LABEL','-o','value',disk+'p1'],True).strip()!='TABLETBOOT':raise UnsafeSD('Nieznana pierwsza partycja.')
+    uuid=command(['/usr/sbin/blkid','-p','-s','UUID','-o','value',part],True).strip()
+    if not re.fullmatch(r'[0-9a-fA-F-]{36}',uuid):raise UnsafeSD('Nieznany UUID root.')
+    return {'disk':disk,'part':part,'uuid':uuid,'majmin':fields[0], 'disk_sectors':int((disk_node/'size').read_text()),'kernel_start':int((sysnode/'start').read_text()),'kernel_size':int((sysnode/'size').read_text())}
+
+
+def sd_layout(data,disk,disk_sectors):
+    # The shipped full SD image has exactly two GPT partitions, with fixed
+    # start sectors. No support for arbitrarily partitioned/whole-disk media.
+    try:
+        t=data['partitiontable'];parts=t['partitions']
+        if t['label']!='gpt' or t['device']!=disk or t.get('unit')!='sectors' or int(t.get('sectorsize',512))!=512 or len(parts)!=2:raise ValueError()
+        a,b=parts
+        if (a['node'],b['node'])!=(disk+'p1',disk+'p2'):raise ValueError()
+        if a['type'].lower()!=SD_ESP or b['type'].lower()!=SD_LINUX:raise ValueError()
+        if (a['start'],a['size'],b['start'])!=(2048,262144,264192):raise ValueError()
+        if type(b['size']) is not int or b['size']<=0 or b['start']+b['size']>disk_sectors-33:raise ValueError()
+        if not all(re.fullmatch(r'[0-9a-fA-F-]{36}',x) for x in (t['id'],a['uuid'],b['uuid'])):raise ValueError()
+    except (KeyError,TypeError,AttributeError,ValueError):
+        raise UnsafeSD('Nieznany uklad GPT. Wymagany oryginalny obraz TabletOS (ESP + root jako ostatnia partycja).') from None
+    # Compare immutable GPT/partition identity including p1 attributes after growth.
+    fixed=(t['id'].lower(),tuple(sorted(a.items())),tuple(sorted((k,v) for k,v in b.items() if k!='size')))
+    return {'fixed':fixed,'start':b['start'],'size':b['size'],'gap':disk_sectors-(b['start']+b['size'])}
+
+
+def sd_snapshot():
+    identity=sd_identity()
+    layout=sd_layout(json.loads(command(['/usr/sbin/sfdisk','--json',identity['disk']],True)),identity['disk'],identity['disk_sectors'])
+    return identity,layout
+
+
+def sd_same_target(before,after):
+    return all(before[k]==after[k] for k in ('disk','part','uuid','majmin','disk_sectors','kernel_start'))
+
+
+def sd_verify_growth(before,old,after,new):
+    if not sd_same_target(before,after) or old['fixed']!=new['fixed'] or new['start']!=old['start'] or new['size']<old['size']:
+        raise UnsafeSD('Niezgodny odczyt po zmianie GPT. Nie uruchamiamy resize2fs.')
+    if after['kernel_size']!=new['size'] or after['kernel_start']!=new['start']:
+        raise RuntimeError('Kernel nie odswiezyl rozmiaru partycji. Uruchom ponownie i powtorz rozszerzanie. Bez resize2fs w tym przebiegu.')
+    if new['gap']>32768:raise RuntimeError('Partycja nadal ma ponad 16 MiB nieprzydzielonego miejsca; przerwano.')
+
+
+def sd_fs_extent(text):
+    n=re.search(r'(?m)^Block count:\s+(\d+)\s*$',text);b=re.search(r'(?m)^Block size:\s+(\d+)\s*$',text)
+    if not n or not b or int(n[1])<=0 or int(b[1]) not in (1024,2048,4096):raise RuntimeError('Nie mozna potwierdzic rozmiaru ext4.')
+    return int(n[1])*int(b[1]),int(b[1])
+
+
+def sd_power_ok(root=Path('/sys/class/power_supply')):
+    batteries=[]
+    for p in root.glob('*'):
+        try:
+            kind=(p/'type').read_text().strip()
+            if kind in ('Mains','USB','USB_C','USB_PD') and (p/'online').read_text().strip()=='1':return True
+            if kind=='Battery':batteries.append(int((p/'capacity').read_text()))
+        except (OSError,ValueError):continue
+    return bool(batteries) and min(batteries)>=30
+
+
+def sd_prepare(auto):
+    if all(os.access(p,os.X_OK) for p in SD_TOOLS):return
+    if auto:raise RuntimeError('Brak narzedzi offline; uzyj Centrum aktualizacji.')
+    dpkg_ready();command(['/usr/bin/apt-get','-o','APT::Update::Error-Mode=any','update'])
+    args=['--no-install-recommends','install','cloud-guest-utils']
+    plan=apt_simulate(args);actual=feature_plan(plan,SD_ALLOWED)
+    print(plan);confirm('Zainstalowac tylko narzedzia rozszerzania SD?')
+    if feature_plan(apt_simulate(args),SD_ALLOWED)!=actual:raise RuntimeError('Plan APT zmienil sie.')
+    command(['/usr/bin/apt-get','--no-remove','-y',*args]);clean_apt_cache()
+    if not all(os.access(p,os.X_OK) for p in SD_TOOLS):raise RuntimeError('Nadal brakuje narzedzi SD.')
+
+
+def sd_growpart(disk,dry=False):
+    args=['/usr/bin/growpart']+(['-N'] if dry else [])+[disk,'2']
+    # Do not impose a timeout on an in-flight partition write.
+    result=subprocess.run(args,env=SAFE_ENV,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+    print(result.stdout.strip(),flush=True)
+    if result.returncode==1 and 'NOCHANGE:' in result.stdout:return False
+    if result.returncode!=0:raise RuntimeError('growpart nie zakonczyl sie poprawnie. Nie uruchamiamy resize2fs. Sprawdz raport i w razie potrzeby uruchom ponownie.')
+    return True
+
+
+def sd_expand(auto=False):
+    # No automatic work on existing installations except the deliberately
+    # installed new-image first-boot service. Never accept a device argument.
+    try:identity=sd_identity()
+    except (UnsafeSD,OSError,subprocess.CalledProcessError) as err:
+        if auto:print('SD auto: pomijam: '+str(err));return
+        raise
+    if not sd_power_ok():
+        if auto:print('SD auto: podlacz zasilacz lub naladuj do 30%; ponowi przy kolejnym starcie.');return
+        print('Nie potwierdzono zasilania ani baterii >=30%. Podlacz ladowarke przed kontynuacja.')
+    sd_prepare(auto)
+    before,old=sd_snapshot()
+    if not sd_same_target(identity,before):raise UnsafeSD('Aktywny root zmienil sie.')
+    if before['kernel_start']!=old['start'] or before['kernel_size']!=old['size']:
+        raise RuntimeError('Kernel i GPT maja rozne rozmiary. Restart przed dalszymi zmianami.')
+    if not auto:
+        print('Karta: '+before['disk']+'; root '+before['part']+'; UUID '+before['uuid'])
+        print('Partycja %.2f GiB / karta %.2f GiB'%(old['size']*512/2**30,before['disk_sectors']*512/2**30))
+        print('Wykonaj kopie waznych danych. Zmiana GPT dotyczy tylko tej karty SD; bez formatowania i bez zapisu eMMC/EFI.')
+        confirm('Rozszerzyc root ext4 na karcie SD?')
+    again,again_layout=sd_snapshot()
+    if again!=before or again_layout!=old:raise UnsafeSD('Uklad zmienil sie przed operacja.')
+    # Skip growpart for an already-full GPT, but still recover an ext4 that was
+    # not resized after a previous successful partition expansion.
+    if old['gap']>32768:
+        if not sd_growpart(before['disk'],True):raise RuntimeError('growpart nie potwierdzil mozliwosci rozszerzenia.')
+        same,layout=sd_snapshot()
+        if same!=before or layout!=old:raise UnsafeSD('Uklad zmienil sie po podgladzie.')
+        if not sd_growpart(before['disk']):raise RuntimeError('growpart nie zmienil partycji.')
+    after,new=sd_snapshot();sd_verify_growth(before,old,after,new)
+    part_bytes=new['size']*512
+    fs_bytes,block=sd_fs_extent(command(['/usr/sbin/tune2fs','-l',after['part']],True))
+    if fs_bytes>part_bytes:raise UnsafeSD('System plikow wiekszy od partycji; nic nie zmieniono.')
+    if part_bytes-fs_bytes>=block:
+        command(['/usr/sbin/resize2fs',after['part']])
+    fs_bytes,block=sd_fs_extent(command(['/usr/sbin/tune2fs','-l',after['part']],True))
+    if not 0<=part_bytes-fs_bytes<block:raise RuntimeError('Rozszerzenie ext4 nie zostalo potwierdzone.')
+    final,final_layout=sd_snapshot();sd_verify_growth(before,old,final,final_layout)
+    if final!=after or final_layout!=new:raise UnsafeSD('Uklad zmienil sie w trakcie weryfikacji.')
+    # Parent is the trusted system directory /var/lib. Never follow or overwrite an existing marker.
+    marker=(final['uuid']+'\n').encode()
+    if SD_MARKER.is_symlink():raise RuntimeError('Nieoczekiwany link znacznika SD.')
+    if not SD_MARKER.exists():brave_new_file(SD_MARKER,marker)
+    elif not SD_MARKER.is_file() or SD_MARKER.read_bytes()!=marker:raise RuntimeError('Niezgodny znacznik SD; sprawdz recznie.')
+    command(['/usr/bin/df','-h','/'])
+    print('OK: GPT i ext4 zweryfikowane. Nie zmieniono partycji EFI ani eMMC.')
 
 
 def wifi_active(text):
@@ -539,6 +777,7 @@ def wifi_repair():
 
 
 def wifi_status():
+    wifi_driver_report()
     for args in (['/usr/bin/nmcli','-f','DEVICE,TYPE,STATE','device','status'],['/usr/sbin/rfkill','list'],['/usr/sbin/iw','dev'],['/usr/bin/journalctl','-b','-u','NetworkManager','-u','wpa_supplicant','--no-pager','-n','80'],['/usr/bin/journalctl','-b','-k','--grep=8723|brcmfmac|sdio|wlan|wlp|firmware','--no-pager','-n','80']):
         print('\n--- '+args[0]+' ---',flush=True)
         try: command(args)
@@ -548,7 +787,7 @@ def wifi_status():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['check', 'apply', 'debian', 'boot-status', 'audio', 'tube-deps', 'wifi-repair', 'wifi-status', 'gesture-deps', 'brave-install'])
+    parser.add_argument('action', choices=['check', 'apply', 'debian', 'boot-status', 'audio', 'tube-deps', 'wifi-repair', 'wifi-status', 'gesture-deps', 'brave-install', 'wifi-driver', 'sd-expand', 'sd-expand-auto', 'cache-clean'])
     args = parser.parse_args()
     check_os()
     if args.action == 'check':
@@ -565,7 +804,12 @@ def main():
         raise RuntimeError('Wymagane sudo. Ustaw haslo administratora TabletOS na konsoli tty2 (Ctrl+Alt+F2).')
     with open('/run/lock/tabletos-update.lock', 'a', encoding='utf-8') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if args.action == 'brave-install': brave_install()
+        if args.action == 'wifi-driver': wifi_driver_apply()
+        elif args.action == 'sd-expand': sd_expand()
+        elif args.action == 'sd-expand-auto': sd_expand(auto=True)
+        elif args.action == 'cache-clean':
+            if not clean_apt_cache():raise RuntimeError('Nie wyczyszczono cache APT.')
+        elif args.action == 'brave-install': brave_install()
         elif args.action == 'tube-deps': tube_install()
         elif args.action in FEATURE_PACKAGES: install_feature(args.action)
         elif args.action == 'wifi-repair': wifi_repair()

@@ -4,7 +4,8 @@
 MODERN_VERSION = '0.6.6'
 # AURORA_0610_CLEAN_HOME
 # AURORA_0612_MICROSOFT
-MODERN_UI_REVISION = 'aurora-3.7-wide-gestures'
+# AURORA_0615_MAINTENANCE_VERSION
+MODERN_UI_REVISION = 'aurora-3.8-maintenance'
 # Previous revision: aurora-3.1-tablet-experience
 # id, caption, category, action type, immutable action, background, icon foreground
 MODERN_APPS = (
@@ -487,7 +488,7 @@ def modern_screen_policy(width, height):
 
 def modern_shell_version():
     try: return Path('/usr/share/tabletos/shell-version').read_text().strip()
-    except OSError: return '0.6.14'
+    except OSError: return '0.6.15'
 
 
 # AURORA_0611_NAVIGATION: no visible navigation bars, no raw input capture.
@@ -1472,7 +1473,7 @@ def create_modern_window():
         value, bar = metrics[key]; value.set_text(text); bar.set_fraction(fraction)
     def refresh():
         now = datetime.datetime.now(); clock.set_text(now.strftime('%H:%M')); date.set_text(modern_date_label(now))
-        mem, battery = system_status(); status.set_text('Obraz '+modern_image_version()+' · OTA '+modern_shell_version()+' · Aurora 3.7')
+        mem, battery = system_status(); status.set_text('Obraz '+modern_image_version()+' · OTA '+modern_shell_version()+' · Aurora 3.8')
         current_mode=modern_mode_state()
         if current_mode:
             requested=current_mode.get('requested','auto');effective=current_mode.get('effective','unknown')

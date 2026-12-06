@@ -10,6 +10,13 @@ section camera; v4l2-ctl --list-devices 2>&1 || true; ls /dev/video* /dev/media*
 section touch; libinput list-devices 2>&1 || true
 section power; ls /sys/class/power_supply 2>/dev/null || true
 section storage; lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINTS
+# AURORA_0615_WIFI_READBACK
+section rtl8723bs
+for k in rtw_ips_mode rtw_power_mgnt; do
+  p="/sys/module/r8723bs/parameters/$k"
+  printf '%s: ' "$k"
+  if [ -r "$p" ]; then cat "$p"; else printf 'unavailable\n'; fi
+done
 section efi; cat /sys/firmware/efi/fw_platform_size 2>/dev/null || true
 section camera-sensors; ls /sys/bus/acpi/devices/ 2>/dev/null | grep -Ei '2056|5648|2680|ISP' || true
 section firmware; dmesg 2>&1 | grep -Ei 'atomisp|ov5648|hm2056|shisp|firmware|venus|freedreno' | tail -100 || true

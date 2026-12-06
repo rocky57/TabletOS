@@ -241,6 +241,9 @@ def collect(active=False, passive=False):
     if vm:add('Urządzenia','Wi-Fi / Bluetooth / bateria / audio / kamera','N/A','Wymagany sprzęt fizyczny')
     else:
         observed('Urządzenia','Wi-Fi / sterownik',bool(wireless),wireless,'Połącz się z siecią i sprawdź rozłączanie/ponowne połączenie.')
+        # AURORA_0615_WIFI_HEALTH
+        rtl=mode.rtl8723bs_state()
+        observed('Urządzenia','RTL8723BS: oszczędzanie energii wyłączone',rtl['active'] if all(v is not None for v in rtl['parameters'].values()) else None,rtl['parameters'],'Oba parametry powinny wynosić 0 po restarcie; brak odczytu nie potwierdza stanu.')
         bt=list(Path('/sys/class/bluetooth').glob('hci*'));observed('Urządzenia','Bluetooth HCI',bool(bt),[p.name for p in bt],'Parowanie wymaga testu ręcznego.')
         audio=perf.read('/proc/asound/cards');observed('Urządzenia','ALSA: karty audio',bool(audio and 'no soundcards' not in audio.lower()),audio or 'Brak kart','Sprawdź głośniki, mikrofon i słuchawki ręcznie.')
         observed('Urządzenia','Zasilanie / bateria',battery is not None,f'Bateria {fmt(battery,"%")} / AC {ac}')
