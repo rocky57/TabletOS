@@ -55,6 +55,11 @@ class Forky(unittest.TestCase):
             self.assertEqual((clone/'TABLETOS_BASE_VERSION').read_text(),(ROOT/'TABLETOS_BASE_VERSION').read_text())
             self.assertEqual((clone/'common/tablet-shell/VERSION').read_text().strip(),'0.7.0')
             fs=(clone/'common/system/build-rootfs.sh').read_text()
+            # Shared LocalSend installer survives the Forky rootfs overlay.
+            self.assertEqual(fs.count('python3 "$repo/common/system/install-localsend.py" "$root" "$arch"'),1)
+            self.assertEqual(fs.count('> "$root/usr/share/tabletos-packages.tsv"'),1)
+            self.assertLess(fs.index('install-localsend.py'),fs.index('> "$root/usr/share/tabletos-packages.tsv"'))
+            self.assertLess(fs.index('install-localsend.py'),fs.index('run apt-get clean'))
             self.assertIn('debootstrap "${base[@]}" forky',fs)
             self.assertIn('--keyring="$keyring"',fs)
             self.assertNotIn('debootstrap "${base[@]}" trixie',fs)

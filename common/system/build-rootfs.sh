@@ -159,6 +159,9 @@ fi
 for executable in /usr/bin/phosh-session /usr/bin/chromium /usr/bin/squeekboard /usr/sbin/greetd /usr/bin/tabletos-launcher; do
   [[ -x "$root$executable" ]] || { echo "Missing $executable"; exit 1; }
 done
+# AURORA_LOCALSEND_1190_FRESH_IMAGE
+# Install the pinned upstream DEB using only the target suite dependencies.
+python3 "$repo/common/system/install-localsend.py" "$root" "$arch"
 run dpkg-query -W -f='${Package}\t${Version}\n' > "$root/usr/share/tabletos-packages.tsv"
 run apt-get clean
 rm -rf "$root/var/lib/apt/lists/"* "$root/var/cache/apt/archives/"*.deb
