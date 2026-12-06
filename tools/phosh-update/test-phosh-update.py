@@ -83,6 +83,50 @@ runuser(){
                 self.assertEqual(p.returncode==0,success,p.stdout+p.stderr)
                 if 'b 2' in pins: self.assertTrue((root/'build/b/fixture.dsc').is_file(),p.stdout+p.stderr)
                 if 'missing' in pins: self.assertIn('source missing',(root/'logs/source-missing.log').read_text())
+    def test_rc4_xkb_build_transaction(self):
+        text=(HERE/'build-backports.sh').read_text()
+        funcs=text.split('# AURORA_070_RC4_XKB_COHERENCE\n',1)[1].split('# END_AURORA_070_RC4_XKB_COHERENCE',1)[0]
+        # Execute the actual Bash helper using fake apt/dpkg commands.
+        stub=r'''apt-cache(){ :; }
+apt-get(){
+    printf 'APT %s\n' "$*"
+    [[ $* == *--no-remove* ]] || return 90
+    [[ $* == *libxkbregistry-dev=1.13.1-1~bpo13+1* ]] || return 91
+    [[ $* == *libxkbcommon-x11-dev=1.13.1-1~bpo13+1* ]] || return 92
+    [[ $* == *libxkbcommon0=1.13.1-1~bpo13+1* ]] || return 93
+    if [[ $1 == -s && ${FAIL_SIM:-0} == 1 ]]; then return 100; fi
+    if [[ $1 == -y && ${FAIL_INSTALL:-0} == 1 ]]; then return 101; fi
+    return 0
+}
+dpkg-query(){
+    if [[ ${BAD_VERSION:-0} == 1 && ${@: -1} == libxkbregistry0 ]]; then printf '1.7.0-2'; else printf '1.13.1-1~bpo13+1'; fi
+}
+'''
+        for opts,success in [('',True),('FAIL_SIM=1;',False),('FAIL_INSTALL=1;',False),('BAD_VERSION=1;',False)]:
+            with self.subTest(opts=opts):
+                script='set -Eeuo pipefail\n'+stub+funcs+'\n'+opts+' install_xkb_family "$XKB_VERSION"\n'
+                p=subprocess.run(['bash','-c',script],capture_output=True,text=True)
+                self.assertEqual(p.returncode==0,success,p.stdout+p.stderr)
+                if opts=='FAIL_SIM=1;':self.assertNotIn('APT -y',p.stdout)
+                if success:
+                    self.assertIn('PASS: coherent Debian backports XKB family',p.stdout)
+                    self.assertIn('APT -s',p.stdout);self.assertIn('APT -y',p.stdout)
+        self.assertIn("XKB_VERSION='"+U.XKB_BACKPORT_VERSION+"'",text)
+        self.assertLess(text.index('install_xkb_family "$XKB_VERSION"'),text.index('build_one(){'))
+    def test_rc4_xkb_runtime_only(self):
+        expected={'libxkbcommon0','libxkbcommon-x11-0','libxkbregistry0'}
+        targets=U.xkb_targets({'libxkbcommon0':'1.7.0-2','libxkbcommon-dev':'1.7.0-2','libc6':'2.41'})
+        self.assertEqual(set(targets),expected)
+        self.assertEqual(set(targets.values()),{U.XKB_BACKPORT_VERSION})
+        self.assertTrue(all(U.allowed(n) for n in targets))
+        self.assertEqual(set(U.xkb_targets({'libxkbcommon-tools':'1.7.0-2'})),expected|{'libxkbcommon-tools'})
+    def test_rc4_xkb_resolved_plan(self):
+        targets=U.xkb_targets({});old={n:'1.7.0-2' for n in targets}
+        ops={n:(old[n],v) for n,v in targets.items()}
+        U.verify_xkb_plan(old,targets,ops)
+        U.verify_xkb_plan(targets,targets,{})
+        for bad in ({},{**ops,'libxkbregistry0':('1.7.0-2','1.7.0-2')},{**ops,'libxkbregistry0':('1.7.0-2',None)}):
+            with self.assertRaises(RuntimeError):U.verify_xkb_plan(old,targets,bad)
     def test_no_testing_binary_source(self):
         s=(HERE/'build-backports.sh').read_text();self.assertIn('Types: deb-src\nURIs: https://deb.debian.org/debian\nSuites: forky sid',s)
         self.assertNotIn('Types: deb\nURIs: https://deb.debian.org/debian\nSuites: forky',s)

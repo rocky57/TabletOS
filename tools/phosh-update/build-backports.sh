@@ -31,10 +31,30 @@ apt-get -o APT::Update::Error-Mode=any update
 apt-get install -y --no-install-recommends build-essential fakeroot devscripts dpkg-dev python3 python3-debian debian-keyring locales-all
 # Official backports; never lower upstream minimum dependency versions.
 apt-get install -y --no-install-recommends -t trixie-backports debhelper libwayland-dev wayland-protocols
-# Some later versions of phoc use the newer keyboard library. Prefer official backport if present.
-if apt-cache policy libxkbcommon-dev | grep 'trixie-backports' >/dev/null; then
-  apt-get install -y --no-install-recommends -t trixie-backports libxkbcommon-dev
-fi
+# AURORA_070_RC4_XKB_COHERENCE
+# All binary siblings must match: registry and X11 packages depend on the exact
+# libxkbcommon version. Explicitly select a coherent official Debian backport
+# family in one transaction, rather than upgrading just libxkbcommon-dev.
+XKB_VERSION='1.13.1-1~bpo13+1'
+install_xkb_family(){
+  local v=$1 p got
+  local packages=(libxkbcommon0 libxkbcommon-dev libxkbcommon-x11-0 libxkbcommon-x11-dev libxkbregistry0 libxkbregistry-dev libxkbcommon-tools)
+  local args=()
+  for p in "${packages[@]}"; do args+=("$p=$v"); done
+  apt-cache policy "${packages[@]}" || return 1
+  apt-get -s --no-install-recommends --no-remove install "${args[@]}" || return 1
+  apt-get -y --no-install-recommends --no-remove install "${args[@]}" || return 1
+  for p in "${packages[@]}"; do
+    got=$(dpkg-query -W -f='${Version}' "$p") || return 1
+    if [[ $got != "$v" ]]; then
+      printf 'XKB version mismatch: %s %s != %s\n' "$p" "$got" "$v" >&2; return 1
+    fi
+    printf '%s\t%s\n' "$p" "$got"
+  done
+  echo "PASS: coherent Debian backports XKB family $v"
+}
+# END_AURORA_070_RC4_XKB_COHERENCE
+install_xkb_family "$XKB_VERSION" 2>&1 | tee /out/logs/xkb-family.log
 useradd -m -s /bin/bash builder
 chown builder:builder /build
 # Local, CI-only repository for our rebuilt packages. No such APT source is installed on a tablet.

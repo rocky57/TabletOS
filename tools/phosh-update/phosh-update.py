@@ -17,6 +17,10 @@ import sys
 import tempfile
 
 TARGET = '0.59.0-1+tabletos13.1'
+# AURORA_070_RC4_XKB_COHERENCE: match the build-time signed Debian backport.
+XKB_BACKPORT_VERSION = '1.13.1-1~bpo13+1'
+XKB_RUNTIME_REQUIRED = ('libxkbcommon0','libxkbregistry0','libxkbcommon-x11-0')
+XKB_RUNTIME_OPTIONAL = ('libxkbcommon-tools',)
 STATE = Path('/var/lib/tabletos/phosh-070-rollback')
 APT = '/usr/bin/apt-get'
 PKG = re.compile(r'[a-z0-9][a-z0-9+.-]*\Z')
@@ -261,6 +265,21 @@ def download(name,version,folder):
         dest=folder/item['file'];shutil.copyfile(files[0],dest);verified(folder,item)
         return item
 
+def xkb_targets(baseline):
+    # No -dev packages on the tablet. Keep the three coupled runtime libraries
+    # coherent, plus the command-line tools only if they were already installed.
+    return {n:XKB_BACKPORT_VERSION for n in XKB_RUNTIME_REQUIRED+XKB_RUNTIME_OPTIONAL
+            if n in XKB_RUNTIME_REQUIRED or n in baseline}
+
+
+def verify_xkb_plan(baseline,targets,ops):
+    # APT may omit an already installed exact version from its transaction.
+    # Require the final package family to match, whether changed or unchanged.
+    for n,v in targets.items():
+        actual=ops[n][1] if n in ops else baseline.get(n)
+        if actual!=v:raise RuntimeError('XKB plan version mismatch: '+n)
+
+
 def assemble(repo,bundle):
     """Run against the ACTUAL disposable Miix rootfs with CI-only APT repo configured."""
     check_device(True)
@@ -273,8 +292,16 @@ def assemble(repo,bundle):
         if name in targets:raise RuntimeError('Ambiguous locally built package: '+name)
         targets[name]=item['version']
     if targets.get('phosh')!=TARGET or targets.get('phoc')!=TARGET:raise RuntimeError('Missing source build targets')
+    # Only in the disposable lab: exact official backport packages are resolved
+    # with authenticated APT indexes and recorded in the existing offline bundle.
+    # Do not change the live tablet's APT sources or global pinning.
+    xkb=xkb_targets(baseline)
+    for n,v in xkb.items():
+        if n in targets and targets[n]!=v:raise RuntimeError('Conflicting local XKB build: '+n)
+        targets[n]=v
     out=run([APT,'-s','--no-remove','--no-install-recommends','install',*[n+'='+v for n,v in sorted(targets.items())]],True)
     print(out,flush=True);ops=plan_ops(out)
+    verify_xkb_plan(baseline,xkb,ops)
     if any(ops.get(n,(None,None))[1]!=TARGET for n in ('phosh','phoc')):raise RuntimeError('No target upgrade in plan')
     bundle.mkdir();(bundle/'new').mkdir();(bundle/'old').mkdir();entries=[]
     for n,(old,new) in sorted(ops.items()):
