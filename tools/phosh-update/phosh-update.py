@@ -1,0 +1,306 @@
+#!/usr/bin/python3 -I
+"""TabletOS 0.7.0 RC: build/test exact graphical package transactions, offline upgrade and recovery.
+
+This never upgrades Debian, edits APT sources on a real device, or touches a block device.
+The lab's assemble operation runs only inside a disposable image chroot in GitHub CI.
+"""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+TARGET = '0.59.0-1+tabletos13.1'
+STATE = Path('/var/lib/tabletos/phosh-070-rollback')
+APT = '/usr/bin/apt-get'
+PKG = re.compile(r'[a-z0-9][a-z0-9+.-]*\Z')
+VER = re.compile(r'[A-Za-z0-9.+:~_-]+\Z')
+FILE = re.compile(r'[A-Za-z0-9.+_%~-]+\.deb\Z')
+ENV = {k:v for k,v in os.environ.items() if not k.startswith(('APT_', 'DPKG_', 'LD_', 'PYTHON')) and k not in ('BASH_ENV', 'ENV')}
+ENV.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin', LC_ALL='C', DEBIAN_FRONTEND='noninteractive')
+# Deliberately narrow. New dependencies outside this list require human review.
+EXACT = {'phosh','phosh-common','phosh-mobile-tweaks','phosh-plugins','phoc',
+         'libxcb-errors0','libqrcodegen1','callaudiod','libcallaudio-tools',
+         'feedbackd','feedbackd-common','libgmobile-common','gir1.2-gm-0',
+         'gir1.2-phosh-0','libliftoff0','libdisplay-info2','libdisplay-info3',
+         'wayland-protocols','libevdocument3-4t64','libevview3-3t64'}
+PREFIX = ('libphosh-','libgmobile','libdrm','libpixman-','libwayland-',
+          'libxkbcommon','libxkbregistry','libcallaudio-','libfeedback-',
+          'libdisplay-info','libevdocument','libevview','libportal-','libwlroots-')
+
+def allowed(name):
+    if not isinstance(name,str) or not PKG.fullmatch(name): return False
+    if name.endswith(('-dev','-doc','-dbgsym','-udeb','-examples','-tests')): return False
+    return name in EXACT or name.startswith(PREFIX)
+
+def run(args, capture=False, cwd=None):
+    print('+', ' '.join(map(str,args)), file=sys.stderr, flush=True)
+    q = subprocess.run([str(x) for x in args], cwd=cwd, env=ENV, check=True,
+                       text=True, stdout=subprocess.PIPE if capture else None)
+    return q.stdout if capture else None
+
+def name_only(name):
+    bits = name.split(':')
+    if len(bits)>2 or (len(bits)==2 and bits[1] not in ('amd64','all')) or not PKG.fullmatch(bits[0]):
+        raise ValueError('Unexpected package name/architecture: '+name)
+    return bits[0]
+
+def plan_ops(text, rollback=False):
+    """Only parse APT operations. Reject removals except during explicit rollback."""
+    ops = {}
+    for line in text.splitlines():
+        if line.startswith(('Remv ', 'Purg ')):
+            if not rollback or line.startswith('Purg '): raise RuntimeError('APT removal prohibited: '+line)
+            m = re.match(r'^Remv (\S+) \[([^]]+)\]', line)
+            if not m: raise ValueError('Cannot parse: '+line)
+            name, old, new = name_only(m[1]), m[2], None
+        elif line.startswith('Inst '):
+            m = re.match(r'^Inst (\S+) (?:\[([^]]+)\] )?\(([^\s()]+)', line)
+            if not m: raise ValueError('Cannot parse: '+line)
+            name, old, new = name_only(m[1]), m[2], m[3]
+        else: continue
+        if not allowed(name) or name in ops or any(v is not None and not VER.fullmatch(v) for v in (old,new)):
+            raise RuntimeError('Unapproved package operation: '+line)
+        ops[name] = (old,new)
+    return ops
+
+def installed():
+    data = run(['/usr/bin/dpkg-query','-W','-f=${binary:Package}\t${Version}\t${db:Status-Status}\n'], True)
+    result = {}
+    for line in data.splitlines():
+        name, version, status = line.split('\t')
+        if status != 'installed': continue
+        # Non-native foreign packages are irrelevant and may never be changed.
+        if ':' in name and not name.endswith(':amd64'): continue
+        result[name_only(name)] = version
+    return result
+
+def sha(path):
+    with path.open('rb') as f: return hashlib.file_digest(f,'sha256').hexdigest()
+
+def deb_fields(path):
+    def field(key): return run(['/usr/bin/dpkg-deb','-f',path,key], True).strip()
+    name, version, arch = field('Package'), field('Version'), field('Architecture')
+    if not allowed(name) or not VER.fullmatch(version) or arch not in ('all','amd64'):
+        raise ValueError('Unapproved DEB metadata: '+str(path))
+    if field('Essential').lower() == 'yes' or field('Protected').lower() == 'yes':
+        raise ValueError('Essential/protected DEB: '+name)
+    return name, version, arch
+
+def metadata(path):
+    if path.is_symlink() or not path.is_file() or not FILE.fullmatch(path.name):
+        raise ValueError('Invalid DEB file: '+str(path))
+    name, ver, arch = deb_fields(path)
+    size=path.stat().st_size
+    if not 0<size<=128*1024**2: raise ValueError('Unexpected package size')
+    return {'file':path.name,'name':name,'version':ver,'arch':arch,'size':size,'sha256':sha(path)}
+
+def verified(folder, item):
+    if not isinstance(item,dict) or not FILE.fullmatch(str(item.get('file',''))):
+        raise ValueError('Invalid package filename')
+    p=folder/item['file']
+    if metadata(p)!=item: raise ValueError('DEB checksum/metadata mismatch: '+p.name)
+    return p
+
+def write_json(path, obj):
+    tmp=path.with_suffix('.tmp')
+    with tmp.open('x') as f:
+        json.dump(obj,f,indent=2,sort_keys=True);f.write('\n');f.flush();os.fsync(f.fileno())
+    tmp.replace(path)
+    fd=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+
+def read_manifest(bundle, require_vm=True):
+    p=bundle/'manifest.json'
+    if p.is_symlink() or p.stat().st_size>256*1024: raise ValueError('Invalid manifest')
+    data=json.loads(p.read_text())
+    if data.get('schema')!=1 or data.get('channel')!='phosh-070-rc' or data.get('target')!=TARGET:
+        raise ValueError('Wrong graphics update channel/version')
+    if require_vm:
+        mark=bundle/'VM-PASSED.json'
+        if mark.is_symlink() or mark.stat().st_size>4096: raise ValueError('Missing VM gate')
+        gate=json.loads(mark.read_text())
+        if gate.get('manifest_sha256')!=sha(p) or gate.get('target')!=TARGET or gate.get('result')!='PASS':
+            raise ValueError('No matching successful VM gate')
+    entries=data.get('packages')
+    if not isinstance(entries,list) or not 1<=len(entries)<=60: raise ValueError('Unexpected package count')
+    expected={}; files=set(); total=0
+    for e in entries:
+        if not isinstance(e,dict) or set(e)!={'name','old','new','backup'}: raise ValueError('Malformed package entry')
+        name=e['name']; new=e['new']; old=e['old']; backup=e['backup']
+        if not allowed(name) or name in expected or not isinstance(new,dict) or new.get('name')!=name:
+            raise ValueError('Unapproved/duplicate package')
+        if old is not None and (not isinstance(old,str) or not VER.fullmatch(old)):
+            raise ValueError('Invalid original version')
+        if old==new.get('version'): raise ValueError('No-op entry')
+        if old is not None and (not isinstance(backup,dict) or backup.get('name')!=name or backup.get('version')!=old):
+            raise ValueError('Missing exact rollback package: '+name)
+        if old is None and backup is not None: raise ValueError('Unexpected rollback package')
+        for folder,item in ((bundle/'new',new),(bundle/'old',backup)):
+            if item is None:continue
+            v=verified(folder,item);key=str(v)
+            if key in files:raise ValueError('Duplicate DEB')
+            files.add(key);total+=item['size']
+        expected[name]=(old,new['version'])
+    if total>512*1024**2:raise ValueError('Bundle too large')
+    if any(expected.get(n,(None,None))[1]!=TARGET for n in ('phosh','phoc')):
+        raise ValueError('Both exact new versions required')
+    return data,expected,total
+
+def compare(actual,expected):
+    if actual!=expected:
+        raise RuntimeError('APT plan differs from approved transaction.\nExpected: '+str(expected)+'\nActual: '+str(actual))
+
+def simulate(args, expected, rollback=False):
+    out=run([APT,'-s',*args],True);print(out,flush=True)
+    compare(plan_ops(out,rollback),expected)
+
+def current_matches(expected, after=False):
+    actual=installed()
+    for name,pair in expected.items():
+        want=pair[1 if after else 0]
+        if actual.get(name)!=want:
+            raise RuntimeError(f'{name}: installed {actual.get(name)!r}, expected {want!r}. RC baseline mismatch; no package changes.')
+
+def apt_args(bundle,data,rollback=False):
+    if rollback:
+        files=[str((bundle/'old'/e['backup']['file']).resolve()) for e in data['packages'] if e['old'] is not None]
+        files += [e['name']+'-' for e in data['packages'] if e['old'] is None]
+        return ['--no-download','--allow-downgrades','--no-install-recommends','install',*files]
+    return ['--no-download','--no-remove','--no-install-recommends','install',*[str((bundle/'new'/e['new']['file']).resolve()) for e in data['packages']]]
+
+def check_device(lab=False):
+    info=Path('/etc/os-release').read_text()
+    if not re.search(r'^VERSION_CODENAME=trixie\s*$',info,re.M) or run(['/usr/bin/dpkg','--print-architecture'],True).strip()!='amd64':
+        raise RuntimeError('Only Debian 13 amd64')
+    p=Path('/usr/share/tabletos')
+    if (p/'version').read_text().strip()!='0.4.0' or (p/'image-version').read_text().strip()!='0.6.6' or not re.fullmatch(r'6\.12\.\d+-tabletos-miix-p\d+', (p/'miix-performance-kernel').read_text().strip()):
+        raise RuntimeError('Miix Performance image required')
+    v=(p/'shell-version').read_text().strip()
+    run(['/usr/bin/dpkg','--compare-versions',v,'ge','0.6.15'])
+    if not lab:
+        tty=os.ttyname(0) if os.isatty(0) else ''
+        if not re.fullmatch(r'/dev/tty[1-6]',tty):raise RuntimeError('Use a physical text console (Ctrl+Alt+F3), not a GTK terminal')
+        for unit in ('greetd.service','phosh.service'):
+            q=subprocess.run(['/usr/bin/systemctl','is-active',unit],env=ENV,text=True,capture_output=True)
+            if q.stdout.strip() not in ('inactive','failed','unknown'):raise RuntimeError('Stop graphical session first: sudo systemctl stop greetd')
+    if run(['/usr/bin/dpkg','--audit'],True).strip():raise RuntimeError('DPKG needs repair before this RC')
+
+def approve(lab,word):
+    if not lab and input('Type '+word+' to continue: ').strip()!=word:raise RuntimeError('Cancelled')
+
+def safe_copy(bundle, dest, data, lab):
+    dest.mkdir(mode=0o700)
+    for sub in ('new','old'): (dest/sub).mkdir(mode=0o700)
+    for e in data['packages']:
+        for sub,item in (('new',e['new']),('old',e['backup'])):
+            if item:
+                shutil.copyfile(verified(bundle/sub,item),dest/sub/item['file'])
+                verified(dest/sub,item)
+    shutil.copyfile(bundle/'manifest.json',dest/'manifest.json')
+    if not lab:shutil.copyfile(bundle/'VM-PASSED.json',dest/'VM-PASSED.json')
+    shutil.copyfile(Path(__file__).resolve(),dest/'recover.py');(dest/'recover.py').chmod(0o700)
+    # The independent staged copy is verified again before invoking APT as root.
+    return read_manifest(dest,not lab)
+
+def apply(bundle,lab=False,check=False):
+    check_device(lab)
+    data,expected,total=read_manifest(bundle,not lab)
+    current_matches(expected)
+    for name,(old,new) in expected.items():
+        if old:run(['/usr/bin/dpkg','--compare-versions',new,'gt',old])
+    if shutil.disk_usage('/').free<max(2*1024**3,total*3+512*1024**2):raise RuntimeError('At least 2 GiB free required for graphics RC and rollback')
+    if check:
+        simulate(apt_args(bundle,data),expected)
+        print('PASS: offline APT plan (nothing installed)');return
+    if STATE.exists() or STATE.is_symlink():raise RuntimeError('Existing rollback state: '+str(STATE))
+    approve(lab,'INSTALL')
+    STATE.parent.mkdir(parents=True,exist_ok=True)
+    data2,expected2,_=safe_copy(bundle,STATE,data,lab)
+    compare(expected2,expected)
+    if data2!=data:raise RuntimeError('Manifest changed during staging')
+    args=apt_args(STATE,data2)
+    current_matches(expected);simulate(args,expected)
+    # Store rollback information before APT changes anything. No network downloads.
+    write_json(STATE/'transaction.json',{'phase':'prepared','target':TARGET})
+    run([APT,'-y',*args])
+    current_matches(expected,True);run([APT,'check'])
+    write_json(STATE/'transaction.json',{'phase':'installed','target':TARGET})
+    print('PASS: installed exact Phosh/Phoc RC; reboot manually. Rollback: sudo python3 '+str(STATE/'recover.py')+' rollback')
+
+def rollback(lab=False):
+    check_device(lab)
+    if not STATE.is_dir() or STATE.is_symlink():raise RuntimeError('No rollback directory')
+    if STATE.stat().st_uid!=0 or STATE.stat().st_mode & 0o077:raise RuntimeError('Unsafe rollback directory')
+    data,forward,_=read_manifest(STATE,not lab)
+    # Initial RC supports verified completed transaction rollback only. For a
+    # partial dpkg failure use the spare original SD, not a blind forced downgrade.
+    current_matches(forward,True)
+    inverse={n:(v[1],v[0]) for n,v in forward.items()}
+    args=apt_args(STATE,data,True)
+    simulate(args,inverse,True);approve(lab,'ROLLBACK');simulate(args,inverse,True)
+    run([APT,'-y',*args]);current_matches(forward);run([APT,'check'])
+    write_json(STATE/'transaction.json',{'phase':'rolled-back','target':TARGET})
+    # Keep recovery files; explicit operator cleanup after successful rollback.
+    print('PASS: original package versions restored. Restart manually. Backup retained at '+str(STATE))
+
+def download(name,version,folder):
+    with tempfile.TemporaryDirectory(prefix='phosh-download-') as tmp:
+        d=Path(tmp);run([APT,'download',name+'='+version],cwd=d)
+        files=list(d.glob('*.deb'))
+        if len(files)!=1:raise RuntimeError('Cannot retrieve exact DEB: '+name+'='+version)
+        item=metadata(files[0]);
+        if item['name']!=name or item['version']!=version:raise RuntimeError('Downloaded wrong package')
+        dest=folder/item['file'];shutil.copyfile(files[0],dest);verified(folder,item)
+        return item
+
+def assemble(repo,bundle):
+    """Run against the ACTUAL disposable Miix rootfs with CI-only APT repo configured."""
+    check_device(True)
+    baseline=installed();targets={}
+    for f in sorted(repo.glob('*.deb')):
+        # Skip build-only packages before invoking strict metadata validator.
+        name=run(['/usr/bin/dpkg-deb','-f',f,'Package'],True).strip()
+        if not allowed(name) or (name not in baseline and name not in ('phosh','phoc')):continue
+        item=metadata(f)
+        if name in targets:raise RuntimeError('Ambiguous locally built package: '+name)
+        targets[name]=item['version']
+    if targets.get('phosh')!=TARGET or targets.get('phoc')!=TARGET:raise RuntimeError('Missing source build targets')
+    out=run([APT,'-s','--no-remove','--no-install-recommends','install',*[n+'='+v for n,v in sorted(targets.items())]],True)
+    print(out,flush=True);ops=plan_ops(out)
+    if any(ops.get(n,(None,None))[1]!=TARGET for n in ('phosh','phoc')):raise RuntimeError('No target upgrade in plan')
+    bundle.mkdir();(bundle/'new').mkdir();(bundle/'old').mkdir();entries=[]
+    for n,(old,new) in sorted(ops.items()):
+        if baseline.get(n)!=old:raise RuntimeError('APT baseline differs: '+n)
+        if old:run(['/usr/bin/dpkg','--compare-versions',new,'gt',old])
+        entries.append({'name':n,'old':old,'new':download(n,new,bundle/'new'),'backup':download(n,old,bundle/'old') if old else None})
+    data={'schema':1,'channel':'phosh-070-rc','target':TARGET,'packages':entries}
+    write_json(bundle/'manifest.json',data);read_manifest(bundle,False)
+    shutil.copyfile(Path(__file__).resolve(),bundle/'phosh-update.py')
+    print('PASS: exact forward and offline rollback DEBs assembled')
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('action',choices=['plan','apply','rollback','assemble']);p.add_argument('bundle',type=Path,nargs='?');p.add_argument('--repo',type=Path);p.add_argument('--lab',action='store_true',help=argparse.SUPPRESS);a=p.parse_args()
+    if os.geteuid()!=0:raise RuntimeError('Run as root from text console')
+    if a.lab and not Path('/var/tmp/tabletos-phosh-ci-only').is_file():raise RuntimeError('Lab mode only inside disposable CI image')
+    if a.action=='assemble' and not a.lab:raise RuntimeError('assemble is a CI-only action')
+    if a.action!='rollback' and not a.bundle:raise ValueError('Bundle directory required')
+    if a.action=='assemble' and not a.repo:raise ValueError('Local source-built package repository required')
+    lock=Path('/run/lock/tabletos-update.lock');lock.parent.mkdir(parents=True,exist_ok=True)
+    with lock.open('a') as f:
+        fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        if a.action=='assemble':assemble(a.repo.resolve(),a.bundle.resolve())
+        elif a.action=='rollback':rollback(a.lab)
+        else:apply(a.bundle.resolve(),a.lab,a.action=='plan')
+
+if __name__=='__main__':
+    try:main()
+    except (OSError,ValueError,RuntimeError,subprocess.SubprocessError,KeyError,TypeError) as e:
+        print('ERROR:',e,file=sys.stderr);sys.exit(1)

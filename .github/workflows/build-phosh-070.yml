@@ -1,0 +1,143 @@
+name: TabletOS 0.7.0 Phosh backport lab
+run-name: "Phosh 0.59 / Phoc 0.59 / RC #${{ github.run_number }}"
+on:
+  push:
+    paths:
+      - 'tools/phosh-update/**'
+      - '.github/workflows/build-phosh-070.yml'
+  workflow_dispatch:
+    inputs:
+      base_release:
+        description: Optional exact published Miix Performance image tag
+        required: false
+        type: string
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: tabletos-phosh-lab-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  backport:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Portable safety tests
+        run: python3 tools/phosh-update/test-phosh-update.py
+      - name: Rebuild sources in Debian 13 amd64 (no Testing binary repositories)
+        run: |
+          set -Eeuo pipefail
+          mkdir -p "$RUNNER_TEMP/phosh-build"
+          docker pull debian:trixie-slim
+          docker run --rm --platform linux/amd64 --env TABLETOS_BACKPORT_CONTAINER=yes \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/tools/phosh-update,target=/input,readonly" \
+            --mount "type=bind,source=$RUNNER_TEMP/phosh-build,target=/out" \
+            debian:trixie-slim /bin/bash /input/build-backports.sh
+      - name: Retain backport logs even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phosh-070-build-logs
+          path: ${{ runner.temp }}/phosh-build/logs/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Source and package audit artifact (not installable RC)
+        uses: actions/upload-artifact@v4
+        with:
+          name: phosh-070-build-inputs
+          path: ${{ runner.temp }}/phosh-build/
+          if-no-files-found: error
+          retention-days: 7
+  vm:
+    needs: backport
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: phosh-070-build-inputs
+          path: ${{ runner.temp }}/phosh-build
+      - name: Install IA32 Virtual Lab and image tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf-ia32 zstd gdisk cloud-guest-utils e2fsprogs fdisk desktop-file-utils
+      - name: Build current Aurora maintenance OTA for disposable VM
+        run: |
+          python3 tools/build-aurora-ota.py "$RUNNER_TEMP/ota"
+          python3 tests/test-aurora-ota.py "$RUNNER_TEMP/ota"
+          test -f "$RUNNER_TEMP/ota/performance/TabletOS-Shell_0.6.15_all.deb"
+      - name: Fetch and verify published Miix image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_RELEASE: ${{ inputs.base_release }}
+        run: |
+          set -Eeuo pipefail
+          mkdir -p "$RUNNER_TEMP/phosh-lab" "$RUNNER_TEMP/virtual-cache"
+          args=(--channel performance --work-dir "$RUNNER_TEMP/virtual-cache" --download-only "$RUNNER_TEMP/phosh-lab/TabletOS-Miix.zip")
+          if [[ -n $BASE_RELEASE ]]; then args+=(--release "$BASE_RELEASE"); fi
+          python3 tools/TabletOS-VirtualLab.py "${args[@]}"
+          python3 - <<'PY'
+          import os, pathlib, runpy
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'phosh-lab'
+          mod=runpy.run_path('tools/TabletOS-VirtualLab.py')
+          report={}
+          image=mod['extract_image'](root/'TabletOS-Miix.zip',root,report,offline=True)
+          image.rename(root/'miix.img')
+          import json
+          (root/'base-image.json').write_text(json.dumps(report,indent=2)+'\n')
+          PY
+          rm -f "$RUNNER_TEMP/phosh-lab/TabletOS-Miix.zip" "$RUNNER_TEMP/phosh-lab/input.img.zst"
+          rm -rf "$RUNNER_TEMP/virtual-cache"
+      - name: Prepare baseline 0.6.15 and resolve exact upgrade and rollback packages
+        run: |
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_TEMP bash tools/phosh-update/lab-image.sh baseline "$RUNNER_TEMP/phosh-lab/miix.img" "$RUNNER_TEMP/phosh-lab" "$RUNNER_TEMP/phosh-build/repo" "$RUNNER_TEMP/ota/performance/TabletOS-Shell_0.6.15_all.deb"
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/phosh-lab"
+      - name: Baseline IA32 QEMU (Phosh 0.46)
+        run: |
+          python3 tools/TabletOS-VirtualLab.py "$RUNNER_TEMP/phosh-lab/miix.img" --offline --firmware-source installed --expect "$(cat "$RUNNER_TEMP/phosh-lab/kernel.txt")" --work-dir "$RUNNER_TEMP" --headless --cpu-model Westmere --vga std --require-gui --seconds 720 --after-boot 20 --output "$RUNNER_TEMP/phosh-lab/baseline-vm"
+      - name: Verify offline package upgrade, rollback and re-upgrade in the disposable image
+        run: |
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_TEMP bash tools/phosh-update/lab-image.sh candidate "$RUNNER_TEMP/phosh-lab/miix.img" "$RUNNER_TEMP/phosh-lab" "$RUNNER_TEMP/phosh-build/repo" "$RUNNER_TEMP/ota/performance/TabletOS-Shell_0.6.15_all.deb"
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/phosh-lab"
+      - name: Candidate IA32 QEMU - require Phosh 0.59, responsive Wayland and real framebuffer
+        run: |
+          python3 tools/TabletOS-VirtualLab.py "$RUNNER_TEMP/phosh-lab/miix.img" --offline --firmware-source installed --expect "$(cat "$RUNNER_TEMP/phosh-lab/kernel.txt")" --work-dir "$RUNNER_TEMP" --headless --cpu-model Westmere --vga std --require-gui --seconds 840 --after-boot 30 --output "$RUNNER_TEMP/phosh-lab/candidate-vm"
+          grep -q '^TABLETOS_PHOSH_059_RUNNING' "$RUNNER_TEMP/phosh-lab/candidate-vm/serial.log"
+          test -s "$RUNNER_TEMP/phosh-lab/transaction-pass.txt"
+      - name: Produce RC bundle only after both VM gates
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import os, hashlib, json, shutil
+          root=Path(os.environ['RUNNER_TEMP'])/'phosh-lab'; bundle=root/'bundle'
+          with (bundle/'manifest.json').open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
+          (bundle/'VM-PASSED.json').write_text(json.dumps({'result':'PASS','target':'0.59.0-1+tabletos13.1','manifest_sha256':digest,'commit':os.environ['GITHUB_SHA'],'run_id':os.environ['GITHUB_RUN_ID']},indent=2)+'\n')
+          shutil.copyfile('tools/phosh-update/README.md',bundle/'README.md')
+          shutil.copyfile(root/'base-image.json',bundle/'base-image.json')
+          PY
+      - name: Downloadable RC (manual only, never auto-selected by OTA)
+        uses: actions/upload-artifact@v4
+        with:
+          name: TabletOS-Phosh-070-RC
+          path: ${{ runner.temp }}/phosh-lab/bundle/
+          if-no-files-found: error
+          retention-days: 14
+      - name: QEMU screenshots, reports and transaction evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phosh-070-vm-diagnostics
+          path: |
+            ${{ runner.temp }}/phosh-lab/baseline-vm/
+            ${{ runner.temp }}/phosh-lab/candidate-vm/
+            ${{ runner.temp }}/phosh-lab/transaction-pass.txt
+            ${{ runner.temp }}/phosh-lab/boot.*
+            ${{ runner.temp }}/phosh-lab/base-image.json
+          if-no-files-found: warn
+          retention-days: 7

@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Portable transaction safety tests plus real DEB inspection on Linux."""
+import importlib.util
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+HERE=Path(__file__).resolve().parent
+spec=importlib.util.spec_from_file_location('phosh_update',HERE/'phosh-update.py')
+U=importlib.util.module_from_spec(spec);spec.loader.exec_module(U)
+
+class Policy(unittest.TestCase):
+    def test_allowed_runtime(self):
+        for n in ('phosh','phoc','phosh-common','libgmobile0','libdrm2','libpixman-1-0','libwayland-server0','libdisplay-info3'):
+            self.assertTrue(U.allowed(n),n)
+    def test_protect_core(self):
+        for n in ('linux-image-amd64','libc6','libglib2.0-0t64','systemd','libsystemd0','udev','libudev1','firmware-realtek','grub-efi-ia32','refind','efibootmgr','tabletos-shell','squeekboard','phosh-mobile-settings','network-manager','libdrm-dev','libphosh-0.45-dev','../phosh','phosh:arm64'):
+            self.assertFalse(U.allowed(n),n)
+    def test_parse_forward(self):
+        self.assertEqual(U.plan_ops('Inst phosh [0.46.0-3] (0.59.0-1+tabletos13.1 local [amd64])\nInst libdisplay-info3:amd64 (0.3.0-1+tabletos13.1 local [amd64])\nConf phosh'),{'phosh':('0.46.0-3',U.TARGET),'libdisplay-info3':(None,'0.3.0-1+tabletos13.1')})
+    def test_forward_removals_rejected(self):
+        for plan in ('Remv phosh [0.46.0-3]','Purg phoc [0.46.0-1]'):
+            with self.assertRaises(RuntimeError): U.plan_ops(plan)
+    def test_core_install_rejected(self):
+        for n in ('libc6','systemd','libglib2.0-0t64','linux-image-amd64','phosh-mobile-settings'):
+            with self.assertRaises(RuntimeError):U.plan_ops(f'Inst {n} [1] (2 Debian [amd64])')
+    def test_duplicate_rejected(self):
+        with self.assertRaises(RuntimeError):U.plan_ops('Inst phosh [1] (2)\nInst phosh (2)')
+    def test_unparseable_or_foreign(self):
+        for line in ('Inst phosh unexpected','Inst phosh:arm64 [1] (2)','Remv phosh'):
+            with self.assertRaises((ValueError,RuntimeError)):U.plan_ops(line,True)
+    def test_exact_plan(self):
+        expected={'phosh':('0.46',U.TARGET)}
+        U.compare(expected,expected)
+        for plan in ({},{'phosh':('0.46','0.59')},{**expected,'libdrm2':('1','2')}):
+            with self.assertRaises(RuntimeError):U.compare(plan,expected)
+    def test_rollback_only_exact_allowed_removal(self):
+        self.assertEqual(U.plan_ops('Inst phosh [0.59] (0.46)\nRemv libdisplay-info3 [0.3]',True),{'phosh':('0.59','0.46'),'libdisplay-info3':('0.3',None)})
+        with self.assertRaises(RuntimeError):U.plan_ops('Remv libc6 [2.41]',True)
+    def test_baseline_mismatch(self):
+        expected={'phosh':('0.46','0.59')}
+        with patch.object(U,'installed',return_value={'phosh':'0.46'}):U.current_matches(expected)
+        with patch.object(U,'installed',return_value={'phosh':'0.46.1'}):
+            with self.assertRaises(RuntimeError):U.current_matches(expected)
+    def test_apt_offline_args(self):
+        data={'packages':[{'name':'phosh','old':'0.46','new':{'file':'phosh_new.deb'},'backup':{'file':'phosh_old.deb'}},{'name':'libdisplay-info3','old':None,'new':{'file':'libdisplay-info3.deb'},'backup':None}]}
+        fwd=U.apt_args(Path('/tmp/bundle'),data)
+        self.assertIn('--no-download',fwd);self.assertIn('--no-remove',fwd);self.assertNotIn('--allow-downgrades',fwd)
+        back=U.apt_args(Path('/tmp/bundle'),data,True)
+        self.assertIn('--no-download',back);self.assertIn('--allow-downgrades',back);self.assertIn('libdisplay-info3-',back)
+        self.assertNotIn('--allow-unauthenticated',back)
+    def test_no_testing_binary_source(self):
+        s=(HERE/'build-backports.sh').read_text();self.assertIn('Types: deb-src\nURIs: https://deb.debian.org/debian\nSuites: forky sid',s)
+        self.assertNotIn('Types: deb\nURIs: https://deb.debian.org/debian\nSuites: forky',s)
+        self.assertIn('phosh 0.59.0-1',(HERE/'sources.txt').read_text());self.assertIn('phoc 0.59.0-1',(HERE/'sources.txt').read_text())
+    def test_no_boot_writes_in_installer(self):
+        s=(HERE/'phosh-update.py').read_text()
+        for n in ('mkfs.','grub-install','efibootmgr','update-initramfs','apt-get dist-upgrade','apt-get autoremove'):
+            self.assertNotIn(n,s)
+    def test_lab_only_regular_image(self):
+        s=(HERE/'lab-image.sh').read_text();self.assertIn('[[ -f $image && ! -L $2',s);self.assertIn('losetup --find --show --partscan "$image"',s)
+        self.assertIn('cmp "$out/boot.before" "$out/boot.after"',s)
+
+class Bundle(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.p=Path(self.tmp.name)
+        (self.p/'new').mkdir();(self.p/'old').mkdir();self.entries=[];self.fake={}
+        for n in ('phosh','phoc'):
+            new=self.item('new',n,U.TARGET);old=self.item('old',n,'0.46.0-1')
+            self.entries.append({'name':n,'old':old['version'],'new':new,'backup':old})
+        self.data={'schema':1,'channel':'phosh-070-rc','target':U.TARGET,'packages':self.entries}
+        self.save()
+        self.patcher=patch.object(U,'deb_fields',side_effect=lambda p:self.fake[str(p)]);self.patcher.start();self.addCleanup(self.patcher.stop)
+    def item(self,sub,n,v):
+        file=n+'_'+v+'_amd64.deb';p=self.p/sub/file;p.write_bytes((n+v).encode());self.fake[str(p)]=(n,v,'amd64')
+        return {'file':file,'name':n,'version':v,'arch':'amd64','size':p.stat().st_size,'sha256':U.sha(p)}
+    def save(self,mark=True):
+        p=self.p/'manifest.json';p.write_text(json.dumps(self.data))
+        if mark:(self.p/'VM-PASSED.json').write_text(json.dumps({'result':'PASS','target':U.TARGET,'manifest_sha256':U.sha(p)}))
+    def test_valid(self):
+        _,ops,total=U.read_manifest(self.p);self.assertEqual(set(ops),{'phosh','phoc'});self.assertGreater(total,0)
+    def test_tamper(self):
+        (self.p/'new'/self.entries[0]['new']['file']).write_bytes(b'tampered')
+        with self.assertRaises(ValueError):U.read_manifest(self.p)
+    def test_no_vm_marker(self):
+        (self.p/'VM-PASSED.json').unlink()
+        with self.assertRaises(OSError):U.read_manifest(self.p)
+        U.read_manifest(self.p,False)
+    def test_gate_digest(self):
+        self.data['something']='changed';self.save(False)
+        with self.assertRaises(ValueError):U.read_manifest(self.p)
+    def test_missing_old(self):
+        self.entries[0]['backup']=None;self.save()
+        with self.assertRaises(ValueError):U.read_manifest(self.p)
+    def test_wrong_version(self):
+        self.entries.pop();self.save()
+        with self.assertRaises(ValueError):U.read_manifest(self.p)
+    def test_path_traversal(self):
+        self.entries[0]['new']['file']='../outside.deb';self.save()
+        with self.assertRaises(ValueError):U.read_manifest(self.p)
+    def test_unapproved_pkg(self):
+        self.entries[0]['name']='systemd';self.save()
+        with self.assertRaises(ValueError):U.read_manifest(self.p)
+    def test_duplicate(self):
+        self.entries.append(self.entries[0]);self.save()
+        with self.assertRaises(ValueError):U.read_manifest(self.p)
+    def test_symlink(self):
+        p=self.p/'new'/self.entries[0]['new']['file'];q=self.p/'other';p.rename(q)
+        try:p.symlink_to(q)
+        except OSError:self.skipTest('Filesystem has no symlink support')
+        with self.assertRaises(ValueError):U.read_manifest(self.p)
+
+class RealDeb(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith('linux') and shutil.which('dpkg-deb') and '--portable' not in sys.argv,'Linux DEB tools required')
+    def test_real_deb_inspection_and_essential_rejection(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);tree=p/'tree';(tree/'DEBIAN').mkdir(parents=True)
+            control=tree/'DEBIAN/control';deb=p/'phosh_test_amd64.deb'
+            common='Package: phosh\nVersion: '+U.TARGET+'\nArchitecture: amd64\nMaintainer: Test <test@example.org>\nDescription: fixture only\n'
+            control.write_text(common);subprocess.run(['dpkg-deb','--build',str(tree),str(deb)],check=True,stdout=subprocess.DEVNULL)
+            self.assertEqual(U.metadata(deb)['version'],U.TARGET)
+            control.write_text(common+'Essential: yes\n');subprocess.run(['dpkg-deb','--build',str(tree),str(deb)],check=True,stdout=subprocess.DEVNULL)
+            with self.assertRaises(ValueError):U.metadata(deb)
+
+if __name__=='__main__':
+    if '--portable' in sys.argv:sys.argv.remove('--portable');RealDeb.test_real_deb_inspection_and_essential_rejection=unittest.skip('Portable Termux mode')(RealDeb.test_real_deb_inspection_and_essential_rejection)
+    unittest.main(verbosity=2)
