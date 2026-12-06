@@ -160,6 +160,15 @@ wayland-scanner(){
                     result=subprocess.run(['bash','-c',script,'test',d],capture_output=True,text=True)
                     self.assertEqual(result.returncode==0,success,result.stdout+result.stderr)
                     if success: self.assertIn('PASS: wayland-protocols',result.stdout)
+    def test_rc6_pidfd_compat(self):
+        s=(HERE/'build-backports.sh').read_text()
+        self.assertLess(s.index('verify_pidfd_getpid 2>&1'),s.index('prefetch_sources /input/sources.txt /build /out/logs'))
+        self.assertLess(s.index('python3 /input/patch-wlls.py'),s.index('dpkg-buildpackage -us -uc -b'))
+        self.assertIn('wlls-backport.patch',s)
+        self.assertIn('if [[ $package == phoc ]]; then',s)
+        self.assertIn('cc -std=gnu11 -Wall -Wextra -Werror',s)
+        p=subprocess.run([sys.executable,str(HERE/'patch-wlls.py'),'--self-test'],capture_output=True,text=True)
+        self.assertEqual(p.returncode,0,p.stdout+p.stderr)
     def test_no_testing_binary_source(self):
         s=(HERE/'build-backports.sh').read_text();self.assertIn('Types: deb-src\nURIs: https://deb.debian.org/debian\nSuites: forky sid',s)
         self.assertNotIn('Types: deb\nURIs: https://deb.debian.org/debian\nSuites: forky',s)

@@ -55,6 +55,24 @@ install_xkb_family(){
 }
 # END_AURORA_070_RC4_XKB_COHERENCE
 install_xkb_family "$XKB_VERSION" 2>&1 | tee /out/logs/xkb-family.log
+# AURORA_070_RC6_PIDFD_COMPAT
+# The wlls example in Phoc 0.59 uses Linux >= 6.13 PIDFD_GET_INFO.
+# Trixie's glibc already provides pidfd_getpid (GLIBC_2.39), including
+# older-kernel support. Check the real declaration and link symbol now.
+verify_pidfd_getpid(){ (
+  local tmp
+  tmp=$(mktemp -d) || return 1
+  trap 'rm -rf -- "$tmp"' EXIT
+  cc -std=gnu11 -Wall -Wextra -Werror -x c -o "$tmp/pidfd-probe" - <<'C' || return 1
+#define _GNU_SOURCE
+#include <sys/pidfd.h>
+int main(void) { return pidfd_getpid(-1) == -1 ? 0 : 1; }
+C
+  test -s "$tmp/pidfd-probe" || return 1
+  echo 'PASS: Debian libc pidfd_getpid declaration and link symbol'
+); }
+verify_pidfd_getpid 2>&1 | tee /out/logs/pidfd-api.log
+# END_AURORA_070_RC6_PIDFD_COMPAT
 useradd -m -s /bin/bash builder
 chown builder:builder /build
 # Local, CI-only repository for our rebuilt packages. No such APT source is installed on a tablet.
@@ -155,6 +173,13 @@ build_one(){
   runuser -u builder -- dpkg-source -x "$dsc" "$stage/tree"
   src=$stage/tree; cd "$src"
   [[ $(dpkg-parsechangelog -S Source) == "$package" && $(dpkg-parsechangelog -S Version) == "$version" ]]
+  if [[ $package == phoc ]]; then
+    [[ $version == 0.59.0-1 ]]
+    runuser -u builder -- python3 /input/patch-wlls.py examples/wlls.c >"/out/source/$package/wlls-backport.patch"
+    test -s "/out/source/$package/wlls-backport.patch"
+    cat "/out/source/$package/wlls-backport.patch"
+    echo 'PASS: wlls Trixie compatibility patch, source diff retained'
+  fi
   # The old Debian 13 Evince package has the GTK3 development API under its old name.
   # Only rename the dependency, never alter Meson API checks or library versions.
   if [[ $package == phosh ]] && grep -q '\blibevince-gtk3-dev\b' debian/control && ! apt-cache show libevince-gtk3-dev 2>/dev/null | grep '^Package:' >/dev/null; then
@@ -165,9 +190,13 @@ build_one(){
     apt-cache show libhandy-1-dev | grep '^Package:' >/dev/null
     sed -i 's/\blibhandy-dev\b/libhandy-1-dev/g' debian/control
   fi
-  # dch changes only packaging metadata. Preserve the exact corresponding source plus change diff.
+  # Record packaging changes and the exact wlls backport source diff.
   ver="${version}+tabletos13.1"
-  runuser -u builder -- env DEBFULLNAME="$DEBFULLNAME" DEBEMAIL="$DEBEMAIL" dch --force-distribution --distribution trixie --newversion "$ver" 'Rebuild for TabletOS Debian 13; no upstream feature patches.'
+  local note='Rebuild for TabletOS Debian 13; no upstream feature patches.'
+  if [[ $package == phoc ]]; then
+    note='Rebuild for TabletOS Debian 13; use libc pidfd_getpid in wlls example for older kernel compatibility.'
+  fi
+  runuser -u builder -- env DEBFULLNAME="$DEBFULLNAME" DEBEMAIL="$DEBEMAIL" dch --force-distribution --distribution trixie --newversion "$ver" "$note"
   cp debian/control "/out/source/$package/control.backport"
   cp debian/changelog "/out/source/$package/changelog.backport"
   printf '%s\t%s\t%s\n' "$package" "$version" "$ver" >>/out/source/versions.tsv
@@ -176,6 +205,7 @@ build_one(){
   apt-get -y --no-install-recommends --no-remove build-dep ./
   if [[ $package == phoc || $package == phosh ]]; then
     verify_wayland_protocols
+    verify_pidfd_getpid
   fi
   # Unit tests needing a running seat are not run in Docker; real VM testing is a separate mandatory gate.
   runuser -u builder -- env DEB_BUILD_OPTIONS="$DEB_BUILD_OPTIONS" DEB_BUILD_PROFILES="$DEB_BUILD_PROFILES" dpkg-buildpackage -us -uc -b
