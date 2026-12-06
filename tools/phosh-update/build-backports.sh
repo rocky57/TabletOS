@@ -100,6 +100,49 @@ prefetch_sources(){
 }
 # END_AURORA_070_RC3_SOURCE_PREFLIGHT
 prefetch_sources /input/sources.txt /build /out/logs
+# AURORA_070_RC5_WAYLAND_PROTOCOLS
+# 1.47 lacks the text-input-v3 revision 2 API used by bundled wlroots 0.20.
+# Rebuild the pinned Debian source in Trixie and use the exact resulting package.
+# It contains protocol descriptions, not replacement runtime Wayland libraries.
+WAYLAND_PROTOCOLS_VERSION='1.50-1+tabletos13.1'
+verify_wayland_protocols(){ (
+  local got pcdir xml tmp header token
+  got=$(dpkg-query -W -f='${Version}' wayland-protocols) || return 1
+  if [[ $got != "$WAYLAND_PROTOCOLS_VERSION" ]]; then
+    printf 'Unexpected wayland-protocols package: %s (expected %s)\n' "$got" "$WAYLAND_PROTOCOLS_VERSION" >&2; return 1
+  fi
+  [[ $(pkg-config --modversion wayland-protocols) == 1.50 ]] || { echo 'Wrong wayland-protocols pkg-config version' >&2; return 1; }
+  pcdir=$(pkg-config --variable=pkgdatadir wayland-protocols) || return 1
+  [[ -n $pcdir ]] || return 1
+  xml="$pcdir/unstable/text-input/text-input-unstable-v3.xml"
+  [[ -r $xml ]] || { echo "Missing protocol: $xml" >&2; return 1; }
+  tmp=$(mktemp -d) || return 1
+  trap 'rm -rf -- "$tmp"' EXIT
+  header="$tmp/text-input-unstable-v3-protocol.h"
+  wayland-scanner server-header "$xml" "$header" || return 1
+  for token in \
+      'enum zwp_text_input_v3_action' \
+      'ZWP_TEXT_INPUT_V3_ACTION_NONE' \
+      'ZWP_TEXT_INPUT_V3_ACTION_SUBMIT' \
+      'ZWP_TEXT_INPUT_V3_ERROR_INVALID_ACTION' \
+      'ZWP_TEXT_INPUT_V3_ACTION_SINCE_VERSION' \
+      'ZWP_TEXT_INPUT_V3_LANGUAGE_SINCE_VERSION' \
+      'ZWP_TEXT_INPUT_V3_PREEDIT_HINT_SINCE_VERSION' \
+      'enum zwp_text_input_v3_preedit_hint' \
+      'zwp_text_input_v3_send_action' \
+      'zwp_text_input_v3_send_language' \
+      'zwp_text_input_v3_send_preedit_hint' \
+      '(*show_input_panel)' '(*hide_input_panel)' '(*set_available_actions)'; do
+    grep -Fq "$token" "$header" || { printf 'Missing generated text-input-v3 API: %s\n' "$token" >&2; return 1; }
+  done
+  printf 'PASS: wayland-protocols %s, text-input-v3 revision 2 API (%s)\n' "$got" "$xml"
+); }
+install_wayland_protocols(){
+  apt-get -s --no-install-recommends --no-remove install "wayland-protocols=$WAYLAND_PROTOCOLS_VERSION" || return 1
+  apt-get -y --no-install-recommends --no-remove install "wayland-protocols=$WAYLAND_PROTOCOLS_VERSION" || return 1
+  verify_wayland_protocols || return 1
+}
+# END_AURORA_070_RC5_WAYLAND_PROTOCOLS
 build_one(){
   local package=$1 version=$2 stage dsc src ver f
   stage=/build/$package
@@ -131,6 +174,9 @@ build_one(){
   # The local source tree supplies Build-Depends. APT still sees only stable/backport/local binaries.
   apt-get -s --no-install-recommends --no-remove build-dep ./ | tee "/out/logs/$package-build-deps.txt"
   apt-get -y --no-install-recommends --no-remove build-dep ./
+  if [[ $package == phoc || $package == phosh ]]; then
+    verify_wayland_protocols
+  fi
   # Unit tests needing a running seat are not run in Docker; real VM testing is a separate mandatory gate.
   runuser -u builder -- env DEB_BUILD_OPTIONS="$DEB_BUILD_OPTIONS" DEB_BUILD_PROFILES="$DEB_BUILD_PROFILES" dpkg-buildpackage -us -uc -b
   cd "$stage"
@@ -148,6 +194,9 @@ while read -r pkg ver; do
   [[ $pkg != \#* && -n $pkg ]] || continue
   printf '\n=== Backport %s %s ===\n' "$pkg" "$ver"
   build_one "$pkg" "$ver" 2>&1 | tee "/out/logs/$pkg.log"
+  if [[ $pkg == wayland-protocols ]]; then
+    install_wayland_protocols 2>&1 | tee /out/logs/wayland-protocols-api.log
+  fi
 done </input/sources.txt
 for pkg in phosh phoc; do
   found=0

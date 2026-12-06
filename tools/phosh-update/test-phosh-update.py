@@ -127,6 +127,39 @@ dpkg-query(){
         U.verify_xkb_plan(targets,targets,{})
         for bad in ({},{**ops,'libxkbregistry0':('1.7.0-2','1.7.0-2')},{**ops,'libxkbregistry0':('1.7.0-2',None)}):
             with self.assertRaises(RuntimeError):U.verify_xkb_plan(old,targets,bad)
+    def test_rc5_wayland_protocol_api(self):
+        text=(HERE/'build-backports.sh').read_text()
+        pins=(HERE/'sources.txt').read_text().splitlines()
+        self.assertIn('wayland-protocols 1.50-1',pins)
+        self.assertLess(pins.index('wayland-protocols 1.50-1'),pins.index('phoc 0.59.0-1'))
+        self.assertLess(pins.index('wayland-protocols 1.50-1'),pins.index('phosh 0.59.0-1'))
+        funcs=text.split('# AURORA_070_RC5_WAYLAND_PROTOCOLS\n',1)[1].split('# END_AURORA_070_RC5_WAYLAND_PROTOCOLS',1)[0]
+        # Fake APT and scanner; exercise the real build helper and fail closed.
+        stub=r'''apt-get(){
+  [[ $* == *--no-remove* && $* == *wayland-protocols=1.50-1+tabletos13.1* ]] || return 90
+  if [[ $1 == -s && ${FAIL_SIM:-0} == 1 ]]; then return 91; fi
+  if [[ $1 == -y && ${FAIL_INSTALL:-0} == 1 ]]; then return 92; fi
+  return 0
+}
+dpkg-query(){ if [[ ${BAD_VERSION:-0} == 1 ]]; then printf 1.47; else printf 1.50-1+tabletos13.1; fi; }
+pkg-config(){ if [[ $1 == --modversion ]]; then printf 1.50; else printf '%s' "$FAKE_ROOT"; fi; }
+wayland-scanner(){
+  [[ $1 == server-header && -r $2 ]] || return 93
+  cp "$FAKE_ROOT/header" "$3"
+}
+'''
+        # Build a representative generated header, then remove a required token.
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); xml=root/'unstable/text-input/text-input-unstable-v3.xml'
+            xml.parent.mkdir(parents=True); xml.write_text('<protocol/>')
+            tokens=['enum zwp_text_input_v3_action','ZWP_TEXT_INPUT_V3_ACTION_NONE','ZWP_TEXT_INPUT_V3_ACTION_SUBMIT','ZWP_TEXT_INPUT_V3_ERROR_INVALID_ACTION','ZWP_TEXT_INPUT_V3_ACTION_SINCE_VERSION','ZWP_TEXT_INPUT_V3_LANGUAGE_SINCE_VERSION','ZWP_TEXT_INPUT_V3_PREEDIT_HINT_SINCE_VERSION','enum zwp_text_input_v3_preedit_hint','zwp_text_input_v3_send_action','zwp_text_input_v3_send_language','zwp_text_input_v3_send_preedit_hint','(*show_input_panel)','(*hide_input_panel)','(*set_available_actions)']
+            for opts,success in [('',True),('BAD_VERSION=1;',False),('FAIL_SIM=1;',False),('FAIL_INSTALL=1;',False),('missing',False)]:
+                with self.subTest(opts=opts):
+                    (root/'header').write_text('\n'.join(tokens[:-1] if opts=='missing' else tokens))
+                    script='set -Eeuo pipefail\nFAKE_ROOT=$1\n'+stub+funcs+'\n'+('' if opts=='missing' else opts)+' install_wayland_protocols\n'
+                    result=subprocess.run(['bash','-c',script,'test',d],capture_output=True,text=True)
+                    self.assertEqual(result.returncode==0,success,result.stdout+result.stderr)
+                    if success: self.assertIn('PASS: wayland-protocols',result.stdout)
     def test_no_testing_binary_source(self):
         s=(HERE/'build-backports.sh').read_text();self.assertIn('Types: deb-src\nURIs: https://deb.debian.org/debian\nSuites: forky sid',s)
         self.assertNotIn('Types: deb\nURIs: https://deb.debian.org/debian\nSuites: forky',s)
