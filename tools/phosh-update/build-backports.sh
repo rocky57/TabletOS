@@ -161,6 +161,52 @@ install_wayland_protocols(){
   verify_wayland_protocols || return 1
 }
 # END_AURORA_070_RC5_WAYLAND_PROTOCOLS
+# AURORA_070_RC7_GCR_COMPAT
+# Testing's gir1.2-gcr-3-dev is a virtual package provided by libgcr-3-dev.
+# Trixie has the real development package (including the GIR files), but
+# does not advertise that newer virtual name. Preserve version constraints.
+patch_phosh_gcr_control(){
+  local control=$1
+  [[ -f $control && ! -L $control ]] || return 1
+  apt-cache show libgcr-3-dev | grep -Fx 'Package: libgcr-3-dev' >/dev/null || {
+    echo 'Missing Debian 13 libgcr-3-dev' >&2; return 1;
+  }
+  python3 - "$control" <<'GCRPY'
+import difflib
+from pathlib import Path
+import re
+import sys
+p = Path(sys.argv[1])
+before = p.read_text()
+# Match only a complete Debian package token, including when qualified by :any.
+pattern = r'(?<![A-Za-z0-9+.-])gir1\.2-gcr-3-dev(?![A-Za-z0-9+.-])'
+after, count = re.subn(pattern, 'libgcr-3-dev', before)
+if not count:
+    raise SystemExit('Expected Phosh GCR dependency not found; inspect source')
+p.write_text(after)
+sys.stdout.writelines(difflib.unified_diff(before.splitlines(keepends=True),
+                                         after.splitlines(keepends=True),
+                                         fromfile='a/debian/control',
+                                         tofile='b/debian/control'))
+print(f'PASS: Phosh GCR package alias replaced ({count} exact tokens)')
+GCRPY
+}
+verify_phosh_gcr(){
+  local gir_dir=${1:-/usr/share/gir-1.0} f
+  [[ $(dpkg-query -W -f='${db:Status-Status}' libgcr-3-dev) == installed ]] || {
+    echo 'libgcr-3-dev is not installed' >&2; return 1;
+  }
+  pkg-config --exists gcr-3 || { echo 'Missing gcr-3.pc' >&2; return 1; }
+  for f in Gcr-3.gir GcrUi-3.gir; do
+    [[ -s $gir_dir/$f ]] || { echo "Missing GCR introspection data: $f" >&2; return 1; }
+    dpkg-query -L libgcr-3-dev | grep -Fx "$gir_dir/$f" >/dev/null || {
+      echo "GCR GIR file not owned by libgcr-3-dev: $f" >&2; return 1;
+    }
+  done
+  printf 'PASS: libgcr-3-dev %s, pkg-config gcr-3 %s, Gcr/GcrUi GIR files\n' \
+    "$(dpkg-query -W -f='${Version}' libgcr-3-dev)" "$(pkg-config --modversion gcr-3)"
+}
+# END_AURORA_070_RC7_GCR_COMPAT
 build_one(){
   local package=$1 version=$2 stage dsc src ver f
   stage=/build/$package
@@ -190,11 +236,17 @@ build_one(){
     apt-cache show libhandy-1-dev | grep '^Package:' >/dev/null
     sed -i 's/\blibhandy-dev\b/libhandy-1-dev/g' debian/control
   fi
+  if [[ $package == phosh ]]; then
+    [[ $version == 0.59.0-1 ]]
+    patch_phosh_gcr_control debian/control 2>&1 | tee /out/logs/phosh-gcr-control.log
+  fi
   # Record packaging changes and the exact wlls backport source diff.
   ver="${version}+tabletos13.1"
   local note='Rebuild for TabletOS Debian 13; no upstream feature patches.'
   if [[ $package == phoc ]]; then
     note='Rebuild for TabletOS Debian 13; use libc pidfd_getpid in wlls example for older kernel compatibility.'
+  elif [[ $package == phosh ]]; then
+    note='Rebuild for TabletOS Debian 13; use real libgcr-3-dev package name for GCR GIR development files.'
   fi
   runuser -u builder -- env DEBFULLNAME="$DEBFULLNAME" DEBEMAIL="$DEBEMAIL" dch --force-distribution --distribution trixie --newversion "$ver" "$note"
   cp debian/control "/out/source/$package/control.backport"
@@ -203,6 +255,9 @@ build_one(){
   # The local source tree supplies Build-Depends. APT still sees only stable/backport/local binaries.
   apt-get -s --no-install-recommends --no-remove build-dep ./ | tee "/out/logs/$package-build-deps.txt"
   apt-get -y --no-install-recommends --no-remove build-dep ./
+  if [[ $package == phosh ]]; then
+    verify_phosh_gcr 2>&1 | tee /out/logs/phosh-gcr-api.log
+  fi
   if [[ $package == phoc || $package == phosh ]]; then
     verify_wayland_protocols
     verify_pidfd_getpid

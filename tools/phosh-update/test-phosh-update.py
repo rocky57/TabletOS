@@ -169,6 +169,67 @@ wayland-scanner(){
         self.assertIn('cc -std=gnu11 -Wall -Wextra -Werror',s)
         p=subprocess.run([sys.executable,str(HERE/'patch-wlls.py'),'--self-test'],capture_output=True,text=True)
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+    def test_rc7_gcr_alias_exact_and_version_preserved(self):
+        text=(HERE/'build-backports.sh').read_text()
+        funcs=text.split('# AURORA_070_RC7_GCR_COMPAT\n',1)[1].split('# END_AURORA_070_RC7_GCR_COMPAT',1)[0]
+        stub=r'''apt-cache(){
+  [[ $* == 'show libgcr-3-dev' ]] || return 90
+  if [[ ${MISSING_PACKAGE:-0} == 1 ]]; then return 91; fi
+  printf 'Package: libgcr-3-dev\nVersion: 3.41.2-3\n'
+}
+'''
+        control='Source: phosh\nBuild-Depends: libgtk-3-dev, gir1.2-gcr-3-dev (>= 3.28),\n gir1.2-gcr-3-dev:any, gir1.2-gcr-3-dev-extra\n\nPackage: gir1.2-phosh-0-dev\nDepends: gir1.2-gcr-3-dev, ${misc:Depends}\n'
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'control'
+            for opts,contents,success in [('',control,True),('MISSING_PACKAGE=1;',control,False),('', 'Source: phosh\nBuild-Depends: gir1.2-gcr-3-dev-extra\n',False)]:
+                with self.subTest(opts=opts,success=success):
+                    p.write_text(contents)
+                    script='set -Eeuo pipefail\n'+stub+funcs+'\n'+opts+' patch_phosh_gcr_control "$1"\n'
+                    result=subprocess.run(['bash','-c',script,'test',str(p)],capture_output=True,text=True)
+                    self.assertEqual(result.returncode==0,success,result.stdout+result.stderr)
+                    if success:
+                        self.assertEqual(p.read_text(),control.replace('gir1.2-gcr-3-dev (','libgcr-3-dev (').replace('gir1.2-gcr-3-dev:any','libgcr-3-dev:any').replace('gir1.2-gcr-3-dev,','libgcr-3-dev,'))
+                        self.assertIn('PASS: Phosh GCR package alias replaced (3 exact tokens)',result.stdout)
+                        self.assertIn('--- a/debian/control',result.stdout)
+                    else:self.assertEqual(p.read_text(),contents)
+    def test_rc7_gcr_real_api_gate(self):
+        text=(HERE/'build-backports.sh').read_text()
+        funcs=text.split('# AURORA_070_RC7_GCR_COMPAT\n',1)[1].split('# END_AURORA_070_RC7_GCR_COMPAT',1)[0]
+        stub=r'''dpkg-query(){
+  case "$1" in
+    -W) if [[ $2 == *Status* ]]; then
+          if [[ ${BAD_STATUS:-0} == 1 ]]; then printf 'not-installed'; else printf installed; fi
+        else printf 3.41.2-3; fi;;
+    -L) printf '%s/Gcr-3.gir\n' "$FAKE_ROOT"; [[ ${BAD_OWNER:-0} == 1 ]] || printf '%s/GcrUi-3.gir\n' "$FAKE_ROOT"; return 0;;
+    *) return 90;;
+  esac
+}
+pkg-config(){
+  [[ $2 == gcr-3 ]] || return 91
+  [[ ${BAD_PC:-0} != 1 ]] || return 92
+  if [[ $1 == --modversion ]]; then printf 3.41.2; fi
+  return 0
+}
+'''
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            for opts,success in [('',True),('BAD_STATUS=1;',False),('BAD_PC=1;',False),('BAD_OWNER=1;',False),('missing',False)]:
+                with self.subTest(opts=opts):
+                    (root/'Gcr-3.gir').write_text('<repository/>')
+                    p=root/'GcrUi-3.gir';p.write_text('<repository/>')
+                    if opts=='missing':p.unlink()
+                    script='set -Eeuo pipefail\nFAKE_ROOT=$1\n'+stub+funcs+'\n'+('' if opts=='missing' else opts)+' verify_phosh_gcr "$1"\n'
+                    result=subprocess.run(['bash','-c',script,'test',d],capture_output=True,text=True)
+                    self.assertEqual(result.returncode==0,success,result.stdout+result.stderr)
+                    if success:self.assertIn('PASS: libgcr-3-dev',result.stdout)
+    def test_rc7_only_phosh_dependency_metadata_and_gate_order(self):
+        s=(HERE/'build-backports.sh').read_text()
+        self.assertIn('if [[ $package == phosh ]]; then\n    [[ $version == 0.59.0-1 ]]\n    patch_phosh_gcr_control debian/control',s)
+        self.assertLess(s.index('patch_phosh_gcr_control debian/control'),s.index('apt-get -s --no-install-recommends --no-remove build-dep ./'))
+        self.assertLess(s.index('apt-get -y --no-install-recommends --no-remove build-dep ./'),s.index('verify_phosh_gcr 2>&1'))
+        self.assertLess(s.index('verify_phosh_gcr 2>&1'),s.index('dpkg-buildpackage -us -uc -b'))
+        self.assertIn('AURORA_070_RC6_PIDFD_COMPAT',s)
+        self.assertIn('AURORA_070_RC5_WAYLAND_PROTOCOLS',s)
     def test_no_testing_binary_source(self):
         s=(HERE/'build-backports.sh').read_text();self.assertIn('Types: deb-src\nURIs: https://deb.debian.org/debian\nSuites: forky sid',s)
         self.assertNotIn('Types: deb\nURIs: https://deb.debian.org/debian\nSuites: forky',s)
