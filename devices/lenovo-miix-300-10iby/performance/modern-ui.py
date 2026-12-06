@@ -4,11 +4,12 @@
 MODERN_VERSION = '0.6.6'
 # AURORA_0610_CLEAN_HOME
 # AURORA_0612_MICROSOFT
-MODERN_UI_REVISION = 'aurora-3.6-smart-wake'
+MODERN_UI_REVISION = 'aurora-3.7-wide-gestures'
 # Previous revision: aurora-3.1-tablet-experience
 # id, caption, category, action type, immutable action, background, icon foreground
 MODERN_APPS = (
     ('internet', 'Internet', 'Multimedia', 'web', 'https://www.google.com/', '#147bea', '#ffffff'),
+    ('brave', 'Brave', 'Multimedia', 'brave', None, '#fa632d', '#ffffff'),
     ('youtube', 'AuroraTube', 'Multimedia', 'tube', 'https://www.youtube.com/', '#f5f7fc', '#e51b26'),
     ('netflix', 'Netflix', 'Multimedia', 'web', 'https://www.netflix.com/', '#11131b', '#ef2637'),
     ('max', 'HBO Max', 'Multimedia', 'web', 'https://www.hbomax.com/', '#4032aa', '#ffffff'),
@@ -46,6 +47,7 @@ MODERN_THEMES = {
 }
 # Hand-authored geometric symbols; no external icon downloads or font glyph dependency.
 _MODERN_SHAPES = {
+    'brave': '<path d="M23 27l9-10 16 5 16-5 9 10 5 15-11 24-19 13-19-13-11-24Z" fill="#fff" stroke="none"/><path d="M32 36l8 6-5 6m29-12-8 6 5 6M39 54l9 5 9-5M48 59v9" stroke="#e95523" stroke-width="4"/>',
     'teams': '<circle cx="58" cy="30" r="11" fill="#d9d8ff" stroke="none"/><circle cx="76" cy="37" r="8" fill="#c2c1ff" stroke="none"/><path d="M45 43h28v18q0 15-14 15T45 61Z" fill="#a7a5f5" stroke="none"/><path d="M70 46h13v13q0 11-13 11Z" fill="#c2c1ff" stroke="none"/><rect x="18" y="31" width="40" height="40" rx="8" fill="#4646ad" stroke="none"/><path d="M28 42h20M38 42v19" stroke="#fff" stroke-width="5"/>',
     'onedrive': '<path d="M19 59q-5-13 8-20 1-13 16-14 13-12 28 3 12 0 16 15 11 8 4 21-4 8-17 8H34Q22 72 19 59Z" fill="#e9f4ff" stroke="none"/><path d="M18 57q9-15 24-7 11-16 27-9 13-3 19 13 4 15-12 18H33Q20 72 18 57Z" fill="#78c7ff" stroke="none"/>',
     'internet': '<circle cx="48" cy="48" r="24"/><ellipse cx="48" cy="48" rx="11" ry="24"/><path d="M24 48h48M30 35h36M30 61h36"/>',
@@ -95,6 +97,7 @@ _MODERN_SHAPES.update({
 })
 
 _MODERN_TILE_COLORS = {
+    'brave': ('#ff8b42','#e94224'),
     'teams': ('#9291ef','#4546ae'), 'onedrive': ('#42b5ff','#1459bd'),
     'internet': ('#ffffff','#dce8f9'), 'files': ('#fcfdff','#d7e6fb'),
     'youtube': ('#ffffff','#e3e9f5'), 'netflix': ('#242a35','#090b12'),
@@ -308,7 +311,7 @@ def modern_app_list(window):
     d.set_default_size(620, 480); d.add_button('Zamknij', Gtk.ResponseType.CLOSE)
     scroll = Gtk.ScrolledWindow(); scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
     box = Gtk.ListBox(); box.set_selection_mode(Gtk.SelectionMode.NONE)
-    for key in ('teams','onedrive'):
+    for key in ('teams','onedrive','brave'):
         b=Gtk.Button(label=MODERN_BY_ID[key][1]); b.set_size_request(-1,46)
         def open_ms(_b, k=key):
             d.response(Gtk.ResponseType.CLOSE)
@@ -344,6 +347,7 @@ def modern_launch(window, app_id):
     elif kind == 'about': about(window)
     elif kind == 'onedrive': modern_onedrive_dialog(window)
     elif kind == 'tube': modern_tube_dialog(window)
+    elif kind == 'brave': modern_try_brave(window)
     elif kind == 'web':
         try:
             cmd = modern_browser_command(value, shutil.which)
@@ -483,7 +487,7 @@ def modern_screen_policy(width, height):
 
 def modern_shell_version():
     try: return Path('/usr/share/tabletos/shell-version').read_text().strip()
-    except OSError: return '0.6.13'
+    except OSError: return '0.6.14'
 
 
 # AURORA_0611_NAVIGATION: no visible navigation bars, no raw input capture.
@@ -587,6 +591,20 @@ def modern_focus_home(window):
     window.present()
 
 
+# AURORA_0614_WIDE_EDGE: adapt to the actual logical monitor geometry.
+def modern_bottom_zone(width,height):
+    # Portrait preserves the known working 220 x 22 logical pixel target.
+    if width<=0 or height<=0:return None
+    if width>height:return (max(28,width//10),36,True)
+    return (max(0,(width-220)//2),22,False)
+
+
+def modern_system_swipe(direction,dx,dy,landscape=False):
+    if direction=='menu':
+        return dy<=(-42 if landscape else -55) and abs(dy)>=(1.25 if landscape else 1.5)*abs(dx)
+    return direction=='back' and dx<=-55 and abs(dx)>=1.5*abs(dy)
+
+
 def modern_start_system_gestures(window, local_navigation):
     """Opt-in single-output Wayland layer surfaces, no root or /dev/input access.
 
@@ -601,8 +619,20 @@ def modern_start_system_gestures(window, local_navigation):
     bus=Gio.bus_get_sync(Gio.BusType.SESSION,None)
     surfaces=[]; dead=[False]; unlocked=[False]; busy=[False]; epoch=[0]; checking=[False]
     timers=[]; screen=window.get_screen()
+    geometry_handlers=[];bottom=[None]; bottom_policy=[None]
+    def update_bottom_geometry():
+        if bottom[0] is None or display.get_n_monitors()!=1:return
+        monitor=display.get_monitor(0)
+        if monitor is None:return
+        rect=monitor.get_geometry();policy=modern_bottom_zone(rect.width,rect.height)
+        if policy is None or policy==bottom_policy[0]:return
+        margin,height,_landscape=policy;surface,area=bottom[0]
+        Layer.set_margin(surface,Layer.Edge.LEFT,margin);Layer.set_margin(surface,Layer.Edge.RIGHT,margin)
+        area.set_size_request(1,height);surface.set_size_request(1,height);surface.resize(1,1)
+        bottom_policy[0]=policy
     def show_if_safe():
         visible=not dead[0] and unlocked[0] and display.get_n_monitors()==1
+        if visible:update_bottom_geometry()
         for surface in surfaces:
             if visible:surface.show_all()
             else:surface.hide()
@@ -674,12 +704,14 @@ def modern_start_system_gestures(window, local_navigation):
         Layer.set_keyboard_mode(surface,Layer.KeyboardMode.NONE)
         Layer.set_namespace(surface,'tabletos-gesture')
         if direction=='menu':
-            Layer.set_anchor(surface,Layer.Edge.BOTTOM,True);surface.set_default_size(220,22)
+            for edge in (Layer.Edge.BOTTOM,Layer.Edge.LEFT,Layer.Edge.RIGHT):Layer.set_anchor(surface,edge,True)
+            surface.set_default_size(1,22)
         else:
             for edge in (Layer.Edge.RIGHT,Layer.Edge.TOP,Layer.Edge.BOTTOM):Layer.set_anchor(surface,edge,True)
             Layer.set_margin(surface,Layer.Edge.TOP,72);Layer.set_margin(surface,Layer.Edge.BOTTOM,70);surface.set_default_size(22,120)
-        area=Gtk.DrawingArea();area.set_size_request(220,22) if direction=='menu' else area.set_size_request(22,1)
+        area=Gtk.DrawingArea();area.set_size_request(1,22) if direction=='menu' else area.set_size_request(22,1)
         area.add_events(Gdk.EventMask.TOUCH_MASK);surface.add(area)
+        if direction=='menu':bottom[0]=(surface,area);update_bottom_geometry()
         state={'start':0.,'source':0,'valid':False,'y':0.}
         def draw(w,cr):
             cr.set_operator(cairo.OPERATOR_SOURCE);cr.set_source_rgba(0,0,0,0);cr.paint();cr.set_operator(cairo.OPERATOR_OVER)
@@ -688,7 +720,7 @@ def modern_start_system_gestures(window, local_navigation):
             cr.set_source_rgba(.75,.88,1.,a);cr.set_line_width(2.5);cr.set_line_cap(cairo.LINE_CAP_ROUND)
             width,height=w.get_allocated_width(),w.get_allocated_height()
             if direction=='menu':
-                x=width/2;y=height-6-9*t;cr.move_to(x-7,y);cr.line_to(x,y-5);cr.line_to(x+7,y)
+                x=max(12,min(width-12,state.get('x',width/2)));y=height-6-9*t;cr.move_to(x-7,y);cr.line_to(x,y-5);cr.line_to(x+7,y)
             else:
                 x=width-5-8*t;y=max(12,min(height-12,state['y']));cr.move_to(x,y-7);cr.line_to(x-5,y);cr.line_to(x,y+7)
             cr.stroke();return False
@@ -702,9 +734,9 @@ def modern_start_system_gestures(window, local_navigation):
                 area.queue_draw();return True
             state['source']=GLib.timeout_add(16,tick);area.queue_draw()
         drag=Gtk.GestureDrag.new(area);drag.set_touch_only(True);drag.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-        def begin(_g,_x,y):state['valid']=False;state['y']=y
+        def begin(_g,x,y):state['valid']=False;state['y']=y;state['x']=x
         def update(g,dx,dy):
-            good=(dy<=-55 and abs(dy)>=1.5*abs(dx)) if direction=='menu' else (dx<=-55 and abs(dx)>=1.5*abs(dy))
+            good=modern_system_swipe(direction,dx,dy,bool(bottom_policy[0] and bottom_policy[0][2]))
             if good:state['valid']=True;g.set_state(Gtk.EventSequenceState.CLAIMED)
         def end(g,dx,dy):
             update(g,dx,dy)
@@ -719,10 +751,12 @@ def modern_start_system_gestures(window, local_navigation):
         if dead[0]:return
         dead[0]=True;unlocked[0]=False
         bus.signal_unsubscribe(subscription)
+        for handler in geometry_handlers:screen.disconnect(handler)
         for timer in timers:GLib.source_remove(timer)
         for surface in surfaces:surface.destroy()
     try:
         surface_for('menu');surface_for('back')
+        geometry_handlers.extend([screen.connect('size-changed',lambda *_:show_if_safe()),screen.connect('monitors-changed',lambda *_:show_if_safe())])
         timers.append(GLib.timeout_add_seconds(2,check_lock));check_lock()
     except Exception:
         stop();raise
@@ -832,6 +866,58 @@ def modern_camera_frame(node):
 
 
 # AURORA_0613_WAKE_UI: preferences only; Mode Manager performs all actions.
+# AURORA_0614_LOCKSCREEN_DIAGNOSTICS: read-only; do not fight Phosh lock policy.
+def modern_phosh_rotation_support(version):
+    import re
+    match=re.match(r'^(?:\d+:)?(\d+)\.(\d+)\.(\d+)(?:[-+.]|$)',version.strip())
+    if match is None:return None
+    return tuple(map(int,match.groups())) >= (0,56,0)
+
+
+def modern_rotation_report():
+    lines=[]
+    ok,version=modern_short_command(['/usr/bin/dpkg-query','-W','-f=${Version}','phosh'])
+    supported=modern_phosh_rotation_support(version) if ok else None
+    lines.append('Phosh: '+(version if ok else 'nieznana wersja'))
+    if supported is False:lines.append('Starsza wersja Phosh: znane ograniczenie rotacji ekranu blokady.')
+    elif supported is True:lines.append('Wersja zawiera obsluge rotacji blokady na tabletach; wymaga poprawnego wykrycia sprzetu.')
+    else:lines.append('Obsluga rotacji blokady: niepotwierdzona.')
+    for name,args in (
+        ('Blokada obrotu',['/usr/bin/gsettings','get','org.gnome.settings-daemon.peripherals.touchscreen','orientation-lock']),
+        ('Akcelerometr',['/usr/bin/busctl','--system','--auto-start=no','get-property','net.hadess.SensorProxy','/net/hadess/SensorProxy','net.hadess.SensorProxy','HasAccelerometer']),
+        ('Orientacja',['/usr/bin/busctl','--system','--auto-start=no','get-property','net.hadess.SensorProxy','/net/hadess/SensorProxy','net.hadess.SensorProxy','AccelerometerOrientation']),
+        ('Wyjscia Wayland',['/usr/bin/wlr-randr'])):
+        ok,value=modern_short_command(args)
+        lines.append(name+': '+(value[:2500] if ok else 'niedostepne'))
+    return '\n'.join(lines)
+
+
+def modern_rotation_dialog(window):
+    import threading
+    d=Gtk.Dialog(title='Orientacja ekranu blokady',transient_for=window,flags=0)
+    d.set_default_size(520,420);d.add_button('Zamknij',Gtk.ResponseType.CLOSE)
+    body=d.get_content_area();body.set_border_width(12);body.set_spacing(8)
+    info=Gtk.Label(label='Raport tylko do odczytu. Nie zmieniamy PIN-u, Phosh ani ustawien obrotu.',wrap=True,xalign=0)
+    body.pack_start(info,False,False,0)
+    status=Gtk.TextView();status.set_editable(False);status.set_cursor_visible(False);status.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+    status.get_buffer().set_text('Sprawdzanie...')
+    scroll=Gtk.ScrolledWindow();scroll.add(status);body.pack_start(scroll,True,True,0)
+    copy=Gtk.Button(label='Kopiuj raport');copy.set_sensitive(False);body.pack_start(copy,False,False,0)
+    alive=[True];report=['']
+    def work():
+        text=modern_rotation_report()
+        def done():
+            if alive[0]:
+                report[0]=text;status.get_buffer().set_text(text);copy.set_sensitive(True)
+            return False
+        GLib.idle_add(done)
+    copy.connect('clicked',lambda *_:Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(report[0],-1))
+    d.connect('destroy',lambda *_:alive.__setitem__(0,False))
+    d.modern_edge=modern_install_edge_drag(d,lambda action:modern_dialog_navigation(d,action))
+    threading.Thread(target=work,daemon=True).start()
+    d.show_all();d.run();d.destroy()
+
+
 def modern_smart_wake_dialog(window):
     import json, tempfile, time
     prefs_file=modern_pref_path().with_name('smart-wake.json')
@@ -880,6 +966,7 @@ def modern_smart_wake_dialog(window):
     refresh();timer=GLib.timeout_add_seconds(2,refresh)
     d.connect('destroy',lambda *_:GLib.source_remove(timer))
     copy=Gtk.Button(label='Kopiuj diagnostykę');copy.connect('clicked',lambda *_:Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(status.get_text(),-1));body.pack_start(copy,False,False,0)
+    rotation_diag=Gtk.Button(label='Orientacja ekranu blokady - diagnostyka');rotation_diag.connect('clicked',lambda *_:modern_rotation_dialog(d));body.pack_start(rotation_diag,False,False,0)
     d.modern_edge=modern_install_edge_drag(d,lambda action:modern_dialog_navigation(d,action))
     d.show_all();d.run();d.destroy()
 
@@ -942,75 +1029,208 @@ def modern_tube_entries(data):
     return result
 
 
+# AURORA_0614_TUBE_PLAYBACK: bounded resolution, explicit runtime, local diagnostics.
+def modern_tube_version_ok(version):
+    import re
+    match=re.match(r'^(\d{4})\.(\d{1,2})\.(\d{1,2})(?:\D|$)',version.strip())
+    return bool(match and tuple(map(int,match.groups())) >= (2025,11,12))
+
+
+def modern_tube_format(quality):
+    # Bay Trail handles H.264 better than VP9/AV1. Separate video + audio
+    # is common on YouTube. Keep every fallback bounded to avoid 4K playback.
+    if quality not in (480,720):raise ValueError('Unsupported quality')
+    return (f'bv[height<={quality}][vcodec^=avc1]+ba[acodec^=mp4a]/'
+            f'b[height<={quality}][vcodec^=avc1]/'
+            'bv[height<=480][vcodec^=avc1]+ba/'
+            'b[height<=480]/bv[height<=480]+ba')
+
+
+def modern_tube_player_args(mpv,tool,qjs,video,quality=720):
+    import re
+    if not re.fullmatch(r'[A-Za-z0-9_-]{11}',video):raise ValueError('Invalid YouTube video ID')
+    if not all((mpv,tool,qjs)):raise ValueError('Missing playback dependencies')
+    # Fixed Debian paths only. Never pass user configuration or browser cookies.
+    if any(c in str(p) for p in (tool,qjs) for c in (',','\n','\r','=')):
+        raise ValueError('Unsupported executable path')
+    return [mpv,'--no-config','--no-input-terminal','--msg-level=all=warn',
+            '--hwdec=auto-safe','--force-window=yes','--ytdl=yes',
+            '--script-opts=ytdl_hook-ytdl_path='+str(tool),
+            '--ytdl-raw-options=ignore-config=,js-runtimes=quickjs:'+str(qjs)+',remote-components=ejs:github,socket-timeout=12,retries=1',
+            '--ytdl-format='+modern_tube_format(quality),'--','https://www.youtube.com/watch?v='+video]
+
+
+def modern_tube_error(text):
+    import re
+    # Keep useful messages; redact URLs (which may contain signed stream tokens).
+    text=re.sub(r'https?://\S+','[URL]',str(text),flags=re.I)
+    text=re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]','',text)
+    return ''.join(c for c in text if c in '\n\t' or ord(c)>=32)[-2400:].strip()
+
+
+def modern_tube_thumb_url(video):
+    import re
+    if not re.fullmatch(r'[A-Za-z0-9_-]{11}',video):raise ValueError('Invalid YouTube video ID')
+    return 'https://i.ytimg.com/vi/'+video+'/default.jpg'
+
+
+def modern_tube_thumbnail(video):
+    import urllib.request,urllib.parse
+    try:
+        with urllib.request.urlopen(modern_tube_thumb_url(video),timeout=4) as response:
+            u=urllib.parse.urlsplit(response.geturl())
+            if u.scheme!='https' or u.hostname!='i.ytimg.com':return None
+            if response.headers.get_content_type()!='image/jpeg':return None
+            data=response.read(98305)
+        return data if 0<len(data)<=98304 else None
+    except (OSError,ValueError):return None
+
+
 def modern_tube_dialog(window):
-    # On-demand experiment: no daemon, Electron, Android or download cache.
     import threading
-    d=Gtk.Dialog(title='AuroraTube (test)',transient_for=window,flags=0)
-    d.set_default_size(580,460); d.add_button('Zamknij',Gtk.ResponseType.CLOSE)
-    box=d.get_content_area(); box.set_spacing(8); box.set_border_width(10)
-    query=Gtk.SearchEntry(); query.set_placeholder_text('Szukaj filmu na YouTube')
-    go=Gtk.Button(label='Szukaj'); row=modern_box(False,6); row.pack_start(query,True,True,0); row.pack_end(go,False,False,0); box.pack_start(row,False,False,0)
-    status=Gtk.Label(label='Eksperymentalny odtwarzacz MPV, do 720p.',xalign=0,wrap=True); box.pack_start(status,False,False,0)
-    browser=Gtk.Button(label='YouTube w przegladarce')
+    from concurrent.futures import ThreadPoolExecutor
+    from gi.repository import GdkPixbuf, Pango
+    d=Gtk.Dialog(title='AuroraTube',transient_for=window,flags=0)
+    d.set_default_size(580,460);d.add_button('Zamknij',Gtk.ResponseType.CLOSE)
+    box=d.get_content_area();box.set_spacing(8);box.set_border_width(10)
+    query=Gtk.SearchEntry();query.set_placeholder_text('Szukaj filmu na YouTube');query.set_width_chars(12)
+    go=Gtk.Button(label='Szukaj');row=modern_box(False,6);row.pack_start(query,True,True,0);row.pack_end(go,False,False,0);box.pack_start(row,False,False,0)
+    quality=Gtk.ComboBoxText();quality.append('720','Auto / max 720p');quality.append('480','Max 480p');quality.set_active_id('720')
+    box.pack_start(quality,False,False,0)
+    status=Gtk.Label(label='MPV: H.264, do 720p. EJS z projektu yt-dlp jest pobierany przy odtwarzaniu, gdy potrzeba.',xalign=0,wrap=True);status.set_max_width_chars(50);box.pack_start(status,False,False,0)
+    buttons=modern_box(False,6)
+    install=Gtk.Button(label='Napraw silnik');buttons.pack_start(install,True,True,0)
+    browser=Gtk.Button(label='YouTube w WWW');buttons.pack_start(browser,True,True,0)
+    copy=Gtk.Button(label='Kopiuj log');copy.set_sensitive(False);buttons.pack_start(copy,True,True,0);box.pack_start(buttons,False,False,0)
+    scroll=Gtk.ScrolledWindow();scroll.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC)
+    results=Gtk.ListBox();results.set_selection_mode(Gtk.SelectionMode.NONE);scroll.add(results);box.pack_start(scroll,True,True,0)
+    alive=[True];busy=[False];playing=[False];generation=[0];last_video=[None];last_error=['']
+    def message(text,details=''):
+        if not alive[0]:return
+        status.set_text(text);last_error[0]=modern_tube_error(details);copy.set_sensitive(bool(last_error[0]))
+    copy.connect('clicked',lambda *_:Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(last_error[0],-1))
+    def update_engine(*_):
+        try:
+            if shutil.which('kgx'):subprocess.Popen(['kgx','-e','/usr/bin/tabletos-update-terminal tube-deps'])
+            elif shutil.which('x-terminal-emulator'):subprocess.Popen(['x-terminal-emulator','-e','/usr/bin/tabletos-update-terminal','tube-deps'])
+            else:message('Brak terminala. Uzyj Centrum aktualizacji > Napraw AuroraTube.')
+        except OSError as err:message('Nie mozna uruchomic instalatora.',str(err))
+    install.connect('clicked',update_engine)
     def web_youtube(*_):
         try:
-            cmd=modern_browser_command('https://www.youtube.com/',shutil.which)
+            url='https://www.youtube.com/watch?v='+last_video[0] if last_video[0] else 'https://www.youtube.com/'
+            cmd=modern_browser_command(url,shutil.which)
             if not cmd:raise RuntimeError('Brak przegladarki')
             subprocess.Popen(cmd);d.response(Gtk.ResponseType.CLOSE)
-        except (OSError,ValueError,RuntimeError) as err:status.set_text(str(err)[:180])
-    browser.connect('clicked',web_youtube);box.pack_start(browser,False,False,0)
-    if not shutil.which('yt-dlp'):
-        status.set_text('Aby uzyc lekkiego odtwarzacza: Aktualizacje > AuroraTube: opcjonalny yt-dlp.')
-    scroll=Gtk.ScrolledWindow(); scroll.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC)
-    results=Gtk.ListBox(); results.set_selection_mode(Gtk.SelectionMode.NONE); scroll.add(results); box.pack_start(scroll,True,True,0)
-    alive=[True]; busy=[False]
+        except (OSError,ValueError,RuntimeError) as err:message('Nie mozna otworzyc YouTube.',str(err))
+    browser.connect('clicked',web_youtube)
+    if not shutil.which('yt-dlp') or not shutil.which('qjs'):
+        message('Aby uruchomic MPV: Napraw silnik (yt-dlp + QuickJS).')
     def play(_b,video):
-        mpv=shutil.which('mpv')
-        if not mpv: status.set_text('Brak MPV. Uzyj zwyklego YouTube.'); return
-        args=[mpv,'--hwdec=auto-safe','--force-window=yes','--ytdl=yes','--ytdl-format=best[height<=720][vcodec^=avc1]/best[height<=720]','--','https://www.youtube.com/watch?v='+video]
-        try:
-            proc=Gio.Subprocess.new(args,Gio.SubprocessFlags.NONE)
-            def completed(p,r):
-                try: p.wait_check_finish(r)
-                except GLib.Error:
-                    if alive[0]: status.set_text('MPV nie odtworzyl filmu. Uzyj zwyklego YouTube.')
-            proc.wait_check_async(None,completed)
-        except (OSError,GLib.Error) as err: status.set_text(str(err)[:180])
+        if playing[0]:return
+        last_video[0]=video
+        mpv,tool,qjs=(shutil.which(n) for n in ('mpv','yt-dlp','qjs'))
+        if not all((mpv,tool,qjs)):
+            message('Brak MPV, yt-dlp lub QuickJS. Wybierz Napraw silnik.');return
+        chosen=int(quality.get_active_id() or '720');playing[0]=True
+        message('Uruchamianie MPV, maks. '+str(chosen)+'p...')
+        def worker():
+            detail='';hint='Odtwarzanie zakonczone.'
+            try:
+                version=subprocess.run([tool,'--version'],capture_output=True,text=True,timeout=12,check=True).stdout.strip()
+                if not modern_tube_version_ok(version):
+                    raise RuntimeError('Nieaktualny yt-dlp '+version+'; wybierz Napraw silnik.')
+                args=modern_tube_player_args(mpv,tool,qjs,video,chosen)
+                with subprocess.Popen(args,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT) as proc:
+                    tail=b''
+                    while True:
+                        chunk=proc.stdout.read(4096)
+                        if not chunk:break
+                        tail=(tail+chunk)[-8192:]
+                    rc=proc.wait()
+                if rc:
+                    hint='MPV nie odtworzyl filmu (kod '+str(rc)+'). Sprobuj 480p, Napraw silnik lub YouTube w WWW.'
+                    detail='yt-dlp '+version+'; MPV exit '+str(rc)+'\n'+tail.decode('utf-8','replace')
+            except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as exc:
+                hint='Nie mozna uruchomic odtwarzania. Wybierz Napraw silnik lub YouTube w WWW.';detail=str(exc)
+            def done():
+                playing[0]=False;message(hint,detail);return False
+            GLib.idle_add(done)
+        threading.Thread(target=worker,daemon=True).start()
     def search(*_):
         q=query.get_text().strip()[:200]
-        if not q or busy[0]: return
+        if not q or busy[0]:return
         tool=shutil.which('yt-dlp')
-        if not tool:
-            status.set_text('Zainstaluj opcjonalny pakiet w Aktualizacje > AuroraTube.'); return
-        busy[0]=True; go.set_sensitive(False); status.set_text('Wyszukiwanie...')
+        if not tool:message('Najpierw wybierz Napraw silnik.');return
+        busy[0]=True;go.set_sensitive(False);generation[0]+=1;token=generation[0];message('Wyszukiwanie...')
         def worker():
             try:
                 r=subprocess.run([tool,'--ignore-config','--flat-playlist','--dump-single-json','--playlist-end','12','--socket-timeout','8','--retries','1','--','ytsearch12:'+q],capture_output=True,text=True,timeout=45,check=True)
-                if len(r.stdout)>4*1024*1024: raise ValueError('Za duza odpowiedz')
-                entries=modern_tube_entries(json.loads(r.stdout)); error=''
+                if len(r.stdout)>4*1024*1024:raise ValueError('Za duza odpowiedz')
+                entries=modern_tube_entries(json.loads(r.stdout));error='';detail=''
             except (OSError,ValueError,subprocess.SubprocessError) as exc:
-                entries=[]; error='Wyszukiwanie niedostepne. YouTube mogl zmienic API lub blokowac yt-dlp.'
+                entries=[];error='Wyszukiwanie niedostepne. Sprawdz siec lub Napraw silnik.';detail=getattr(exc,'stderr',None) or str(exc)
             def done():
-                if not alive[0]: return False
-                busy[0]=False; go.set_sensitive(True)
-                for child in results.get_children(): results.remove(child)
+                if not alive[0] or generation[0]!=token:return False
+                busy[0]=False;go.set_sensitive(True)
+                for child in results.get_children():results.remove(child)
+                images=[]
                 for vid,title in entries:
-                    b=Gtk.Button(); label=Gtk.Label(label=title,xalign=0,wrap=True); b.add(label); b.set_size_request(-1,46); b.connect('clicked',play,vid); results.add(b)
-                results.show_all(); status.set_text(error or ('Wyniki: '+str(len(entries)))); return False
+                    b=Gtk.Button();line=modern_box(False,8)
+                    image=Gtk.Image.new_from_icon_name('video-x-generic-symbolic',Gtk.IconSize.DIALOG);image.set_size_request(96,72)
+                    label=Gtk.Label(label=title,xalign=0,wrap=True);label.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR);label.set_max_width_chars(32)
+                    line.pack_start(image,False,False,0);line.pack_start(label,True,True,0);b.add(line);b.set_size_request(-1,76);b.connect('clicked',play,vid);results.add(b);images.append((vid,image))
+                results.show_all();message(error or ('Wyniki: '+str(len(entries))),detail)
+                if images:
+                    def thumbnails():
+                        def one(item):
+                            vid,image=item
+                            if not alive[0] or generation[0]!=token:return
+                            data=modern_tube_thumbnail(vid)
+                            if not data:return
+                            def apply():
+                                if alive[0] and generation[0]==token:
+                                    try:
+                                        loader=GdkPixbuf.PixbufLoader.new_with_type('jpeg');loader.set_size(96,72);loader.write(data);loader.close();image.set_from_pixbuf(loader.get_pixbuf())
+                                    except GLib.Error:pass
+                                return False
+                            GLib.idle_add(apply)
+                        with ThreadPoolExecutor(max_workers=2) as pool:list(pool.map(one,images))
+                    threading.Thread(target=thumbnails,daemon=True).start()
+                return False
             GLib.idle_add(done)
         threading.Thread(target=worker,daemon=True).start()
-    query.connect('activate',search); go.connect('clicked',search)
+    query.connect('activate',search);go.connect('clicked',search)
     d.connect('destroy',lambda *_:alive.__setitem__(0,False))
     d.modern_edge=modern_install_edge_drag(d,lambda action:modern_dialog_navigation(d,action))
-    d.show_all(); d.run(); d.destroy()
+    d.show_all()
+    if '--home' in sys.argv:d.maximize()
+    d.run();d.destroy()
+
+
+# AURORA_0614_BRAVE_UI: launch the native browser, or ask before opening the installer.
+def modern_brave_command(which,wayland=False):
+    browser=which('brave-browser') or which('brave-browser-stable')
+    if not browser:return None
+    return [browser]+(['--ozone-platform=wayland'] if wayland else [])+['--disable-background-mode','https://www.google.com/']
 
 
 def modern_try_brave(window):
-    browser=shutil.which('brave-browser') or shutil.which('brave-browser-stable')
-    if not browser:
-        modern_error(window,'Brave nie jest zainstalowana. Nie instalujemy drugiego Chromium automatycznie (malo miejsca).'); return
-    try: subprocess.Popen([browser,'https://www.google.com/'])
-    except OSError as err: modern_error(window,str(err))
+    cmd=modern_brave_command(shutil.which,bool(os.environ.get('WAYLAND_DISPLAY')))
+    if cmd:
+        try:subprocess.Popen(cmd)
+        except OSError as err:modern_error(window,str(err))
+        return
+    d=Gtk.MessageDialog(transient_for=window,flags=0,message_type=Gtk.MessageType.INFO,buttons=Gtk.ButtonsType.NONE,text='Brave nie jest jeszcze zainstalowana.')
+    d.format_secondary_text('Opcjonalna przegladarka z oficjalnego repozytorium Brave. Instalator pokaze plan APT i poprosi o potwierdzenie. Chromium i Firefox pozostana zainstalowane.')
+    d.add_button('Anuluj',Gtk.ResponseType.CANCEL);d.add_button('Zainstaluj Brave',Gtk.ResponseType.OK)
+    response=d.run();d.destroy()
+    if response!=Gtk.ResponseType.OK:return
+    try:
+        if shutil.which('kgx'):subprocess.Popen(['kgx','-e','/usr/bin/tabletos-update-terminal brave-install'])
+        elif shutil.which('x-terminal-emulator'):subprocess.Popen(['x-terminal-emulator','-e','/usr/bin/tabletos-update-terminal','brave-install'])
+        else:modern_error(window,'Brak terminala. Uzyj sudo tabletos-update brave-install.')
+    except OSError as err:modern_error(window,str(err))
 
 
 def create_modern_window():
@@ -1093,11 +1313,11 @@ def create_modern_window():
     classic_diag=Gtk.Button(label='Klasyczna diagnostyka');classic_diag.connect('clicked',lambda *_:(pop.popdown(),diagnostics(window)));options.pack_start(classic_diag,False,False,0)
     wake_settings=Gtk.Button(label='Inteligentne wybudzanie');wake_settings.connect('clicked',lambda *_:(pop.popdown(),modern_smart_wake_dialog(window)));options.pack_start(wake_settings,False,False,0)
     camera=Gtk.Button(label='Kamera i mikrofon - diagnostyka');camera.connect('clicked',lambda *_:(pop.popdown(),modern_camera_dialog(window)));options.pack_start(camera,False,False,0)
-    tube_button=Gtk.Button(label='AuroraTube (test)'); tube_button.connect('clicked',lambda *_:(pop.popdown(),modern_tube_dialog(window))); options.pack_start(tube_button,False,False,0)
+    tube_button=Gtk.Button(label='AuroraTube'); tube_button.connect('clicked',lambda *_:(pop.popdown(),modern_tube_dialog(window))); options.pack_start(tube_button,False,False,0)
     system_gestures=Gtk.CheckButton(label='Gesty systemowe (beta)')
     system_gestures.set_tooltip_text('Niewidoczne strefy dotyku Wayland. Wylacz, jesli koliduja z aplikacjami. Wymaga pakietow z Aktualizacji i jednego ekranu.')
     if home: options.pack_start(system_gestures,False,False,0)
-    brave_button=Gtk.Button(label='Wyprobuj Brave'); brave_button.connect('clicked',lambda *_:(pop.popdown(),modern_try_brave(window))); options.pack_start(brave_button,False,False,0)
+    brave_button=Gtk.Button(label='Brave: otworz / zainstaluj'); brave_button.connect('clicked',lambda *_:(pop.popdown(),modern_try_brave(window))); options.pack_start(brave_button,False,False,0)
     full = Gtk.ToggleButton(label='Pełny ekran'); options.pack_start(full, False, False, 0)
     chooser = Gtk.ComboBoxText()
     for key, data in MODERN_THEMES.items(): chooser.append(key, data[0])
@@ -1252,7 +1472,7 @@ def create_modern_window():
         value, bar = metrics[key]; value.set_text(text); bar.set_fraction(fraction)
     def refresh():
         now = datetime.datetime.now(); clock.set_text(now.strftime('%H:%M')); date.set_text(modern_date_label(now))
-        mem, battery = system_status(); status.set_text('Obraz '+modern_image_version()+' · OTA '+modern_shell_version()+' · Aurora 3.6')
+        mem, battery = system_status(); status.set_text('Obraz '+modern_image_version()+' · OTA '+modern_shell_version()+' · Aurora 3.7')
         current_mode=modern_mode_state()
         if current_mode:
             requested=current_mode.get('requested','auto');effective=current_mode.get('effective','unknown')
@@ -1401,7 +1621,7 @@ def modern_smoke(window):
     try:
         grid, dock, chooser, cache, search, category, css_errors, rings = window.modern_widgets
         assert window.get_mapped() and window.get_allocated_width() > 500
-        assert len(grid.get_children()) == 26 and len(dock.get_children()) == 10
+        assert len(grid.get_children()) == 27 and len(dock.get_children()) == 10
         # Verify the real mapped GTK tree, not only the pure geometry helper.
         def descendants(widget):
             yield widget
@@ -1416,7 +1636,7 @@ def modern_smoke(window):
         assert MODERN_BY_ID['youtube'][1:4]==('AuroraTube','Multimedia','tube')
         assert MODERN_BY_ID['teams'][2:4]==('Microsoft','web')
         assert MODERN_BY_ID['onedrive'][2:4]==('Microsoft','onedrive')
-        assert len(cache) == 36 and all(p.get_width() > 0 and p.get_height() > 0 for p in cache.values())
+        assert len(cache) == 37 and all(p.get_width() > 0 and p.get_height() > 0 for p in cache.values())
         assert set(rings) == {'cpu','ram','zram'} and all(x[0].get_pixbuf() is not None for x in rings.values())
         metrics=window.modern_layout()
         if '--portrait-test' not in sys.argv:
@@ -1438,8 +1658,8 @@ def modern_smoke(window):
         search.set_text('Netflix'); grid.invalidate_filter()
         assert sum(c.get_child_visible() for c in grid.get_children()) == 1
         search.set_text(''); grid.invalidate_filter()
-        assert sum(c.get_child_visible() for c in grid.get_children()) == 26
-        print('PASS: Modern GTK window, 26 apps, 10 dock icons, three live rings, all themes and search')
+        assert sum(c.get_child_visible() for c in grid.get_children()) == 27
+        print('PASS: Modern GTK window, 27 apps, 10 dock icons, three live rings, all themes and search')
         _MODERN_SMOKE_STATUS = 0
     except Exception as err:
         print('FAIL: Modern GTK smoke test:', repr(err), file=sys.stderr)

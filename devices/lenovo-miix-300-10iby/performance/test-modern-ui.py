@@ -17,8 +17,9 @@ UI=load('modern-ui'); PREP=load('prepare-ci')
 class ModernUI(unittest.TestCase):
     def test_catalogue_complete_and_unique(self):
         # AURORA_0612_CATALOGUE_TEST
-        self.assertEqual(len(UI.MODERN_APPS),26)
-        self.assertEqual(len(UI.MODERN_BY_ID),26)
+        # AURORA_0614_CATALOGUE
+        self.assertEqual(len(UI.MODERN_APPS),27)
+        self.assertEqual(len(UI.MODERN_BY_ID),27)
         self.assertEqual(len(UI.MODERN_DOCK),10)
         self.assertEqual(len(set(UI.MODERN_DOCK)),10)
         self.assertEqual(set(UI._MODERN_SHAPES),set(UI.MODERN_BY_ID)|{'apps'})

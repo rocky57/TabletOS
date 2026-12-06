@@ -32,7 +32,7 @@ class Experience(unittest.TestCase):
             self.assertIn('modern_install_edge_drag',calls)
             self.assertNotIn('modern_nav_button',calls)
         self.assertEqual(len(UI.MODERN_DOCK),10)
-        self.assertEqual(len(UI.MODERN_APPS),26)
+        self.assertEqual(len(UI.MODERN_APPS),27)
     def test_0610_channel(self):
         tag='ota-performance-v0.6.10'
         names=('TabletOS-Shell_0.6.10_all.deb','SHA256SUMS')
@@ -44,7 +44,7 @@ class Experience(unittest.TestCase):
     def test_auroratube_is_visible(self):
         self.assertEqual(UI.MODERN_BY_ID['youtube'][1:4],('AuroraTube','Multimedia','tube'))
         self.assertIn('youtube',UI.MODERN_DOCK)
-        self.assertEqual(len(UI.MODERN_APPS),26)
+        self.assertEqual(len(UI.MODERN_APPS),27)
     def test_gesture_priority(self):
         a=UI.modern_gesture_choice
         self.assertEqual(a('menu',True),'home')
@@ -102,6 +102,96 @@ class Experience(unittest.TestCase):
         self.assertEqual(OTA.choose_release([release],'0.6.12',True)['version'],'0.6.13')
         self.assertIsNone(OTA.choose_release([release],'0.6.12',False))
         self.assertIsNone(OTA.choose_release([release],'0.6.13',True))
+    # AURORA_0614_REGRESSION
+    def test_wide_landscape_edge(self):
+        self.assertEqual(UI.modern_bottom_zone(1280,800),(128,36,True))
+        self.assertEqual(UI.modern_bottom_zone(800,1280),(290,22,False))
+        self.assertIsNone(UI.modern_bottom_zone(0,800))
+        self.assertTrue(UI.modern_system_swipe('menu',12,-45,True))
+        self.assertFalse(UI.modern_system_swipe('menu',12,-45,False))
+        self.assertTrue(UI.modern_system_swipe('menu',8,-60,False))
+        for dx,dy in [(90,-45),(0,60),(5,-10),(50,-40)]:self.assertFalse(UI.modern_system_swipe('menu',dx,dy,True))
+        self.assertTrue(UI.modern_system_swipe('back',-70,5,True))
+        self.assertFalse(UI.modern_system_swipe('back',-45,5,True))
+    def test_brave_launcher(self):
+        self.assertEqual(UI.MODERN_BY_ID['brave'][1:4],('Brave','Multimedia','brave'))
+        self.assertIsNone(UI.modern_brave_command(lambda _:None,True))
+        argv=UI.modern_brave_command(lambda n:'/usr/bin/brave-browser' if n=='brave-browser' else None,True)
+        self.assertIn('--ozone-platform=wayland',argv);self.assertNotIn('--no-sandbox',argv)
+        self.assertEqual(UI.modern_brave_command(lambda n:'/usr/bin/brave-browser-stable' if n=='brave-browser-stable' else None)[0],'/usr/bin/brave-browser-stable')
+    def test_brave_plan(self):
+        self.assertEqual(len(OTA.brave_plan('Inst brave-browser (1.2 stable [amd64])')),1)
+        for plan in ('Remv chromium [1]','Inst linux-image-amd64 (2 Debian [amd64])','Inst libc6 [1] (2 Debian [amd64])'):
+            with self.assertRaises(RuntimeError):OTA.brave_plan(plan)
+    def test_brave_config_no_overwrite(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p=pathlib.Path(d)/'sources';self.assertFalse(OTA.brave_check_file(p,b'valid'))
+            OTA.brave_new_file(p,b'valid');self.assertTrue(OTA.brave_check_file(p,b'valid'))
+            with self.assertRaises(RuntimeError):OTA.brave_check_file(p,b'other')
+            with self.assertRaises(FileExistsError):OTA.brave_new_file(p,b'other')
+            self.assertEqual(p.read_bytes(),b'valid')
+            q=p.with_name('link');q.symlink_to(p)
+            with self.assertRaises(RuntimeError):OTA.brave_check_file(q,b'valid')
+    def test_brave_config_without_hardlinks(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, patch.object(OTA.os,'link',None,create=True):
+            p=pathlib.Path(d)/'sources'
+            OTA.brave_new_file(p,b'valid')
+            self.assertEqual(p.read_bytes(),b'valid')
+            self.assertEqual(p.stat().st_mode & 0o777,0o644)
+            with self.assertRaises(FileExistsError):OTA.brave_new_file(p,b'other')
+            self.assertEqual(p.read_bytes(),b'valid')
+            q=p.with_name('link');q.symlink_to(p)
+            with self.assertRaises(FileExistsError):OTA.brave_new_file(q,b'other')
+            self.assertTrue(q.is_symlink());self.assertEqual(p.read_bytes(),b'valid')
+            r=p.with_name('failed')
+            with patch.object(OTA.os,'fsync',side_effect=OSError('simulated write failure')):
+                with self.assertRaises(OSError):OTA.brave_new_file(r,b'partial')
+            self.assertFalse(r.exists())
+    def test_phosh_rotation_version(self):
+        for version in ('0.46.0-3+deb13u1','0.55.0-1'):
+            self.assertIs(UI.modern_phosh_rotation_support(version),False)
+        for version in ('0.56.0-1','1:0.59.0-1+b1','1.0.0'):
+            self.assertIs(UI.modern_phosh_rotation_support(version),True)
+        for version in ('','unknown','0.56~rc1-1'):
+            self.assertIsNone(UI.modern_phosh_rotation_support(version))
+    def test_rotation_diagnostics_is_readonly(self):
+        with patch.object(UI,'modern_short_command',return_value=(True,'0.46.0-3')) as cmd:
+            self.assertIn('Starsza wersja Phosh',UI.modern_rotation_report())
+            self.assertEqual(len(cmd.call_args_list),5)
+            self.assertFalse(any('set' in c.args[0] or '--transform' in c.args[0] for c in cmd.call_args_list))
+    def test_tube_video_formats_and_runtime(self):
+        self.assertFalse(UI.modern_tube_version_ok('2025.04.30'))
+        self.assertTrue(UI.modern_tube_version_ok('2026.11.23'))
+        self.assertFalse(UI.modern_tube_version_ok('unknown'))
+        for quality in (480,720):
+            args=UI.modern_tube_player_args('/usr/bin/mpv','/usr/bin/yt-dlp','/usr/bin/qjs','abcDEF12_-3',quality)
+            self.assertIn('bv[height<='+str(quality)+'][vcodec^=avc1]+ba',UI.modern_tube_format(quality))
+            self.assertIn('--hwdec=auto-safe',args)
+            self.assertTrue(any('js-runtimes=quickjs:/usr/bin/qjs' in x for x in args))
+            self.assertTrue(any('remote-components=ejs:github' in x for x in args))
+            self.assertNotIn('--no-sandbox',args)
+            self.assertEqual(args[-1],'https://www.youtube.com/watch?v=abcDEF12_-3')
+        with self.assertRaises(ValueError):UI.modern_tube_player_args('mpv','yt-dlp','qjs','--invalid')
+        with self.assertRaises(ValueError):UI.modern_tube_format(2160)
+    def test_tube_diagnostics_and_thumbnail_url(self):
+        msg=UI.modern_tube_error('MPV error: https://example.com/v?secret=token')
+        self.assertIn('MPV error:',msg);self.assertNotIn('secret',msg)
+        self.assertLessEqual(len(UI.modern_tube_error('x'*10000)),2400)
+        self.assertEqual(UI.modern_tube_thumb_url('abcDEF12_-3'),'https://i.ytimg.com/vi/abcDEF12_-3/default.jpg')
+        with self.assertRaises(ValueError):UI.modern_tube_thumb_url('../private')
+    def test_tube_backport_plan(self):
+        self.assertEqual(len(OTA.tube_install_plan('Inst yt-dlp [2025.04.30-1] (2026.11.23-1~bpo13+1 Debian [all])')),1)
+        self.assertEqual(len(OTA.tube_install_plan('Inst quickjs (2025.04.26-1 Debian [amd64])')),1)
+        for plan in ('Inst yt-dlp (2025.04.30-1 Debian [all])','Remv chromium [1]','Inst libc6 [1] (2 Debian [amd64])','Inst linux-image-amd64 (2 Debian [amd64])'):
+            with self.assertRaises(RuntimeError):OTA.tube_install_plan(plan)
+    def test_0614_channel(self):
+        tag='ota-performance-v0.6.14';names=('TabletOS-Shell_0.6.14_all.deb','SHA256SUMS')
+        release={'tag_name':tag,'draft':False,'assets':[{'name':n,'state':'uploaded','size':20,'browser_download_url':OTA.asset_url(tag,n)} for n in names]}
+        self.assertEqual(OTA.choose_release([release],'0.6.13',True)['version'],'0.6.14')
+        self.assertIsNone(OTA.choose_release([release],'0.6.13',False))
+        self.assertIsNone(OTA.choose_release([release],'0.6.14',True))
     def test_tube(self):
         self.assertEqual(UI.modern_tube_entries({'entries':[None,{'id':'abcDEF12_-3','title':'Example'},{'id':'--bad','title':'Bad'}]}),[('abcDEF12_-3','Example')])
     def test_wifi_profile_selection(self):

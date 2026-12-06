@@ -369,6 +369,139 @@ def install_feature(action):
     print('OK. W przypadku audio uruchom tablet ponownie.')
 
 
+# AURORA_0614_BRAVE_INSTALL: explicit vendor repository opt-in, no remote shell.
+BRAVE_ORIGIN='brave-browser-apt-release.s3.brave.com'
+BRAVE_KEY=Path('/usr/share/keyrings/brave-browser-archive-keyring.gpg')
+BRAVE_SOURCE=Path('/etc/apt/sources.list.d/brave-browser-release.sources')
+BRAVE_PIN=Path('/etc/apt/preferences.d/tabletos-brave')
+BRAVE_SOURCE_DATA=(f'Types: deb\nURIs: https://{BRAVE_ORIGIN}\nSuites: stable\nComponents: main\nArchitectures: amd64 arm64\nSigned-By: {BRAVE_KEY}\n').encode()
+BRAVE_PIN_DATA=(f'Package: brave-browser brave-keyring\nPin: origin "{BRAVE_ORIGIN}"\nPin-Priority: 700\n\nPackage: *\nPin: origin "{BRAVE_ORIGIN}"\nPin-Priority: -1\n').encode()
+
+
+def brave_plan(plan):
+    actual=operations(plan)
+    for name,old,target in actual:
+        package=name.split(':',1)[0]
+        if protected(name) or (old is not None and package not in ('brave-browser','brave-keyring')):
+            raise RuntimeError('Brave: niedozwolona zmiana pakietu '+name)
+    return actual
+
+
+def brave_check_file(path,expected=None):
+    # Never overwrite an existing administrator file or follow a symlink.
+    if path.is_symlink():raise RuntimeError('Brave: dowiazanie symboliczne '+str(path))
+    if path.exists():
+        if not path.is_file():raise RuntimeError('Brave: nieprawidlowy plik '+str(path))
+        if expected is not None and path.read_bytes().strip()!=expected.strip():
+            raise RuntimeError('Brave: istnieje inna konfiguracja '+str(path)+'; nie nadpisujemy.')
+        return True
+    return False
+
+
+def brave_new_file(path,data):
+    # AURORA_0614_TERMUX_COMPAT: Android Python may omit os.link entirely.
+    # Debian uses atomic publication of a complete file with no replacement.
+    link=getattr(os,'link',None)
+    if callable(link):
+        fd,tmp=tempfile.mkstemp(prefix='.tabletos-brave-',dir=path.parent)
+        try:
+            with os.fdopen(fd,'wb') as f:
+                f.write(data);f.flush();os.fchmod(f.fileno(),0o644);os.fsync(f.fileno())
+            link(tmp,path,follow_symlinks=False)
+        finally:Path(tmp).unlink(missing_ok=True)
+        return
+    # Portable fallback: O_EXCL atomically refuses existing files, including
+    # symlinks. The new file is initially private. Unlike a hard link, the
+    # fallback publishes its name before the full contents have been written.
+    # Only use it when the platform does not expose hard links (e.g. Termux).
+    fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+    try:
+        with os.fdopen(fd,'wb') as f:
+            f.write(data);f.flush();os.fchmod(f.fileno(),0o644);os.fsync(f.fileno())
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
+def brave_install():
+    if not performance_image():raise RuntimeError('Wymagany Miix Performance')
+    dpkg_ready()
+    if command(['/usr/bin/dpkg','--print-architecture'],True).strip()!='amd64':raise RuntimeError('Ta funkcja wymaga systemu amd64.')
+    space=os.statvfs('/')
+    if space.f_bavail*space.f_frsize<1024**3:raise RuntimeError('Brave: potrzeba co najmniej 1 GiB wolnego miejsca.')
+    probe=subprocess.run(['/usr/bin/dpkg-query','-W','-f=${db:Status-Status}','brave-browser'],env=SAFE_ENV,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
+    if probe.returncode==0 and probe.stdout.strip()=='installed':
+        print('Brave jest juz zainstalowana.');return
+    have_key=brave_check_file(BRAVE_KEY)
+    have_source=brave_check_file(BRAVE_SOURCE,BRAVE_SOURCE_DATA)
+    have_pin=brave_check_file(BRAVE_PIN,BRAVE_PIN_DATA)
+    confirm('Dodac oficjalne repozytorium Brave Stable (HTTPS, osobny klucz APT i ograniczenie pakietow)? Konfiguracja pozostanie dla aktualizacji przegladarki.')
+    key=None
+    if not have_key:
+        url=f'https://{BRAVE_ORIGIN}/brave-browser-archive-keyring.gpg'
+        with urllib.request.urlopen(url,timeout=30) as response:
+            final=urllib.parse.urlsplit(response.geturl())
+            if final.scheme!='https' or final.hostname!=BRAVE_ORIGIN:raise RuntimeError('Brave: nieoczekiwane przekierowanie klucza')
+            key=response.read(262145)
+        if not 128<=len(key)<=262144:raise RuntimeError('Brave: nieprawidlowy rozmiar klucza')
+    if key is not None:brave_new_file(BRAVE_KEY,key)
+    if not have_pin:brave_new_file(BRAVE_PIN,BRAVE_PIN_DATA)
+    if not have_source:brave_new_file(BRAVE_SOURCE,BRAVE_SOURCE_DATA)
+    command(['/usr/bin/apt-get','-o','APT::Update::Error-Mode=any','update'])
+    args=['--no-install-recommends','install','brave-browser']
+    plan=apt_simulate(args);actual=brave_plan(plan)
+    if not any(n.split(':',1)[0]=='brave-browser' for n,_,_ in actual):
+        raise RuntimeError('Brave: brak instalacji pakietu w planie APT')
+    print(plan,flush=True)
+    confirm('Zainstalowac powyzsze pakiety? Nie usuwamy Chromium, Firefoksa ani kernela.')
+    if brave_plan(apt_simulate(args))!=actual:raise RuntimeError('Brave: plan APT zmienil sie; przerwano.')
+    command(['/usr/bin/apt-get','--no-remove','-y',*args])
+    command(['/usr/bin/apt-get','clean'])
+    print('OK. Otworz kafelek Brave. Nie trzeba restartowac tabletu.')
+
+
+# AURORA_0614_TUBE_INSTALL: Debian stable + narrowly selected signed backport.
+TUBE_BACKPORT_SOURCE=Path('/etc/apt/sources.list.d/tabletos-tube-backports.sources')
+TUBE_BACKPORT_DATA=b'Types: deb\nURIs: https://deb.debian.org/debian\nSuites: trixie-backports\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n'
+
+
+def tube_install_plan(plan):
+    allowed=FEATURE_PACKAGES['tube-deps'][1]|{'quickjs','qjs','libqjs0','mpv'}
+    actual=feature_plan(plan,allowed)
+    for name,old,target in actual:
+        base=name.split(':',1)[0]
+        if base=='yt-dlp' and '~bpo13+' not in target:
+            raise RuntimeError('AuroraTube: oczekiwano wersji Debian 13 backports.')
+        if old is not None and base not in ('yt-dlp','quickjs','qjs','libqjs0'):
+            raise RuntimeError('AuroraTube: nie aktualizujemy dodatkowego pakietu '+name)
+    return actual
+
+
+def tube_install():
+    if not performance_image():raise RuntimeError('Wymagany Miix Performance')
+    dpkg_ready()
+    command(['/usr/bin/apt-get','-o','APT::Update::Error-Mode=any','update'])
+    policy=command(['/usr/bin/apt-cache','policy','yt-dlp'],True)
+    if 'trixie-backports/' not in policy:
+        if not Path('/usr/share/keyrings/debian-archive-keyring.gpg').is_file():
+            raise RuntimeError('Brak oficjalnego klucza archiwum Debian.')
+        if brave_check_file(TUBE_BACKPORT_SOURCE,TUBE_BACKPORT_DATA):
+            raise RuntimeError('Backports juz skonfigurowane, ale nie ma pakietu yt-dlp.')
+        confirm('Dodac oficjalne Debian trixie-backports? Tylko yt-dlp bedzie wybrany z tej galezi; QuickJS ze stable.')
+        brave_new_file(TUBE_BACKPORT_SOURCE,TUBE_BACKPORT_DATA)
+        command(['/usr/bin/apt-get','-o','APT::Update::Error-Mode=any','update'])
+    args=['--no-install-recommends','install','yt-dlp/trixie-backports','quickjs/trixie','mpv']
+    plan=apt_simulate(args);actual=tube_install_plan(plan)
+    if not actual:
+        print('Silnik AuroraTube jest juz zainstalowany.');return
+    print(plan,flush=True)
+    confirm('Zainstalowac tylko powyzsze pakiety? EJS moze byc pobierany przez yt-dlp z jego oficjalnego projektu przy odtwarzaniu.')
+    if tube_install_plan(apt_simulate(args))!=actual:raise RuntimeError('AuroraTube: plan APT zmienil sie; przerwano.')
+    command(['/usr/bin/apt-get','--no-remove','-y',*args])
+    command(['/usr/bin/apt-get','clean'])
+    print('OK. Otworz ponownie AuroraTube. Restart nie jest potrzebny.')
+
+
 def wifi_active(text):
     candidates=[]
     for line in text.splitlines():
@@ -415,7 +548,7 @@ def wifi_status():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['check', 'apply', 'debian', 'boot-status', 'audio', 'tube-deps', 'wifi-repair', 'wifi-status', 'gesture-deps'])
+    parser.add_argument('action', choices=['check', 'apply', 'debian', 'boot-status', 'audio', 'tube-deps', 'wifi-repair', 'wifi-status', 'gesture-deps', 'brave-install'])
     args = parser.parse_args()
     check_os()
     if args.action == 'check':
@@ -432,7 +565,9 @@ def main():
         raise RuntimeError('Wymagane sudo. Ustaw haslo administratora TabletOS na konsoli tty2 (Ctrl+Alt+F2).')
     with open('/run/lock/tabletos-update.lock', 'a', encoding='utf-8') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if args.action in FEATURE_PACKAGES: install_feature(args.action)
+        if args.action == 'brave-install': brave_install()
+        elif args.action == 'tube-deps': tube_install()
+        elif args.action in FEATURE_PACKAGES: install_feature(args.action)
         elif args.action == 'wifi-repair': wifi_repair()
         elif args.action == 'wifi-status': wifi_status()
         else: (apply_update if args.action == 'apply' else debian_update)()
