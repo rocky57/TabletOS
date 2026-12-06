@@ -40,6 +40,12 @@ class Migration(unittest.TestCase):
         self.assertIsNone(ota.choose_release(rs,'0.6.15',False))
         self.assertIsNone(ota.choose_release(rs,'0.6.16',True))
 
+    def test_localsend_release(self):
+        rs=[release('ota-performance-v0.6.16'),release('ota-performance-v0.6.17')]
+        self.assertEqual(ota.choose_release(rs,'0.6.16',True)['version'],'0.6.17')
+        self.assertIsNone(ota.choose_release(rs,'0.6.16',False))
+        self.assertIsNone(ota.choose_release(rs,'0.6.17',True))
+
     def test_device_eligibility(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d); image=p/'image'; kernel=p/'kernel'; mode=p/'mode'
@@ -64,9 +70,9 @@ class Migration(unittest.TestCase):
 
 # AURORA_0615_REAL_DEB
 def test_packages(folder):
-    package=folder/'performance/TabletOS-Shell_0.6.16_all.deb'
-    ota.validate_deb(package,'0.6.16',True)
-    try: ota.validate_deb(package,'0.6.16',False)
+    package=folder/'performance/TabletOS-Shell_0.6.17_all.deb'
+    ota.validate_deb(package,'0.6.17',True)
+    try: ota.validate_deb(package,'0.6.17',False)
     except ValueError: pass
     else: raise AssertionError('Performance payload accepted as classic')
     with tempfile.TemporaryDirectory() as d:
@@ -88,6 +94,11 @@ def test_packages(folder):
         assert 'AURORA_0614_TUBE_INSTALL' in (dest/'usr/bin/tabletos-update').read_text()
         assert 'AURORA_0615_MAINTENANCE' in (dest/'usr/bin/tabletos-update').read_text()
         assert 'AURORA_0615_MAINTENANCE_UI' in (dest/'usr/bin/tabletos-update-ui').read_text()
+        assert 'AURORA_0617_LOCALSEND' in (dest/'usr/bin/tabletos-update').read_text()
+        assert 'localsend-install' in (dest/'usr/bin/tabletos-update-ui').read_text()
+        assert 'localsend-install' in (dest/'usr/bin/tabletos-update-terminal').read_text()
+        for name in ('tabletos-update','tabletos-update-ui'):
+            p=dest/'usr/bin'/name;compile(p.read_text(),str(p),'exec')
         assert 'AURORA_0615_WIFI_READBACK' in (dest/'usr/bin/tabletos-hardware-report').read_text()
         assert 'AURORA_0611_GESTURE_DEPS' in (dest/'usr/bin/tabletos-update').read_text()
         assert 'def modern_nav_button(' not in launcher.read_text()
@@ -100,7 +111,14 @@ def test_packages(folder):
         assert 'AURORA_0615_LOCK_GUARD' in mode.read_text()
         assert 'AURORA_0616_KEYBOARD_ROTATION' in mode.read_text()
         compile(mode.read_text(),str(mode),'exec')
-    print('PASS: real Performance 0.6.16 DEB, unchanged exact payload profile')
+    generator_path=ROOT/'tools/localsend-ota.py'
+    generator_spec=importlib.util.spec_from_file_location('localsend_generator',generator_path)
+    generator=importlib.util.module_from_spec(generator_spec);generator_spec.loader.exec_module(generator)
+    live=folder/'performance/Install-LocalSend-TabletOS.py'
+    assert live.read_text()==generator.render_live((ROOT/'common/system/install-localsend.py').read_text())
+    import hashlib
+    assert ota.checksum((folder/'performance/SHA256SUMS').read_bytes(),live.name)==hashlib.sha256(live.read_bytes()).hexdigest()
+    print('PASS: real Performance 0.6.17 DEB, unchanged exact payload profile; standalone LocalSend installer verified')
 
 
 if __name__ == '__main__':

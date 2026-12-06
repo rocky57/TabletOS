@@ -6,6 +6,10 @@ on:
       - 'common/tablet-shell/**'
       - 'common/system/tabletos-web'
       - 'common/system/hardware-report.sh'
+      - 'common/system/install-localsend.py'
+      - 'common/system/test-localsend.py'
+      - 'tools/localsend-ota.py'
+      - 'tests/test-localsend-ota.py'
       - 'common/system/apps/**'
       - 'tests/test-ota.py'
       - 'tests/test-aurora-ota.py'
@@ -45,6 +49,8 @@ jobs:
           python3 tests/test-system-v04.py
           python3 tests/test-v051.py
           python3 tests/test-aurora-ota.py
+          python3 common/system/test-localsend.py
+          python3 tests/test-localsend-ota.py
           python3 tests/test-aurora-069.py
           python3 tests/test-smart-wake.py
           python3 tests/test-maintenance-0615.py
@@ -54,7 +60,7 @@ jobs:
         run: |
           xvfb-run -a /usr/bin/python3 common/tablet-shell/tabletos-launcher --smoke-test
           xvfb-run -a /usr/bin/python3 common/tablet-shell/tabletos-update-ui --smoke-test
-      - name: Build Aurora OTA Performance 0.6.16
+      - name: Build Aurora OTA Performance 0.6.17 (LocalSend)
         run: |
           # AURORA_OTA_WORKFLOW_V1
           # AURORA_069_WORKFLOW
@@ -71,6 +77,7 @@ jobs:
             mkdir -p "$RUNNER_TEMP/ota-test-$profile"
             dpkg-deb -x "$RUNNER_TEMP/ota/$profile/"*.deb "$RUNNER_TEMP/ota-test-$profile"
             launcher="$RUNNER_TEMP/ota-test-$profile/usr/bin/tabletos-launcher"
+            xvfb-run -a /usr/bin/python3 "$RUNNER_TEMP/ota-test-$profile/usr/bin/tabletos-update-ui" --smoke-test
             xvfb-run -a -s '-screen 0 1280x800x24' /usr/bin/python3 "$launcher" --smoke-test
             xvfb-run -a /usr/bin/python3 "$launcher" --smoke-test --classic
             xvfb-run -a -s '-screen 0 800x1100x24' /usr/bin/python3 "$launcher" --smoke-test --portrait-test
@@ -114,8 +121,8 @@ jobs:
               fi
               echo 'Existing draft: inspect it before publishing. Never overwrite assets.'; return 1
             fi
-            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "TabletOS OTA $v ($profile)" --notes 'Aurora userspace update. No raw image, kernel or EFI changes. The Performance release requires the 0.6.7 bridge and Miix Performance 0.6.6 image. SHA256 integrity checks; no independent signature.'
-            gh release upload "$tag" "$folder/TabletOS-Shell_${v}_all.deb" "$folder/SHA256SUMS" --repo "$GITHUB_REPOSITORY"
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "TabletOS OTA $v ($profile)" --notes 'Aurora userspace update. No raw image, kernel or EFI changes. The Performance release requires the 0.6.7 bridge and Miix Performance 0.6.6 image. SHA256 integrity checks; no independent signature. LocalSend install action (user confirmation required); a standalone pinned installer for existing Trixie/Forky Miix images is also included.'
+            gh release upload "$tag" "$folder/TabletOS-Shell_${v}_all.deb" "$folder/SHA256SUMS" "$folder/Install-LocalSend-TabletOS.py" --repo "$GITHUB_REPOSITORY"
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
           }
-          publish performance 0.6.16 ota-performance-v0.6.16
+          publish performance 0.6.17 ota-performance-v0.6.17

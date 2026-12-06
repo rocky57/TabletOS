@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build legacy-compatible OTA bridge and a separate Miix Performance update."""
 import argparse
+import hashlib
 import importlib.util
 import pathlib
 import shutil
@@ -10,7 +11,7 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PERF = pathlib.Path('devices/lenovo-miix-300-10iby/performance')
 BRIDGE = '0.6.7'
-PERFORMANCE = '0.6.16'
+PERFORMANCE = '0.6.17'
 # AURORA_0615_PACKAGE
 # AURORA_0614_PACKAGE
 # AURORA_0613_PACKAGE
@@ -50,6 +51,7 @@ def build(out):
             raise ValueError('Output already contains files: '+str(out/folder))
     source = ROOT/PERF
     modern = load('prepare_ci', source/'prepare-ci.py')
+    localsend = load('localsend_ota', ROOT/'tools/localsend-ota.py')
     launcher = (ROOT/'common/tablet-shell/tabletos-launcher').read_text()
     for folder, version, profile in (('performance', PERFORMANCE, 'performance'),):
         with tempfile.TemporaryDirectory(prefix='aurora-ota-') as tmp:
@@ -62,7 +64,13 @@ def build(out):
             shell = stage/'common/tablet-shell'
             (shell/'VERSION').write_text(version+'\n')
             (shell/'tabletos-launcher').write_text(prepare_launcher(launcher, modern))
+            # Add the action to the existing OTA payload files, not a new DEB path.
+            live = localsend.prepare(stage)
             subprocess.run(['bash', str(shell/'build.sh'), str(out/folder), profile], check=True)
+            standalone=out/folder/'Install-LocalSend-TabletOS.py'
+            standalone.write_text(live)
+            with (out/folder/'SHA256SUMS').open('a') as f:
+                f.write(hashlib.sha256(standalone.read_bytes()).hexdigest()+'  '+standalone.name+'\n')
     print('Built Performance OTA '+PERFORMANCE+':', out)
 
 
