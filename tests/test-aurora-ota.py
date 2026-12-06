@@ -56,11 +56,11 @@ class Migration(unittest.TestCase):
             self.assertEqual(tar.call_args.args[3],ota.ALLOWED|{ota.PERFORMANCE_PATH})
 
 
-# AURORA_0612_REAL_DEB
+# AURORA_0613_REAL_DEB
 def test_packages(folder):
-    package=folder/'performance/TabletOS-Shell_0.6.12_all.deb'
-    ota.validate_deb(package,'0.6.12',True)
-    try: ota.validate_deb(package,'0.6.12',False)
+    package=folder/'performance/TabletOS-Shell_0.6.13_all.deb'
+    ota.validate_deb(package,'0.6.13',True)
+    try: ota.validate_deb(package,'0.6.13',False)
     except ValueError: pass
     else: raise AssertionError('Performance payload accepted as classic')
     with tempfile.TemporaryDirectory() as d:
@@ -73,6 +73,7 @@ def test_packages(folder):
         assert 'AURORA_0611_NAVIGATION' in launcher.read_text()
         assert 'AURORA_0612_MICROSOFT' in launcher.read_text()
         assert 'AURORA_0612_CAMERA' in launcher.read_text()
+        assert 'AURORA_0613_WAKE_UI' in launcher.read_text()
         assert 'AURORA_0611_GESTURE_DEPS' in (dest/'usr/bin/tabletos-update').read_text()
         assert 'def modern_nav_button(' not in launcher.read_text()
         assert 'def modern_open_gemini(' not in launcher.read_text()
@@ -80,8 +81,9 @@ def test_packages(folder):
         assert 'AURORA_31_BROWSER_RECOVERY' in (dest/'usr/bin/tabletos-web').read_text()
         mode=dest/ota.PERFORMANCE_PATH
         assert 'AURORA_31_DOCK_ORIENTATION' in mode.read_text()
+        assert 'AURORA_0613_SMART_WAKE' in mode.read_text()
         compile(mode.read_text(),str(mode),'exec')
-    print('PASS: real Performance 0.6.12 DEB, unchanged exact payload profile')
+    print('PASS: real Performance 0.6.13 DEB, unchanged exact payload profile')
 
 
 if __name__ == '__main__':

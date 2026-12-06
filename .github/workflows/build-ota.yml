@@ -10,6 +10,7 @@ on:
       - 'tests/test-ota.py'
       - 'tests/test-aurora-ota.py'
       - 'tests/test-aurora-069.py'
+      - 'tests/test-smart-wake.py'
       - 'tools/build-aurora-ota.py'
       - 'devices/lenovo-miix-300-10iby/performance/modern-ui.py'
       - 'devices/lenovo-miix-300-10iby/performance/mode_manager.py'
@@ -44,19 +45,21 @@ jobs:
           python3 tests/test-v051.py
           python3 tests/test-aurora-ota.py
           python3 tests/test-aurora-069.py
+          python3 tests/test-smart-wake.py
           python3 devices/lenovo-miix-300-10iby/performance/test-modern-ui.py
           python3 devices/lenovo-miix-300-10iby/performance/test-tablet-experience.py
       - name: Smoke test both GTK windows
         run: |
           xvfb-run -a /usr/bin/python3 common/tablet-shell/tabletos-launcher --smoke-test
           xvfb-run -a /usr/bin/python3 common/tablet-shell/tabletos-update-ui --smoke-test
-      - name: Build Aurora OTA Performance 0.6.12
+      - name: Build Aurora OTA Performance 0.6.13
         run: |
           # AURORA_OTA_WORKFLOW_V1
           # AURORA_069_WORKFLOW
           # AURORA_0610_WORKFLOW
           # AURORA_0611_WORKFLOW
           # AURORA_0612_WORKFLOW
+          # AURORA_0613_WORKFLOW
           export SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
           python3 tools/build-aurora-ota.py "$RUNNER_TEMP/ota"
           (cd "$RUNNER_TEMP/ota/performance" && sha256sum -c SHA256SUMS)
@@ -112,4 +115,4 @@ jobs:
             gh release upload "$tag" "$folder/TabletOS-Shell_${v}_all.deb" "$folder/SHA256SUMS" --repo "$GITHUB_REPOSITORY"
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
           }
-          publish performance 0.6.12 ota-performance-v0.6.12
+          publish performance 0.6.13 ota-performance-v0.6.13

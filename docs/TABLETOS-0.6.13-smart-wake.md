@@ -1,0 +1,12 @@
+# TabletOS OTA 0.6.13 — Smart Wake (experimental)
+
+For the Miix Performance image (0.6.6) with a compatible OTA updater. The OTA payload allowlist is unchanged. No kernel, EFI, drivers, sleep configuration, or partition changes.
+
+After installing 0.6.13 and rebooting, open Aurora settings → Inteligentne wybudzanie. Both options are off by default. The report shows whether a Linux input device exposes SW_LID and whether the accelerometer is visible. A magnetic cover alone is not proof of a Hall sensor. Test with the physical device; not guaranteed on all Miix revisions.
+
+- **Raise to wake:** uses the existing per-user Mode Manager. With a locked local active session, samples a single IIO accelerometer (read only); falls back to iio-sensor-proxy orientation changes when direct raw data is not accessible. Two consecutive samples with a change of about 27 degrees are required; orientation fallback is less sensitive. Only the single internal output, if off, can be powered on through wlopm. Never unlocks or enters a PIN. On confirmed inactivity, the preview is reblanked after about 12 seconds. If the idle/lock state cannot be verified, do not force blanking. The cooldown is 18 seconds. No wake from CPU suspend or hibernation is claimed; the existing power button and sleep policy are preserved.
+- **Smart Cover:** opt-in. Responds only to transitions of the logind LidClosed property when a device advertises SW_LID. Closing requests Phosh Lock and, if confirmed locked, powers off the internal screen. Opening requests the same guarded preview as above. If hardware events are missing or the system suspends before they are handled, the feature may do nothing. Existing logind behavior takes priority.
+
+No raw input event access, extra permissions, sleep inhibitors, always-on display, or background uploads. Preferences live in the user's TabletOS configuration directory, runtime status in XDG_RUNTIME_DIR. Disable both switches if unwanted wakeups, battery drain, or blanking occur. If no status appears after OTA, restart the tablet and verify that the existing mode-manager autostart is running.
+
+Physical acceptance checks: enable Raise to Wake, lock the tablet, wait for the display to go dark, tilt it, verify the existing lock screen appears and still requires the PIN, then wait or interact with the PIN screen. With a detected lid switch, repeat close/open using the actual case. Test full suspend and resume separately; no sensor wake is expected in deep sleep. Try the power button and disable either option if necessary.

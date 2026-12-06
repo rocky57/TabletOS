@@ -176,6 +176,277 @@ def inspect_mode(context=None, vm=None):
             'external_keyboard':connected,'devices':devices,'vm':vm,'monotonic':time.monotonic()}
 
 
+# AURORA_0613_SMART_WAKE: opt-in policy, no privilege escalation or unlock API.
+WAKE_KEYS = ('raise', 'cover')
+WAKE_SECONDS = 12
+WAKE_COOLDOWN = 18
+
+
+def wake_preferences(path=None):
+    p = config_path().with_name('smart-wake.json') if path is None else Path(path)
+    try:
+        data = json.loads(p.read_text())
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict): data = {}
+    return {k: data.get(k) is True for k in WAKE_KEYS}
+
+
+def lid_switch_present(root='/sys/class/input'):
+    # SW_LID is bit zero of the kernel's switch capability bitmap.
+    # No evdev event reads, no input group, no inference from the keyboard dock.
+    for node in Path(root).glob('input*/capabilities/sw'):
+        try:
+            if int(node.read_text().split()[-1], 16) & 1: return True
+        except (OSError, ValueError, IndexError): pass
+    return False
+
+
+def accelerometer_path(root='/sys/bus/iio/devices'):
+    nodes = [p for p in Path(root).glob('iio:device*')
+             if all((p/('in_accel_'+axis+'_raw')).is_file() for axis in 'xyz')]
+    return nodes[0] if len(nodes) == 1 else None
+
+
+def acceleration_vector(path):
+    # Read only; never change sensor range, buffer or sampling configuration.
+    import math
+    if path is None: return None
+    try:
+        values = tuple(float((path/('in_accel_'+axis+'_raw')).read_text()) for axis in 'xyz')
+        length = math.hypot(*values)
+        if not math.isfinite(length) or length <= 0: return None
+        return tuple(v/length for v in values)
+    except (OSError, ValueError, OverflowError): return None
+
+
+def motion_changed(before, after):
+    if before is None or after is None: return False
+    if isinstance(before, str) or isinstance(after, str):
+        valid = ('normal', 'bottom-up', 'left-up', 'right-up')
+        return before in valid and after in valid and before != after
+    # About 27 degrees of tilt. Two consecutive samples are required below.
+    return sum(a*b for a,b in zip(before, after)) < 0.89
+
+
+class WakeMotion:
+    def __init__(self): self.reset()
+    def reset(self): self.base = None; self.count = 0
+    def feed(self, sample):
+        if sample is None:
+            self.reset(); return False
+        if self.base is None or isinstance(self.base, str) != isinstance(sample, str):
+            self.base = sample; self.count = 0; return False
+        if not motion_changed(self.base, sample):
+            self.count = 0; return False
+        self.count += 1
+        if self.count < 2: return False
+        self.base = sample; self.count = 0; return True
+
+
+def internal_power_output(text):
+    # wlopm lists output name and power mode. Fail closed for any unknown
+    # format or multiple outputs; never operate on '*' or an external monitor.
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if len(lines) != 1: return None
+    m = re.fullmatch(r'((?:DSI|eDP|LVDS)-[0-9]+):?\s+(on|off)', lines[0], re.I)
+    return (m[1], m[2].lower()) if m else None
+
+
+def wake_action_allowed(active, locked, phosh_active, lid_present, lid, output):
+    return (active is True and locked is True and phosh_active is True
+            and (not lid_present or lid is False)
+            and output is not None and output[1] == 'off')
+
+
+def should_reblank(active, locked, phosh_active, output, target, idle_ms, elapsed):
+    return (active is True and locked is True and phosh_active is True
+            and output == (target, 'on') and elapsed >= WAKE_SECONDS
+            and type(idle_ms) is int and idle_ms >= elapsed*1000)
+
+
+class SmartWakeBus:
+    """Existing session/system D-Bus interfaces. Every call has a short timeout."""
+    def __init__(self):
+        from gi.repository import Gio, GLib
+        self.Gio, self.GLib = Gio, GLib
+        self.system = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        self.session = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        self.sensor_claimed = False
+        self.login_path = None
+
+    def call(self, bus, dest, path, interface, method, signature=None, values=()):
+        try:
+            args = self.GLib.Variant(signature, values) if signature else None
+            answer = bus.call_sync(dest, path, interface, method, args, None,
+                                   self.Gio.DBusCallFlags.NO_AUTO_START, 900, None)
+            return answer.unpack()
+        except (self.GLib.Error, ValueError, TypeError): return None
+
+    def property(self, bus, dest, path, interface, name):
+        result = self.call(bus, dest, path, 'org.freedesktop.DBus.Properties', 'Get', '(ss)', (interface,name))
+        return result[0] if result and len(result)==1 else None
+
+    def session_state(self):
+        name='org.freedesktop.login1'; mgr='/org/freedesktop/login1'
+        if self.login_path is None:
+            sid=os.environ.get('XDG_SESSION_ID','')
+            if re.fullmatch(r'[A-Za-z0-9_-]{1,64}',sid):
+                value=self.call(self.system,name,mgr,name+'.Manager','GetSession','(s)',(sid,))
+            else:
+                value=self.call(self.system,name,mgr,name+'.Manager','GetSessionByPID','(u)',(os.getpid(),))
+            if not value: return None,None
+            self.login_path=value[0]
+        value=self.call(self.system,name,self.login_path,'org.freedesktop.DBus.Properties','GetAll','(s)',(name+'.Session',))
+        if not value or not isinstance(value[0],dict):
+            self.login_path=None;return None,None
+        data=value[0]; user=data.get('User')
+        if not user or user[0]!=os.getuid() or data.get('Remote') is not False: return None,None
+        return data.get('Active'),data.get('LockedHint')
+
+    def lid(self):
+        return self.property(self.system,'org.freedesktop.login1','/org/freedesktop/login1','org.freedesktop.login1.Manager','LidClosed')
+
+    def screensaver(self, method):
+        name='org.gnome.ScreenSaver'
+        return self.call(self.session,name,'/org/gnome/ScreenSaver',name,method)
+
+    def locked(self):
+        active, locked=self.session_state()
+        return active,locked,self.screensaver('GetActive') == (True,)
+
+    def idle_ms(self):
+        value=self.call(self.session,'org.gnome.Mutter.IdleMonitor','/org/gnome/Mutter/IdleMonitor/Core','org.gnome.Mutter.IdleMonitor','GetIdletime')
+        return value[0] if value and type(value[0]) is int and value[0]>=0 else None
+
+    def sensor_call(self, method):
+        name='net.hadess.SensorProxy'
+        return self.call(self.system,name,'/net/hadess/SensorProxy',name,method)
+
+    def orientation(self):
+        name='net.hadess.SensorProxy'; path='/net/hadess/SensorProxy'
+        if not self.sensor_claimed:
+            if self.property(self.system,name,path,name,'HasAccelerometer') is not True: return None
+            if self.sensor_call('ClaimAccelerometer') is None: return None
+            self.sensor_claimed=True
+        value=self.property(self.system,name,path,name,'AccelerometerOrientation')
+        if value is None: self.release_sensor()
+        return value if value in ('normal','bottom-up','left-up','right-up') else None
+
+    def release_sensor(self):
+        if self.sensor_claimed:
+            self.sensor_call('ReleaseAccelerometer'); self.sensor_claimed=False
+
+
+def wake_output():
+    rc, text=command(['/usr/bin/wlopm'],timeout=2)
+    return internal_power_output(text) if rc==0 else None
+
+
+def smart_wake_worker(stop):
+    # One low-frequency worker in the already autostarted mode manager. It
+    # never holds a sleep inhibitor or reads raw keyboard/touch events.
+    runtime=runtime_path()
+    if runtime is None: return
+    report=runtime.with_name('tabletos-smart-wake.json')
+    motion=WakeMotion(); backend=None; prev_lid=None; previous_prefs=None
+    last_action='none'; last_wake=-1e9; preview=None; last_report=-1e9
+    sensor=None; lid_present=False; next_scan=0; raw_path=None; lid=None
+    state='disabled'; output=None
+    def publish(now):
+        nonlocal last_report
+        if now-last_report<3:return
+        last_report=now
+        try:
+            atomic_text(report,json.dumps({'monotonic':now,'preferences':prefs,
+                'sensor':sensor,'lid_switch':lid_present,'lid_closed':lid,
+                'state':state,'last_action':last_action,'output':output},ensure_ascii=False)+'\n')
+        except OSError: pass
+    try:
+        while not stop.is_set():
+            now=time.monotonic(); prefs=wake_preferences()
+            if now>=next_scan:
+                raw_path=accelerometer_path(); lid_present=lid_switch_present(); next_scan=now+15
+                if sensor is None and raw_path is not None:sensor='IIO detected'
+            if prefs!=previous_prefs:
+                motion.reset(); prev_lid=None; previous_prefs=prefs
+                if backend:backend.release_sensor()
+            if not any(prefs.values()) and preview is None:
+                state='disabled';lid=None;publish(now);stop.wait(3);continue
+            try:
+                if backend is None:backend=SmartWakeBus()
+                active,locked,phosh=backend.locked()
+                lid=backend.lid() if lid_present else None
+                if active is not True:
+                    motion.reset();prev_lid=None;preview=None;backend.release_sensor()
+                    state='session not verified';publish(now);stop.wait(2);continue
+                if lid_present and type(lid) is not bool:
+                    prev_lid=None;motion.reset();state='lid state unknown';publish(now);stop.wait(2);continue
+                closing=prefs['cover'] and prev_lid is False and lid is True
+                opening=prefs['cover'] and prev_lid is True and lid is False
+                prev_lid=lid
+                if closing:
+                    # Lock only. Existing logind lid/suspend policy remains in charge.
+                    result=backend.screensaver('Lock');last_action='cover lock requested' if result is not None else 'cover lock unavailable'
+                    motion.reset()
+                    active,locked,phosh=backend.locked()
+                    if active is True and locked is True and phosh is True and backend.lid() is True:
+                        output=wake_output()
+                        if output and output[1]=='on':
+                            command(['/usr/bin/wlopm','--off',output[0]],timeout=2)
+                    preview=None
+                if preview is not None:
+                    target,started=preview;elapsed=now-started
+                    if locked is not True or phosh is not True:preview=None
+                    elif elapsed>=WAKE_SECONDS:
+                        output=wake_output(); idle=backend.idle_ms()
+                        if should_reblank(active,locked,phosh,output,target,idle,elapsed):
+                            # Re-read lock state immediately before touching display.
+                            if backend.locked()==(True,True,True):
+                                command(['/usr/bin/wlopm','--off',target],timeout=2)
+                                last_action='preview timeout'
+                        preview=None
+                if locked is not True or phosh is not True or lid is True:
+                    motion.reset();backend.release_sensor()
+                    state='cover closed' if lid is True else 'waiting for locked session'
+                    publish(now);stop.wait(1.5);continue
+                changed=False
+                if prefs['raise'] and preview is None:
+                    vector=acceleration_vector(raw_path)
+                    if vector is not None:
+                        backend.release_sensor();sensor='IIO accelerometer';sample=vector
+                    else:
+                        sample=backend.orientation();sensor='SensorProxy orientation' if sample is not None else 'unavailable or busy'
+                    changed=motion.feed(sample)
+                else:
+                    motion.reset();backend.release_sensor()
+                state='preview' if preview else 'armed (locked)'
+                if (opening or changed) and now-last_wake>=WAKE_COOLDOWN and preview is None:
+                    last_wake=now
+                    output=wake_output();idle=backend.idle_ms()
+                    active,locked,phosh=backend.locked()
+                    fresh_lid=backend.lid() if lid_present else None
+                    # Require an idle monitor for a bounded, noninteractive preview.
+                    if idle is not None and wake_action_allowed(active,locked,phosh,lid_present,fresh_lid,output):
+                        rc,_=command(['/usr/bin/wlopm','--on',output[0]],timeout=2)
+                        if rc==0 and wake_output()==(output[0],'on'):
+                            preview=(output[0],time.monotonic());last_action='cover wake' if opening else 'motion wake';state='preview'
+                        else:last_action='display wake rejected'
+                    else:last_action='wake skipped (screen on, lock, cover or idle state unknown)'
+                publish(now)
+            except Exception as exc:
+                motion.reset();prev_lid=None
+                if backend:
+                    try:backend.release_sensor()
+                    except Exception:pass
+                backend=None;state='unavailable: '+type(exc).__name__;publish(now);stop.wait(3);continue
+            stop.wait(0.7 if prefs['raise'] and locked is True else 1.5)
+    finally:
+        if backend:
+            try:backend.release_sensor()
+            except Exception:pass
+
+
 def watch():
     import pyudev
     from gi.repository import Gio, GLib
@@ -227,7 +498,17 @@ def watch():
     if not vm:
         for seconds in (2,5,10,20):
             GLib.timeout_add_seconds(seconds,lambda: (schedule(),False)[1])
-    update(); GLib.MainLoop().run()
+    update()
+    wake_stop=None;wake_thread=None
+    if not vm and os.environ.get('WAYLAND_DISPLAY'):
+        import threading
+        wake_stop=threading.Event()
+        wake_thread=threading.Thread(target=smart_wake_worker,args=(wake_stop,),daemon=True,name='SmartWake')
+        wake_thread.start()
+    try: GLib.MainLoop().run()
+    finally:
+        if wake_stop is not None:
+            wake_stop.set();wake_thread.join(timeout=3)
 
 
 def main():

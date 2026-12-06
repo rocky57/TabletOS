@@ -95,6 +95,13 @@ class Experience(unittest.TestCase):
         release={'tag_name':tag,'draft':False,'assets':[{'name':n,'state':'uploaded','size':20,'browser_download_url':OTA.asset_url(tag,n)} for n in names]}
         self.assertEqual(OTA.choose_release([release],'0.6.11',True)['version'],'0.6.12')
         self.assertIsNone(OTA.choose_release([release],'0.6.11',False))
+    # AURORA_0613_REGRESSION
+    def test_0613_channel(self):
+        tag='ota-performance-v0.6.13';names=('TabletOS-Shell_0.6.13_all.deb','SHA256SUMS')
+        release={'tag_name':tag,'draft':False,'assets':[{'name':n,'state':'uploaded','size':20,'browser_download_url':OTA.asset_url(tag,n)} for n in names]}
+        self.assertEqual(OTA.choose_release([release],'0.6.12',True)['version'],'0.6.13')
+        self.assertIsNone(OTA.choose_release([release],'0.6.12',False))
+        self.assertIsNone(OTA.choose_release([release],'0.6.13',True))
     def test_tube(self):
         self.assertEqual(UI.modern_tube_entries({'entries':[None,{'id':'abcDEF12_-3','title':'Example'},{'id':'--bad','title':'Bad'}]}),[('abcDEF12_-3','Example')])
     def test_wifi_profile_selection(self):

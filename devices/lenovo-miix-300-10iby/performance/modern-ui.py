@@ -4,7 +4,7 @@
 MODERN_VERSION = '0.6.6'
 # AURORA_0610_CLEAN_HOME
 # AURORA_0612_MICROSOFT
-MODERN_UI_REVISION = 'aurora-3.5-connect'
+MODERN_UI_REVISION = 'aurora-3.6-smart-wake'
 # Previous revision: aurora-3.1-tablet-experience
 # id, caption, category, action type, immutable action, background, icon foreground
 MODERN_APPS = (
@@ -483,7 +483,7 @@ def modern_screen_policy(width, height):
 
 def modern_shell_version():
     try: return Path('/usr/share/tabletos/shell-version').read_text().strip()
-    except OSError: return '0.6.12'
+    except OSError: return '0.6.13'
 
 
 # AURORA_0611_NAVIGATION: no visible navigation bars, no raw input capture.
@@ -831,6 +831,59 @@ def modern_camera_frame(node):
     return modern_camera_command([tool,'--device=/dev/'+node,'--stream-mmap=3','--stream-count=1','--stream-to=/dev/null','--verbose'],10)
 
 
+# AURORA_0613_WAKE_UI: preferences only; Mode Manager performs all actions.
+def modern_smart_wake_dialog(window):
+    import json, tempfile, time
+    prefs_file=modern_pref_path().with_name('smart-wake.json')
+    try:
+        data=json.loads(prefs_file.read_text())
+    except (OSError,ValueError):data={}
+    if not isinstance(data,dict):data={}
+    d=Gtk.Dialog(title='Inteligentne wybudzanie',transient_for=window,flags=0)
+    d.set_default_size(520,440);d.add_button('Zamknij',Gtk.ResponseType.CLOSE)
+    body=d.get_content_area();body.set_spacing(12);body.set_border_width(12)
+    intro=Gtk.Label(label='Eksperymentalne funkcje dla Miix. Nie pomijają PIN-u i nie zapobiegają uśpieniu procesora.',wrap=True,xalign=0)
+    body.pack_start(intro,False,False,0)
+    lift=Gtk.CheckButton(label='Podnieś tablet, aby zobaczyć zegar');lift.set_active(data.get('raise') is True)
+    cover=Gtk.CheckButton(label='Smart Cover: blokuj przy zamknięciu');cover.set_active(data.get('cover') is True)
+    for item in (lift,cover):item.set_size_request(-1,46);body.pack_start(item,False,False,0)
+    note=Gtk.Label(label='Podniesienie: tylko gdy ekran jest wygaszony, a system nie jest uśpiony. Etui: wymagany sprzętowy czujnik SW_LID. Zegar gaśnie po około 12 s bez interakcji, jeśli stan blokady i bezczynności są potwierdzone.',wrap=True,xalign=0)
+    body.pack_start(note,False,False,0)
+    status=Gtk.Label(label='Oczekiwanie na Mode Manager…',wrap=True,xalign=0);status.set_selectable(True);body.pack_start(status,True,True,0)
+    error=Gtk.Label(label='',wrap=True,xalign=0);body.pack_start(error,False,False,0)
+    def save(*_):
+        if '--smoke-test' in sys.argv:return
+        temp=None
+        try:
+            prefs_file.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+            with tempfile.NamedTemporaryFile(mode='w',dir=prefs_file.parent,delete=False) as f:
+                temp=Path(f.name);json.dump({'raise':lift.get_active(),'cover':cover.get_active()},f);f.write('\n')
+            temp.replace(prefs_file);error.set_text('Ustawienia zapisane.')
+        except OSError as exc:error.set_text(str(exc))
+        finally:
+            if temp is not None:temp.unlink(missing_ok=True)
+    lift.connect('toggled',save);cover.connect('toggled',save)
+    def refresh():
+        try:
+            runtime=os.environ.get('XDG_RUNTIME_DIR')
+            if not runtime:raise OSError('runtime unavailable')
+            p=Path(runtime)/'tabletos-smart-wake.json'
+            if p.stat().st_uid!=os.getuid():raise OSError('unexpected file owner')
+            state=json.loads(p.read_text())
+            if not 0<=time.monotonic()-float(state['monotonic'])<=30:raise ValueError('stale status')
+            lid=state.get('lid_closed');lid_text='zamknięte' if lid is True else 'otwarte' if lid is False else 'nieznany'
+            sensor=state.get('sensor') or 'nie wykryto / nie przetestowano'
+            status.set_text('Akcelerometr: '+str(sensor)+'\nCzujnik etui SW_LID: '+('wykryty' if state.get('lid_switch') else 'nie wykryto')+'\nEtui: '+lid_text+'\nTryb: '+str(state.get('state','—'))+'\nOstatnia akcja: '+str(state.get('last_action','—')))
+        except (OSError,ValueError,TypeError,KeyError):
+            status.set_text('Brak aktualnego raportu. Uruchom tablet ponownie po OTA. Jeśli problem pozostaje, sprawdź Health Check.')
+        return True
+    refresh();timer=GLib.timeout_add_seconds(2,refresh)
+    d.connect('destroy',lambda *_:GLib.source_remove(timer))
+    copy=Gtk.Button(label='Kopiuj diagnostykę');copy.connect('clicked',lambda *_:Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(status.get_text(),-1));body.pack_start(copy,False,False,0)
+    d.modern_edge=modern_install_edge_drag(d,lambda action:modern_dialog_navigation(d,action))
+    d.show_all();d.run();d.destroy()
+
+
 def modern_camera_dialog(window):
     import threading
     d=Gtk.Dialog(title='Kamera i mikrofon - diagnostyka',transient_for=window,flags=0)
@@ -1038,6 +1091,7 @@ def create_modern_window():
     osk=Gtk.Button(label='Pokaż klawiaturę');osk.connect('clicked',lambda *_:(pop.popdown(),mode_command('--keyboard','show')));options.pack_start(osk,False,False,0)
     hide_osk=Gtk.Button(label='Ukryj klawiaturę');hide_osk.connect('clicked',lambda *_:mode_command('--keyboard','hide'));options.pack_start(hide_osk,False,False,0)
     classic_diag=Gtk.Button(label='Klasyczna diagnostyka');classic_diag.connect('clicked',lambda *_:(pop.popdown(),diagnostics(window)));options.pack_start(classic_diag,False,False,0)
+    wake_settings=Gtk.Button(label='Inteligentne wybudzanie');wake_settings.connect('clicked',lambda *_:(pop.popdown(),modern_smart_wake_dialog(window)));options.pack_start(wake_settings,False,False,0)
     camera=Gtk.Button(label='Kamera i mikrofon - diagnostyka');camera.connect('clicked',lambda *_:(pop.popdown(),modern_camera_dialog(window)));options.pack_start(camera,False,False,0)
     tube_button=Gtk.Button(label='AuroraTube (test)'); tube_button.connect('clicked',lambda *_:(pop.popdown(),modern_tube_dialog(window))); options.pack_start(tube_button,False,False,0)
     system_gestures=Gtk.CheckButton(label='Gesty systemowe (beta)')
@@ -1198,7 +1252,7 @@ def create_modern_window():
         value, bar = metrics[key]; value.set_text(text); bar.set_fraction(fraction)
     def refresh():
         now = datetime.datetime.now(); clock.set_text(now.strftime('%H:%M')); date.set_text(modern_date_label(now))
-        mem, battery = system_status(); status.set_text('Obraz '+modern_image_version()+' · OTA '+modern_shell_version()+' · Aurora 3.5')
+        mem, battery = system_status(); status.set_text('Obraz '+modern_image_version()+' · OTA '+modern_shell_version()+' · Aurora 3.6')
         current_mode=modern_mode_state()
         if current_mode:
             requested=current_mode.get('requested','auto');effective=current_mode.get('effective','unknown')
