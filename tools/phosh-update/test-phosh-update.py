@@ -310,6 +310,60 @@ pkg-config(){
         self.assertIn('Missing exact DConf source rebuild',u)
         self.assertIn('download(n,old,bundle/\'old\') if old else None',u)
         self.assertNotIn('sed -i.*0.49',s)
+    def test_rc9_gnome_packaging_tools(self):
+        s=(HERE/'build-backports.sh').read_text()
+        funcs=s.split('# AURORA_070_RC9_GNOME_PACKAGING\n',1)[1].split('# END_AURORA_070_RC9_GNOME_PACKAGING',1)[0]
+        stub=r'''apt-get(){
+  [[ $* == *--no-install-recommends* && $* == *--no-remove* && $* == *gnome-pkg-tools=0.22.13+tabletos13.1* ]] || return 90
+  if [[ $1 == -s && ${FAIL_SIM:-0} == 1 ]]; then return 91; fi
+  if [[ $1 == -y && ${FAIL_INSTALL:-0} == 1 ]]; then return 92; fi
+  return 0
+}
+dpkg-query(){
+  [[ $3 == gnome-pkg-tools ]] || return 93
+  if [[ ${OLD_VERSION:-0} == 1 ]]; then printf 'installed 0.22.10';
+  elif [[ ${NOT_INSTALLED:-0} == 1 ]]; then printf 'unpacked 0.22.13+tabletos13.1';
+  else printf 'installed 0.22.13+tabletos13.1'; fi
+}
+'''
+        for opts,success in [('',True),('FAIL_SIM=1;',False),('FAIL_INSTALL=1;',False),('OLD_VERSION=1;',False),('NOT_INSTALLED=1;',False)]:
+            with self.subTest(opts=opts):
+                result=subprocess.run(['bash','-c','set -Eeuo pipefail\n'+stub+funcs+'\n'+opts+' install_gnome_packaging_tools\n'],capture_output=True,text=True)
+                self.assertEqual(result.returncode==0,success,result.stdout+result.stderr)
+                if success:self.assertIn('PASS: CI-only gnome-pkg-tools',result.stdout)
+
+    def test_rc9_dconf_clean_sequence(self):
+        s=(HERE/'build-backports.sh').read_text()
+        funcs=s.split('# AURORA_070_RC9_GNOME_PACKAGING\n',1)[1].split('# END_AURORA_070_RC9_GNOME_PACKAGING',1)[0]
+        stub=r'''DEB_BUILD_OPTIONS=nocheck
+DEB_BUILD_PROFILES=nocheck
+dpkg-query(){ printf 'installed 0.22.13+tabletos13.1'; }
+runuser(){
+  [[ $* == '-u builder -- env DEB_BUILD_OPTIONS=nocheck DEB_BUILD_PROFILES=nocheck dh clean --no-act' ]] || return 91
+  case ${PLAN:-ok} in
+    ok) printf '   dh_auto_clean\n   dh_clean\n';;
+    obsolete) printf '   dh_gnome_clean\n   dh_clean\n';;
+    missing) printf '   dh_auto_clean\n';;
+    error) printf 'fixture error\n'; return 92;;
+  esac
+}
+'''
+        for plan,success in [('ok',True),('obsolete',False),('missing',False),('error',False)]:
+            with self.subTest(plan=plan):
+                result=subprocess.run(['bash','-c','set -Eeuo pipefail\n'+stub+funcs+'\nPLAN='+plan+'; verify_dconf_clean_sequence\n'],capture_output=True,text=True)
+                self.assertEqual(result.returncode==0,success,result.stdout+result.stderr)
+                if success:self.assertIn('PASS: DConf clean sequence',result.stdout)
+
+    def test_rc9_build_only_wiring(self):
+        pins=(HERE/'sources.txt').read_text().splitlines();s=(HERE/'build-backports.sh').read_text()
+        self.assertEqual(pins.count('gnome-pkg-tools 0.22.13'),1)
+        self.assertLess(pins.index('gnome-pkg-tools 0.22.13'),pins.index('dconf 51.0-2'))
+        self.assertIn('install_gnome_packaging_tools 2>&1 | tee /out/logs/gnome-packaging-tools.log',s)
+        self.assertLess(s.index('apt-get -y --no-install-recommends --no-remove build-dep ./'),s.index('verify_dconf_clean_sequence 2>&1'))
+        self.assertLess(s.index('verify_dconf_clean_sequence 2>&1'),s.index('dpkg-buildpackage -us -uc -b'))
+        self.assertFalse(U.allowed('gnome-pkg-tools'))
+        self.assertFalse(U.allowed('debhelper'))
+        self.assertFalse(U.allowed('libdconf-dev'))
     def test_no_testing_binary_source(self):
         s=(HERE/'build-backports.sh').read_text();self.assertIn('Types: deb-src\nURIs: https://deb.debian.org/debian\nSuites: forky sid',s)
         self.assertNotIn('Types: deb\nURIs: https://deb.debian.org/debian\nSuites: forky',s)

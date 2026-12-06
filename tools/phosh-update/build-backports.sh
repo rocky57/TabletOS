@@ -265,6 +265,44 @@ verify_phosh_pkgconfig(){
   echo 'PASS: direct Phosh 0.59 pkg-config dependency matrix'
 }
 # END_AURORA_070_RC8_DCONF_BACKPORT
+# AURORA_070_RC9_GNOME_PACKAGING
+# Trixie's gnome-pkg-tools 0.22.10 runs the obsolete dh_gnome_clean.
+# Debian 0.22.11 removed that step. Rebuild 0.22.13 as CI-only tooling;
+# keep the real Debian packaging sequence and the source's requirements.
+GNOME_TOOLS_VERSION='0.22.13+tabletos13.1'
+verify_gnome_packaging_tools(){
+  local got
+  got=$(dpkg-query -W -f='${db:Status-Status} ${Version}' gnome-pkg-tools) || return 1
+  if [[ $got != "installed $GNOME_TOOLS_VERSION" ]]; then
+    printf 'Wrong GNOME packaging tools: %s (expected %s)\n' "$got" "$GNOME_TOOLS_VERSION" >&2
+    return 1
+  fi
+  echo "PASS: CI-only gnome-pkg-tools $GNOME_TOOLS_VERSION"
+}
+install_gnome_packaging_tools(){
+  local arg="gnome-pkg-tools=$GNOME_TOOLS_VERSION"
+  apt-get -s --no-install-recommends --no-remove install "$arg" || return 1
+  apt-get -y --no-install-recommends --no-remove install "$arg" || return 1
+  verify_gnome_packaging_tools || return 1
+}
+verify_dconf_clean_sequence(){
+  local plan
+  verify_gnome_packaging_tools || return 1
+  # Run as the same unprivileged builder in the actual DConf source tree.
+  # This is only a dry run: dpkg-buildpackage still executes real clean.
+  plan=$(runuser -u builder -- env DEB_BUILD_OPTIONS="$DEB_BUILD_OPTIONS" DEB_BUILD_PROFILES="$DEB_BUILD_PROFILES" dh clean --no-act 2>&1) || { printf '%s\n' "$plan" >&2; return 1; }
+  printf '%s\n' "$plan"
+  if grep -Eq '(^|[[:space:]/])dh_gnome_clean([[:space:]]|$)' <<<"$plan"; then
+    echo 'Obsolete dh_gnome_clean is still selected; refusing to build.' >&2
+    return 1
+  fi
+  if ! grep -Eq '(^|[[:space:]/])dh_clean([[:space:]]|$)' <<<"$plan"; then
+    echo 'Expected normal dh_clean step missing; inspect packaging.' >&2
+    return 1
+  fi
+  echo 'PASS: DConf clean sequence retains dh_clean without obsolete GNOME helper'
+}
+# END_AURORA_070_RC9_GNOME_PACKAGING
 build_one(){
   local package=$1 version=$2 stage dsc src ver f
   stage=/build/$package
@@ -313,6 +351,9 @@ build_one(){
   # The local source tree supplies Build-Depends. APT still sees only stable/backport/local binaries.
   apt-get -s --no-install-recommends --no-remove build-dep ./ | tee "/out/logs/$package-build-deps.txt"
   apt-get -y --no-install-recommends --no-remove build-dep ./
+  if [[ $package == dconf ]]; then
+    verify_dconf_clean_sequence 2>&1 | tee /out/logs/dconf-clean-sequence.log
+  fi
   if [[ $package == phosh ]]; then
     verify_phosh_gcr 2>&1 | tee /out/logs/phosh-gcr-api.log
     verify_dconf_family 2>&1 | tee /out/logs/phosh-dconf-api.log
@@ -339,6 +380,9 @@ while read -r pkg ver; do
   [[ $pkg != \#* && -n $pkg ]] || continue
   printf '\n=== Backport %s %s ===\n' "$pkg" "$ver"
   build_one "$pkg" "$ver" 2>&1 | tee "/out/logs/$pkg.log"
+  if [[ $pkg == gnome-pkg-tools ]]; then
+    install_gnome_packaging_tools 2>&1 | tee /out/logs/gnome-packaging-tools.log
+  fi
   if [[ $pkg == dconf ]]; then
     install_dconf_family 2>&1 | tee /out/logs/dconf-family.log
   fi

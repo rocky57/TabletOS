@@ -1,4 +1,5 @@
 # Explicit Debian source versions, build order. No binary Testing repositories.
+gnome-pkg-tools 0.22.13
 dconf 51.0-2
 wayland-protocols 1.50-1
 libdrm 2.4.134-3
