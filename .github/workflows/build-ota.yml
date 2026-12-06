@@ -9,6 +9,7 @@ on:
       - 'common/system/apps/**'
       - 'tests/test-ota.py'
       - 'tests/test-aurora-ota.py'
+      - 'tests/test-aurora-069.py'
       - 'tools/build-aurora-ota.py'
       - 'devices/lenovo-miix-300-10iby/performance/modern-ui.py'
       - 'devices/lenovo-miix-300-10iby/performance/mode_manager.py'
@@ -42,26 +43,28 @@ jobs:
           python3 tests/test-system-v04.py
           python3 tests/test-v051.py
           python3 tests/test-aurora-ota.py
+          python3 tests/test-aurora-069.py
           python3 devices/lenovo-miix-300-10iby/performance/test-modern-ui.py
           python3 devices/lenovo-miix-300-10iby/performance/test-tablet-experience.py
       - name: Smoke test both GTK windows
         run: |
           xvfb-run -a /usr/bin/python3 common/tablet-shell/tabletos-launcher --smoke-test
           xvfb-run -a /usr/bin/python3 common/tablet-shell/tabletos-update-ui --smoke-test
-      - name: Build Aurora OTA bridge and Performance DEBs
+      - name: Build Aurora OTA Performance 0.6.9
         run: |
           # AURORA_OTA_WORKFLOW_V1
+          # AURORA_069_WORKFLOW
           export SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
           python3 tools/build-aurora-ota.py "$RUNNER_TEMP/ota"
-          (cd "$RUNNER_TEMP/ota/bridge" && sha256sum -c SHA256SUMS)
           (cd "$RUNNER_TEMP/ota/performance" && sha256sum -c SHA256SUMS)
           python3 tests/test-aurora-ota.py "$RUNNER_TEMP/ota"
-          for profile in bridge performance; do
+          for profile in performance; do
             mkdir -p "$RUNNER_TEMP/ota-test-$profile"
             dpkg-deb -x "$RUNNER_TEMP/ota/$profile/"*.deb "$RUNNER_TEMP/ota-test-$profile"
             launcher="$RUNNER_TEMP/ota-test-$profile/usr/bin/tabletos-launcher"
             xvfb-run -a -s '-screen 0 1280x800x24' /usr/bin/python3 "$launcher" --smoke-test
             xvfb-run -a /usr/bin/python3 "$launcher" --smoke-test --classic
+            xvfb-run -a -s '-screen 0 800x1100x24' /usr/bin/python3 "$launcher" --smoke-test --portrait-test
           done
       - uses: actions/upload-artifact@v4
         with:
@@ -106,5 +109,4 @@ jobs:
             gh release upload "$tag" "$folder/TabletOS-Shell_${v}_all.deb" "$folder/SHA256SUMS" --repo "$GITHUB_REPOSITORY"
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
           }
-          publish performance 0.6.8 ota-performance-v0.6.8
-          publish bridge 0.6.7 ota-v0.6.7
+          publish performance 0.6.9 ota-performance-v0.6.9

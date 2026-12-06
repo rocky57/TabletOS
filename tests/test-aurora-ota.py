@@ -56,30 +56,25 @@ class Migration(unittest.TestCase):
             self.assertEqual(tar.call_args.args[3],ota.ALLOWED|{ota.PERFORMANCE_PATH})
 
 
+# AURORA_069_REAL_DEB
 def test_packages(folder):
-    bridge = folder/'bridge/TabletOS-Shell_0.6.7_all.deb'
-    performance = folder/'performance/TabletOS-Shell_0.6.8_all.deb'
-    ota.validate_deb(bridge,'0.6.7')
-    ota.validate_deb(performance,'0.6.8',True)
-    for pkg, v, profile in ((bridge,'0.6.7',True),(performance,'0.6.8',False)):
-        try: ota.validate_deb(pkg,v,profile)
-        except ValueError: pass
-        else: raise AssertionError('Wrong payload profile accepted')
-    for pkg in (bridge,performance):
-        with tempfile.TemporaryDirectory() as d:
-            dest=Path(d)
-            subprocess.run(['/usr/bin/dpkg-deb','-x',str(pkg),d],check=True)
-            launcher=dest/'usr/bin/tabletos-launcher'
-            compile(launcher.read_text(),str(launcher),'exec')
-            assert 'aurora-3.1-tablet-experience' in launcher.read_text()
-            assert 'AURORA_OTA_CHANNEL_V1' in (dest/'usr/bin/tabletos-update').read_text()
-            assert 'AURORA_31_BROWSER_RECOVERY' in (dest/'usr/bin/tabletos-web').read_text()
-            if pkg==performance:
-                mode=dest/ota.PERFORMANCE_PATH
-                assert 'AURORA_31_DOCK_ORIENTATION' in mode.read_text()
-                compile(mode.read_text(),str(mode),'exec')
-            else: assert not (dest/ota.PERFORMANCE_PATH).exists()
-    print('PASS: both real DEBs, payload profile restrictions, Aurora 3.1 contents')
+    package=folder/'performance/TabletOS-Shell_0.6.9_all.deb'
+    ota.validate_deb(package,'0.6.9',True)
+    try: ota.validate_deb(package,'0.6.9',False)
+    except ValueError: pass
+    else: raise AssertionError('Performance payload accepted as classic')
+    with tempfile.TemporaryDirectory() as d:
+        dest=Path(d)
+        subprocess.run(['/usr/bin/dpkg-deb','-x',str(package),d],check=True)
+        launcher=dest/'usr/bin/tabletos-launcher'
+        compile(launcher.read_text(),str(launcher),'exec')
+        assert 'AURORA_069_EXPERIENCE' in launcher.read_text()
+        assert 'AURORA_069_HARDWARE' in (dest/'usr/bin/tabletos-update').read_text()
+        assert 'AURORA_31_BROWSER_RECOVERY' in (dest/'usr/bin/tabletos-web').read_text()
+        mode=dest/ota.PERFORMANCE_PATH
+        assert 'AURORA_31_DOCK_ORIENTATION' in mode.read_text()
+        compile(mode.read_text(),str(mode),'exec')
+    print('PASS: real Performance 0.6.9 DEB, unchanged exact payload profile')
 
 
 if __name__ == '__main__':

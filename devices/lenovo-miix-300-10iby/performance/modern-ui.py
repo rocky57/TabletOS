@@ -2,7 +2,8 @@
 # Pure catalogue/appearance helpers are importable without GTK for Termux tests.
 
 MODERN_VERSION = '0.6.6'
-MODERN_UI_REVISION = 'aurora-3.1-tablet-experience'
+MODERN_UI_REVISION = 'aurora-3.2-hardware-experience'
+# Previous revision: aurora-3.1-tablet-experience
 # id, caption, category, action type, immutable action, background, icon foreground
 MODERN_APPS = (
     ('internet', 'Internet', 'Multimedia', 'web', 'https://www.google.com/', '#147bea', '#ffffff'),
@@ -307,8 +308,8 @@ def modern_app_list(window):
             try: a.launch([], None); d.response(Gtk.ResponseType.CLOSE)
             except GLib.Error as err: modern_error(window, str(err))
         b.connect('clicked', go); box.add(b)
-    scroll.add(box); d.get_content_area().pack_start(scroll, True, True, 6)
-    d.modern_edge = modern_install_edge_drag(d.get_content_area(), lambda action: d.response(Gtk.ResponseType.CLOSE), ('back',))
+    scroll.add(box); list_row=modern_box(False,4); list_row.pack_start(scroll,True,True,0)
+    d.modern_edge=modern_nav_button('‹','back',lambda action:d.response(Gtk.ResponseType.CLOSE)); d.modern_edge.set_size_request(36,-1); list_row.pack_end(d.modern_edge,False,False,0); d.get_content_area().pack_start(list_row,True,True,6)
     d.show_all()
     try: d.run()
     finally:
@@ -373,7 +374,7 @@ def modern_layout_metrics(window, grid, scroll, dock_scroll):
 
 def modern_layout_ready(metrics):
     w,h,mw,mh,cols,fits=metrics
-    if not mw or not mh or w < mw*.95 or h < mh*.90: return False
+    if not mw or not mh or w < mw*.95 or h < mh*.90 or w > mw+2 or h > mh+2: return False
     if mw>=1150 and mh>=740 and mw>mh:
         return cols==6 and fits
     return cols>=2
@@ -448,11 +449,157 @@ def modern_mode_state():
     except (OSError,ValueError,TypeError): return None
 
 
+# AURORA_069_EXPERIENCE
+# All geometry uses logical monitor pixels, not a possibly oversized window.
+def modern_screen_policy(width, height):
+    if width <= 0 or height <= 0:
+        return None
+    portrait = height > width
+    compact = portrait or width < 1000
+    if compact:
+        columns = max(2, min(4, (width - 100) // 116))
+    else:
+        columns = 6 if width >= 1150 else 4
+    return {'portrait': portrait, 'compact': compact, 'columns': columns,
+            'stack': width < 640, 'bottom': 44 if portrait else 32}
+
+
+def modern_shell_version():
+    try: return Path('/usr/share/tabletos/shell-version').read_text().strip()
+    except OSError: return '0.6.9'
+
+
+def modern_nav_direction(dx, dy, direction):
+    # Dedicated visible touch target. Do not steal normal grid scrolls.
+    if direction == 'menu': return dy <= -42 and abs(dy) >= 1.3 * abs(dx)
+    if direction == 'back': return dx <= -42 and abs(dx) >= 1.3 * abs(dy)
+    return False
+
+
+def modern_nav_button(label, direction, callback):
+    import time
+    button = Gtk.Button(label=label)
+    button.set_tooltip_text('Swipe up / tap' if direction == 'menu' else 'Swipe left / tap')
+    button.get_accessible().set_name('Aplikacje' if direction == 'menu' else 'Wstecz')
+    drag = Gtk.GestureDrag.new(button)
+    drag.set_touch_only(False)
+    drag.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+    fired = [False]; last = [-100.0]
+    def fire():
+        now = time.monotonic()
+        if now - last[0] < .6: return
+        last[0] = now
+        def dispatch(): callback(direction); return False
+        GLib.idle_add(dispatch)
+    def begin(*_): fired[0] = False
+    def update(g, dx, dy):
+        if modern_nav_direction(dx,dy,direction) and not fired[0]:
+            fired[0] = True
+            g.set_state(Gtk.EventSequenceState.CLAIMED)
+    def end(g, dx, dy):
+        update(g,dx,dy)
+        if fired[0]: fire()
+    drag.connect('drag-begin',begin); drag.connect('drag-update',update); drag.connect('drag-end',end)
+    button.connect('clicked',lambda *_:fire())
+    button.modern_navigation=drag
+    return button
+
+
+def modern_open_gemini(window, prompt):
+    # No undocumented prompt URL and no API key. Copy only on explicit action.
+    text=prompt.strip()
+    if text:
+        Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(text,-1)
+    try:
+        cmd=modern_browser_command('https://gemini.google.com/app',shutil.which)
+        if not cmd: raise RuntimeError('Brak przegladarki')
+        subprocess.Popen(cmd)
+    except (OSError,ValueError,RuntimeError) as err: modern_error(window,str(err))
+
+
+def modern_tube_entries(data):
+    import re
+    result=[]
+    entries=data.get('entries') if isinstance(data,dict) else None
+    for item in entries[:12] if isinstance(entries,list) else []:
+        if not isinstance(item,dict): continue
+        video=item.get('id'); title=item.get('title')
+        if isinstance(video,str) and re.fullmatch(r'[A-Za-z0-9_-]{11}',video) and isinstance(title,str):
+            result.append((video,title[:180]))
+    return result
+
+
+def modern_tube_dialog(window):
+    # On-demand experiment: no daemon, Electron, Android or download cache.
+    import threading
+    d=Gtk.Dialog(title='AuroraTube (test)',transient_for=window,flags=0)
+    d.set_default_size(580,460); d.add_button('Zamknij',Gtk.ResponseType.CLOSE)
+    box=d.get_content_area(); box.set_spacing(8); box.set_border_width(10)
+    query=Gtk.SearchEntry(); query.set_placeholder_text('Szukaj filmu na YouTube')
+    go=Gtk.Button(label='Szukaj'); row=modern_box(False,6); row.pack_start(query,True,True,0); row.pack_end(go,False,False,0); box.pack_start(row,False,False,0)
+    status=Gtk.Label(label='Eksperymentalny odtwarzacz MPV, do 720p.',xalign=0,wrap=True); box.pack_start(status,False,False,0)
+    browser=Gtk.Button(label='Otworz zwykly YouTube'); browser.connect('clicked',lambda *_:modern_launch(window,'youtube')); box.pack_start(browser,False,False,0)
+    scroll=Gtk.ScrolledWindow(); scroll.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC)
+    results=Gtk.ListBox(); results.set_selection_mode(Gtk.SelectionMode.NONE); scroll.add(results); box.pack_start(scroll,True,True,0)
+    alive=[True]; busy=[False]
+    def play(_b,video):
+        mpv=shutil.which('mpv')
+        if not mpv: status.set_text('Brak MPV. Uzyj zwyklego YouTube.'); return
+        args=[mpv,'--hwdec=auto-safe','--force-window=yes','--ytdl=yes','--ytdl-format=best[height<=720][vcodec^=avc1]/best[height<=720]','--','https://www.youtube.com/watch?v='+video]
+        try:
+            proc=Gio.Subprocess.new(args,Gio.SubprocessFlags.NONE)
+            def completed(p,r):
+                try: p.wait_check_finish(r)
+                except GLib.Error:
+                    if alive[0]: status.set_text('MPV nie odtworzyl filmu. Uzyj zwyklego YouTube.')
+            proc.wait_check_async(None,completed)
+        except (OSError,GLib.Error) as err: status.set_text(str(err)[:180])
+    def search(*_):
+        q=query.get_text().strip()[:200]
+        if not q or busy[0]: return
+        tool=shutil.which('yt-dlp')
+        if not tool:
+            status.set_text('Zainstaluj opcjonalny pakiet w Aktualizacje > AuroraTube.'); return
+        busy[0]=True; go.set_sensitive(False); status.set_text('Wyszukiwanie...')
+        def worker():
+            try:
+                r=subprocess.run([tool,'--ignore-config','--flat-playlist','--dump-single-json','--playlist-end','12','--socket-timeout','8','--retries','1','--','ytsearch12:'+q],capture_output=True,text=True,timeout=45,check=True)
+                if len(r.stdout)>4*1024*1024: raise ValueError('Za duza odpowiedz')
+                entries=modern_tube_entries(json.loads(r.stdout)); error=''
+            except (OSError,ValueError,subprocess.SubprocessError) as exc:
+                entries=[]; error='Wyszukiwanie niedostepne. YouTube mogl zmienic API lub blokowac yt-dlp.'
+            def done():
+                if not alive[0]: return False
+                busy[0]=False; go.set_sensitive(True)
+                for child in results.get_children(): results.remove(child)
+                for vid,title in entries:
+                    b=Gtk.Button(); label=Gtk.Label(label=title,xalign=0,wrap=True); b.add(label); b.set_size_request(-1,46); b.connect('clicked',play,vid); results.add(b)
+                results.show_all(); status.set_text(error or ('Wyniki: '+str(len(entries)))); return False
+            GLib.idle_add(done)
+        threading.Thread(target=worker,daemon=True).start()
+    query.connect('activate',search); go.connect('clicked',search)
+    d.connect('destroy',lambda *_:alive.__setitem__(0,False))
+    d.show_all(); d.run(); d.destroy()
+
+
+def modern_try_brave(window):
+    browser=shutil.which('brave-browser') or shutil.which('brave-browser-stable')
+    if not browser:
+        modern_error(window,'Brave nie jest zainstalowana. Nie instalujemy drugiego Chromium automatycznie (malo miejsca).'); return
+    try: subprocess.Popen([browser,'https://www.google.com/'])
+    except OSError as err: modern_error(window,str(err))
+
+
 def create_modern_window():
     from gi.repository import GdkPixbuf, Pango
     window = Gtk.Window(title='TabletOS • Modern UI')
     home = '--home' in sys.argv
     window.set_default_size(1248, 736)
+    if home:
+        display=Gdk.Display.get_default()
+        monitor=(display.get_primary_monitor() or (display.get_monitor(0) if display.get_n_monitors() else None)) if display else None
+        if monitor:
+            rect=monitor.get_geometry(); window.set_default_size(min(1248,rect.width),min(736,rect.height))
     if '--portrait-test' in sys.argv: window.set_default_size(760, 960)
     window.set_name('tabletos-modern')
     Gtk.Settings.get_default().set_property('gtk-application-prefer-dark-theme', True)
@@ -520,6 +667,8 @@ def create_modern_window():
     osk=Gtk.Button(label='Pokaż klawiaturę');osk.connect('clicked',lambda *_:(pop.popdown(),mode_command('--keyboard','show')));options.pack_start(osk,False,False,0)
     hide_osk=Gtk.Button(label='Ukryj klawiaturę');hide_osk.connect('clicked',lambda *_:mode_command('--keyboard','hide'));options.pack_start(hide_osk,False,False,0)
     classic_diag=Gtk.Button(label='Klasyczna diagnostyka');classic_diag.connect('clicked',lambda *_:(pop.popdown(),diagnostics(window)));options.pack_start(classic_diag,False,False,0)
+    tube_button=Gtk.Button(label='AuroraTube (test)'); tube_button.connect('clicked',lambda *_:(pop.popdown(),modern_tube_dialog(window))); options.pack_start(tube_button,False,False,0)
+    brave_button=Gtk.Button(label='Wyprobuj Brave'); brave_button.connect('clicked',lambda *_:(pop.popdown(),modern_try_brave(window))); options.pack_start(brave_button,False,False,0)
     full = Gtk.ToggleButton(label='Pełny ekran'); options.pack_start(full, False, False, 0)
     chooser = Gtk.ComboBoxText()
     for key, data in MODERN_THEMES.items(): chooser.append(key, data[0])
@@ -535,7 +684,11 @@ def create_modern_window():
     page = modern_box(spacing=10)
     page.set_margin_start(22); page.set_margin_end(22); page.set_margin_top(9); page.set_margin_bottom(10)
     if home: page.pack_start(header,False,False,0)
-    middle = modern_box(False, 20); page.pack_start(middle, True, True, 0)
+    gemini_row=modern_box(False,6); gemini=Gtk.Entry(); gemini.set_placeholder_text('Zapytaj Gemini...'); gemini.set_max_length(2000); gemini.set_width_chars(12)
+    gemini_go=Gtk.Button(label='Gemini'); gemini_go.set_tooltip_text('Kopiuje pytanie i otwiera Gemini Web; wklej pytanie w przegladarce')
+    gemini_go.connect('clicked',lambda *_:modern_open_gemini(window,gemini.get_text())); gemini.connect('activate',lambda *_:modern_open_gemini(window,gemini.get_text()))
+    gemini_row.pack_start(gemini,True,True,0); gemini_row.pack_end(gemini_go,False,False,0); page.pack_start(gemini_row,False,False,0)
+    body_row=modern_box(False,4); page.pack_start(body_row,True,True,0); middle = modern_box(False, 20); body_row.pack_start(middle,True,True,0)
     side = modern_box(spacing=15); side.set_size_request(320,-1)
     middle.pack_start(side, False, False, 0)
     clocks = modern_box(spacing=1)
@@ -645,7 +798,9 @@ def create_modern_window():
     swipe.connect('drag-end',finish_drag);window.modern_swipe=swipe
     dock = modern_box(False, 8, 'modern-dock'); dock.set_halign(Gtk.Align.CENTER)
     for app_id in MODERN_DOCK: dock.pack_start(button(app_id, True), False, False, 0)
-    dock_scroll = Gtk.ScrolledWindow(); dock_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER); dock_scroll.set_propagate_natural_height(True); dock_scroll.add(dock); page.pack_end(dock_scroll, False, False, 0)
+    nav=modern_nav_button('↑  Aplikacje','menu',lambda action:edge_navigation(action)); nav.set_size_request(-1,30); page.pack_end(nav,False,False,0)
+    back=modern_nav_button('‹','back',lambda action:edge_navigation(action)); back.set_size_request(28,-1); body_row.pack_end(back,False,False,0)
+    dock_scroll = Gtk.ScrolledWindow(); dock_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER); dock_scroll.set_propagate_natural_height(True); dock_scroll.set_propagate_natural_width(False); dock_scroll.set_min_content_width(1); dock_scroll.add(dock); page.pack_end(dock_scroll, False, False, 0)
     leave_full = Gtk.Button(label='Wyjdź z pełnego ekranu'); leave_full.set_no_show_all(True)
     leave_full.set_halign(Gtk.Align.CENTER); page.pack_end(leave_full, False, False, 0)
     leave_full.connect('clicked', lambda *_:full.set_active(False))
@@ -674,7 +829,7 @@ def create_modern_window():
         value, bar = metrics[key]; value.set_text(text); bar.set_fraction(fraction)
     def refresh():
         now = datetime.datetime.now(); clock.set_text(now.strftime('%H:%M')); date.set_text(modern_date_label(now))
-        mem, battery = system_status(); status.set_text('TabletOS '+modern_image_version()+' · Aurora 3.1')
+        mem, battery = system_status(); status.set_text('Obraz '+modern_image_version()+' · OTA '+modern_shell_version()+' · Aurora 3.2')
         current_mode=modern_mode_state()
         if current_mode:
             requested=current_mode.get('requested','auto');effective=current_mode.get('effective','unknown')
@@ -701,19 +856,42 @@ def create_modern_window():
         return True
     refresh(); timer = GLib.timeout_add_seconds(10,refresh)
     window.connect('destroy',lambda *_:GLib.source_remove(timer))
-    last_narrow = [None]
-    def adapt(_w, allocation):
-        narrow = allocation.width < 900
-        wide = allocation.width >= 1150
-        if (narrow,wide) == last_narrow[0]: return
-        last_narrow[0] = (narrow,wide)
-        middle.set_orientation(Gtk.Orientation.VERTICAL if narrow else Gtk.Orientation.HORIZONTAL)
-        side.set_orientation(Gtk.Orientation.HORIZONTAL if narrow else Gtk.Orientation.VERTICAL)
-        side.set_size_request(-1 if narrow else 320,-1)
-        grid.set_min_children_per_line(6 if wide else 2)
-        grid.set_max_children_per_line(6 if wide else (4 if narrow else 5))
-        # Portrait keeps clock and live performance, with more room for touch tiles.
-        storage.set_visible(not narrow); connection.set_visible(not narrow)
+    last_layout = [None]
+    def adapt(_w=None, allocation=None):
+        width=window.get_allocated_width(); height=window.get_allocated_height()
+        if allocation is not None: width,height=allocation.width,allocation.height
+        # Query the monitor even if GTK's natural size is wider than it.
+        if home:
+            display=Gdk.Display.get_default()
+            if display:
+                monitor=(display.get_monitor_at_window(window.get_window()) if window.get_window() else None)
+                monitor=monitor or display.get_primary_monitor() or (display.get_monitor(0) if display.get_n_monitors() else None)
+                if monitor:
+                    rect=monitor.get_geometry(); width,height=rect.width,rect.height
+        policy=modern_screen_policy(width,height)
+        if policy is None: return
+        key=tuple(policy.values())
+        if key==last_layout[0]: return
+        last_layout[0]=key
+        window.modern_layout_policy=policy
+        compact=policy['compact']; columns=policy['columns']
+        page.set_margin_bottom(policy['bottom']); page.set_margin_start(12 if compact else 22); page.set_margin_end(12 if compact else 22)
+        middle.set_orientation(Gtk.Orientation.VERTICAL if compact else Gtk.Orientation.HORIZONTAL)
+        side.set_orientation(Gtk.Orientation.VERTICAL if not compact or policy['stack'] else Gtk.Orientation.HORIZONTAL)
+        side.set_size_request(-1 if compact else 320,-1)
+        # Lower min before setting max, then raise min. Avoid GTK's min/max clamp.
+        grid.set_min_children_per_line(2); grid.set_max_children_per_line(columns); grid.set_min_children_per_line(columns)
+        storage.set_visible(not compact); connection.set_visible(not compact)
+        category_badge.set_visible(not compact)
+        dock_scroll.set_min_content_width(1); dock_scroll.set_propagate_natural_width(False)
+        dock.set_spacing(4 if compact else 8)
+    pending_layout=[False]
+    def schedule_layout(*_):
+        if pending_layout[0]: return
+        pending_layout[0]=True
+        def run():
+            pending_layout[0]=False; adapt(); return False
+        GLib.idle_add(run)
     def edge_navigation(action):
         if action == 'menu':
             def open_list():
@@ -723,13 +901,15 @@ def create_modern_window():
         elif pop.get_visible(): pop.popdown()
         elif search_button.get_active(): search_button.set_active(False)
         elif category.get_active()!=0: category.set_active(0)
-    window.modern_edge = modern_install_edge_drag(page, edge_navigation)
-    window.add(page); window.connect('size-allocate', adapt)
+    # Dedicated bars avoid competing with Phosh, grid and nested scroll gestures.
+    window.modern_edge = (nav,back)
+    window.add(page); window.connect('size-allocate', schedule_layout)
     window.modern_widgets = (grid, dock, chooser, cache, search, category, css_errors, rings)
     window.modern_layout = lambda: modern_layout_metrics(window,grid,scroll,dock_scroll)
     window.show_all()
     # Build hidden search controls but keep them out of the default composition.
     tools.set_no_show_all(False); tools.show_all(); tools.set_no_show_all(True); tools.hide()
+    adapt(); schedule_layout()
     if home:
         full.set_active(True)
         # Phoc can first announce a portrait mode, then reconfigure to 1280x800.
@@ -737,6 +917,7 @@ def create_modern_window():
         screen=window.get_screen()
         def mode_changed(*_):
             if full.get_active(): window.fullscreen()
+            schedule_layout()
         handlers=[screen.connect('size-changed',mode_changed),screen.connect('monitors-changed',mode_changed)]
         window.connect('destroy',lambda *_:[screen.disconnect(h) for h in handlers])
         seen=[None]
@@ -779,6 +960,9 @@ def modern_smoke(window):
         metrics=window.modern_layout()
         if '--portrait-test' not in sys.argv:
             assert metrics[0]>=1150 and metrics[4]==6 and metrics[5], metrics
+        else:
+            assert metrics[0]<=metrics[2]+2 and metrics[4]==4, metrics
+            assert window.modern_layout_policy['portrait'] and window.modern_layout_policy['bottom']>=40
         snapshot = modern_arg('--snapshot')
         if snapshot:
             # This path is used only with --smoke-test in Xvfb CI.

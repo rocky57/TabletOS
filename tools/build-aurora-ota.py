@@ -10,7 +10,8 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PERF = pathlib.Path('devices/lenovo-miix-300-10iby/performance')
 BRIDGE = '0.6.7'
-PERFORMANCE = '0.6.8'
+PERFORMANCE = '0.6.9'
+# AURORA_069_PACKAGE: old released artifacts are immutable.
 
 
 def load(name, path):
@@ -38,13 +39,13 @@ def prepare_launcher(base, modern):
 def build(out):
     out = out.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    for folder in ('bridge', 'performance'):
+    for folder in ('performance',):
         if (out/folder).exists() and any((out/folder).iterdir()):
             raise ValueError('Output already contains files: '+str(out/folder))
     source = ROOT/PERF
     modern = load('prepare_ci', source/'prepare-ci.py')
     launcher = (ROOT/'common/tablet-shell/tabletos-launcher').read_text()
-    for folder, version, profile in (('bridge', BRIDGE, 'classic'), ('performance', PERFORMANCE, 'performance')):
+    for folder, version, profile in (('performance', PERFORMANCE, 'performance'),):
         with tempfile.TemporaryDirectory(prefix='aurora-ota-') as tmp:
             stage = pathlib.Path(tmp)
             for path in ('common/tablet-shell', 'common/system'):
@@ -56,7 +57,7 @@ def build(out):
             (shell/'VERSION').write_text(version+'\n')
             (shell/'tabletos-launcher').write_text(prepare_launcher(launcher, modern))
             subprocess.run(['bash', str(shell/'build.sh'), str(out/folder), profile], check=True)
-    print('Built bridge and Performance OTA:', out)
+    print('Built Performance OTA 0.6.9:', out)
 
 
 if __name__ == '__main__':

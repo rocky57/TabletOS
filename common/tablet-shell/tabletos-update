@@ -297,6 +297,7 @@ def apply_update():
         if is_perf and (not performance_image() or version(installed) < BRIDGE_VERSION):
             raise RuntimeError('Pakiet Performance wymaga obrazu Miix 0.6.6 i OTA 0.6.7.')
         validate_deb(package, v, performance=is_perf)
+        package.chmod(0o644); Path(tmp).chmod(0o755)
         args = ['--no-install-recommends', 'install', str(package)]
         plan = apt_simulate(args)
         verify_plan(plan, {PKG: v, PKG + ':all': v}, allow_new=True)
@@ -334,9 +335,85 @@ def debian_update():
     print('OK. Sprawdz komunikaty APT. Restart wykonaj recznie po zapisaniu pracy.')
 
 
+# AURORA_069_HARDWARE: explicit actions; no maintainer scripts or root daemon.
+FEATURE_PACKAGES = {
+    'audio': ({'alsa-ucm-conf','pipewire-alsa'}, {'alsa-ucm-conf','pipewire-alsa','libasound2-plugins'}),
+    'tube-deps': ({'yt-dlp'}, {'yt-dlp','python3-certifi','python3-mutagen','python3-pycryptodome','python3-requests','python3-urllib3','python3-websockets','python3-charset-normalizer','python3-idna','python3-chardet','python3-brotli'}),
+}
+
+
+def feature_plan(plan, allowed):
+    actual=operations(plan)
+    for name, old, target in actual:
+        if name.split(':',1)[0] not in allowed or protected(name):
+            raise RuntimeError('Niedozwolona dodatkowa zmiana APT: '+name)
+    return actual
+
+
+def install_feature(action):
+    if not performance_image(): raise RuntimeError('Wymagany Miix Performance')
+    dpkg_ready()
+    requested,allowed=FEATURE_PACKAGES[action]
+    command(['/usr/bin/apt-get','-o','APT::Update::Error-Mode=any','update'])
+    args=['--no-install-recommends','install',*sorted(requested)]
+    plan=apt_simulate(args); actual=feature_plan(plan,allowed)
+    if not actual:
+        print('Pakiety sa juz zainstalowane.'); return
+    print(plan)
+    confirm('Zainstalowac tylko powyzsze pakiety funkcji?')
+    if feature_plan(apt_simulate(args),allowed)!=actual:
+        raise RuntimeError('Plan APT zmienil sie; przerwano.')
+    command(['/usr/bin/apt-get','--no-remove','-y',*args])
+    print('OK. W przypadku audio uruchom tablet ponownie.')
+
+
+def wifi_active(text):
+    candidates=[]
+    for line in text.splitlines():
+        fields=line.split(':')
+        if len(fields)!=3: continue
+        uuid, kind, device=fields
+        if kind in ('wifi','802-11-wireless') and re.fullmatch(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}',uuid) and re.fullmatch(r'[A-Za-z0-9_.-]{1,15}',device) and not device.startswith('-'):
+            candidates.append((uuid,device))
+    return candidates[0] if len(candidates)==1 else None
+
+
+def active_wifi():
+    return wifi_active(command(['/usr/bin/nmcli','-t','-f','UUID,TYPE,DEVICE','connection','show','--active'],True))
+
+
+def wifi_repair():
+    if not performance_image(): raise RuntimeError('Wymagany Miix Performance')
+    selected=active_wifi()
+    if not selected: raise RuntimeError('Polacz sie najpierw z jedna siecia Wi-Fi. Nie zmieniono profili.')
+    uuid,device=selected
+    fields='802-11-wireless.powersave,connection.autoconnect,connection.autoconnect-retries'
+    print('Obecne ustawienia profilu '+uuid+':\n'+command(['/usr/bin/nmcli','-f',fields,'connection','show','uuid',uuid],True))
+    confirm('Wylaczyc oszczedzanie energii Wi-Fi i wlaczyc automatyczne ponawianie dla tego profilu? Radio nie zostanie zrestartowane.')
+    if active_wifi()!=selected: raise RuntimeError('Aktywny profil zmienil sie; przerwano.')
+    command(['/usr/bin/nmcli','connection','modify','uuid',uuid,'802-11-wireless.powersave','2','connection.autoconnect','yes','connection.autoconnect-retries','0'])
+    # Explicit, best-effort runtime change only for the active interface.
+    # SDIO autosuspend/module reload remain off limits until real logs identify driver.
+    try:
+        command(['/usr/sbin/iw','dev',device,'set','power_save','off'])
+        print(command(['/usr/sbin/iw','dev',device,'get','power_save'],True))
+    except (OSError,subprocess.SubprocessError) as exc:
+        print('Sterownik nie potwierdzil runtime power_save: '+str(exc))
+    print(command(['/usr/bin/nmcli','-f',fields,'connection','show','uuid',uuid],True))
+    print('OK. Ustawienia profilu przetrwaja restart. Nie wymuszamy polaczenia ani odblokowania Wi-Fi.')
+
+
+def wifi_status():
+    for args in (['/usr/bin/nmcli','-f','DEVICE,TYPE,STATE','device','status'],['/usr/sbin/rfkill','list'],['/usr/sbin/iw','dev'],['/usr/bin/journalctl','-b','-u','NetworkManager','-u','wpa_supplicant','--no-pager','-n','80'],['/usr/bin/journalctl','-b','-k','--grep=8723|brcmfmac|sdio|wlan|wlp|firmware','--no-pager','-n','80']):
+        print('\n--- '+args[0]+' ---',flush=True)
+        try: command(args)
+        except (OSError,subprocess.SubprocessError) as exc: print(str(exc))
+    print('Przed udostepnieniem sprawdz SSID, MAC i nazwy hostow. Hasla nie sa pobierane.')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['check', 'apply', 'debian', 'boot-status'])
+    parser.add_argument('action', choices=['check', 'apply', 'debian', 'boot-status', 'audio', 'tube-deps', 'wifi-repair', 'wifi-status'])
     args = parser.parse_args()
     check_os()
     if args.action == 'check':
@@ -353,7 +430,10 @@ def main():
         raise RuntimeError('Wymagane sudo. Ustaw haslo administratora TabletOS na konsoli tty2 (Ctrl+Alt+F2).')
     with open('/run/lock/tabletos-update.lock', 'a', encoding='utf-8') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        (apply_update if args.action == 'apply' else debian_update)()
+        if args.action in FEATURE_PACKAGES: install_feature(args.action)
+        elif args.action == 'wifi-repair': wifi_repair()
+        elif args.action == 'wifi-status': wifi_status()
+        else: (apply_update if args.action == 'apply' else debian_update)()
 
 
 if __name__ == '__main__':
