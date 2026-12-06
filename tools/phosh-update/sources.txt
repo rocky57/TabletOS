@@ -7,5 +7,12 @@ pixman 0.46.4-1
 libdisplay-info 0.3.0-1
 gmobile 0.7.5-1
 callaudiod 0.1.99-1
+libnotify 0.8.8-1
+cellbroadcastd 0.0.3-2
+gnome-settings-daemon 51.0-2
 phoc 0.59.0-1
 phosh 0.59.0-1
+phosh-osk-stevia 0.59.0-1
+phosh-file-selector 0.2.1-1
+xdg-desktop-portal-phosh 0.59.0-1
+phosh-mobile-settings 0.59.0-1

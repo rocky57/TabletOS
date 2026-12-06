@@ -1,5 +1,5 @@
 name: TabletOS 0.7.0 Phosh backport lab
-run-name: "Phosh 0.59 / Phoc 0.59 / RC #${{ github.run_number }}"
+run-name: "Phosh 0.59 / Phoc 0.59 / RC12 dependency lab #${{ github.run_number }}"
 on:
   push:
     paths:
@@ -25,8 +25,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Portable safety tests
-        run: python3 tools/phosh-update/test-phosh-update.py
+      - name: Portable safety and RC12 dependency planning tests
+        run: |
+          python3 tools/phosh-update/test-phosh-update.py
+          python3 tools/phosh-update/test-rc12-preflight.py
       - name: Rebuild sources in Debian 13 amd64 (no Testing binary repositories)
         run: |
           set -Eeuo pipefail
