@@ -1,0 +1,295 @@
+name: Build TabletOS Miix Forky 0.7.0 (experimental)
+run-name: "Miix Forky 0.7.0 / build #${{ github.run_number }} / ${{ github.sha }}"
+on:
+  push:
+    paths:
+      - 'tools/forky/**'
+      - '.github/workflows/build-miix-forky.yml'
+  workflow_dispatch:
+    inputs:
+      force_kernel:
+        description: Bypass the exact compiled kernel cache
+        type: boolean
+        default: false
+      keep_failed_image:
+        description: Retain a failed image for diagnostic retest
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: tabletos-forky-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate experimental integration before spending build time
+        run: |
+          python3 devices/lenovo-miix-300-10iby/performance/test-performance.py
+          python3 devices/lenovo-miix-300-10iby/performance/test-userspace.py
+          python3 tests/test-virtual-lab.py
+          python3 devices/lenovo-miix-300-10iby/performance/test-ci-cache.py
+          python3 devices/lenovo-miix-300-10iby/performance/test-modern-ui.py
+          python3 devices/lenovo-miix-300-10iby/performance/test-tablet-experience.py
+          python3 devices/lenovo-miix-300-10iby/performance/prepare-ci.py "$GITHUB_WORKSPACE"
+      - name: Install kernel build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential bc bison flex libssl-dev libelf-dev zstd xz-utils cpio kmod rsync python3 libncurses-dev python3-gi gir1.2-gtk-3.0 librsvg2-common xvfb xauth
+          xvfb-run -a /usr/bin/python3 devices/lenovo-miix-300-10iby/performance/perf_ui.py --smoke-test
+          xvfb-run -a /usr/bin/python3 devices/lenovo-miix-300-10iby/performance/health_check.py --smoke-test
+      - name: Render Modern UI with native GTK before kernel cache/build
+        run: |
+          mkdir -p "$RUNNER_TEMP/modern-ui-preview"
+          for theme in aurora midnight light lite; do
+            xvfb-run -a -s '-screen 0 1280x800x24' /usr/bin/python3 common/tablet-shell/tabletos-launcher --smoke-test --theme="$theme" --snapshot="$RUNNER_TEMP/modern-ui-preview/$theme.png"
+            test -s "$RUNNER_TEMP/modern-ui-preview/$theme.png"
+          done
+          xvfb-run -a -s '-screen 0 800x1100x24' /usr/bin/python3 common/tablet-shell/tabletos-launcher --smoke-test --portrait-test --theme=aurora --snapshot="$RUNNER_TEMP/modern-ui-preview/portrait.png"
+          test -s "$RUNNER_TEMP/modern-ui-preview/portrait.png"
+          xvfb-run -a /usr/bin/python3 common/tablet-shell/tabletos-launcher --smoke-test --classic
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: miix-forky-base-ui-preview-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/modern-ui-preview/*.png
+          if-no-files-found: warn
+          retention-days: 1
+      - name: Extract signed Debian amd64 baseline configuration
+        run: bash devices/lenovo-miix-300-10iby/performance/debian-config.sh "$RUNNER_TEMP/debian.config"
+      - name: Compute exact kernel cache identity
+        id: kernel-key
+        run: |
+          key=$(python3 devices/lenovo-miix-300-10iby/performance/kernel-cache.py key "$RUNNER_TEMP/debian.config" "$RUNNER_TEMP/kernel-cache-inputs.json")
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          echo "Kernel cache identity: $key"
+      - name: Restore compiled kernel and corresponding source (exact key only)
+        if: inputs.force_kernel != true
+        id: kernel-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/miix-perf
+          key: ${{ steps.kernel-key.outputs.key }}
+      - name: Validate cache or select full compilation
+        id: kernel-validate
+        env:
+          CACHE_HIT: ${{ steps.kernel-cache.outputs.cache-hit }}
+        run: |
+          if [[ $CACHE_HIT == true ]] && python3 devices/lenovo-miix-300-10iby/performance/kernel-cache.py verify "$RUNNER_TEMP/miix-perf" "$RUNNER_TEMP/kernel-cache-inputs.json"; then
+            echo 'reuse=true' >> "$GITHUB_OUTPUT"
+            echo 'KERNEL CACHE HIT - reusing verified kernel, modules and source'
+          else
+            rm -rf -- "$RUNNER_TEMP/miix-perf"
+            echo 'reuse=false' >> "$GITHUB_OUTPUT"
+            echo 'KERNEL CACHE MISS, bypass or invalid bundle - compiling kernel'
+          fi
+      - name: Build pinned Linux LTS, modules and source bundle
+        if: steps.kernel-validate.outputs.reuse != 'true'
+        run: |
+          bash devices/lenovo-miix-300-10iby/performance/build-kernel.sh "$RUNNER_TEMP/debian.config" "$RUNNER_TEMP/miix-perf"
+          cp "$RUNNER_TEMP/kernel-cache-inputs.json" "$RUNNER_TEMP/miix-perf/cache-inputs.json"
+      - name: Verify the selected kernel bundle before use
+        run: python3 devices/lenovo-miix-300-10iby/performance/kernel-cache.py verify "$RUNNER_TEMP/miix-perf" "$RUNNER_TEMP/kernel-cache-inputs.json"
+      - name: Save compiled kernel even if a later image or GUI test fails
+        if: steps.kernel-validate.outputs.reuse != 'true' && steps.kernel-cache.outputs.cache-hit != 'true' && inputs.force_kernel != true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/miix-perf
+          key: ${{ steps.kernel-key.outputs.key }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: miix-forky-kernel-${{ github.run_id }}
+          path: ${{ runner.temp }}/miix-perf/payload/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: miix-forky-source-${{ github.run_id }}
+          path: ${{ runner.temp }}/miix-perf/source/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: miix-forky-config-diagnostic-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/miix-perf/source/config-audit.txt
+          if-no-files-found: ignore
+          retention-days: 1
+  image:
+    needs: kernel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select experimental build in this disposable checkout only
+        run: |
+          python3 tools/forky/test-forky.py
+          python3 tools/forky/prepare-forky.py "$GITHUB_WORKSPACE"
+          bash -n common/system/build-rootfs.sh
+          bash -n devices/lenovo-miix-300-10iby/boot/Install-TabletOS-Miix.sh
+          bash -n devices/lenovo-miix-300-10iby/boot/build-sd-image.sh
+      - uses: actions/download-artifact@v4
+        with:
+          name: miix-forky-kernel-${{ github.run_id }}
+          path: ${{ runner.temp }}/kernel-payload
+      - name: Install image build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends grub-efi-ia32-bin grub-efi-amd64-bin grub-common dosfstools mtools fdisk e2fsprogs qemu-system-x86 qemu-utils ovmf ovmf-ia32 zstd initramfs-tools-core cpio kmod
+      - name: Determine weekly Debian download cache identity
+        id: deb-key
+        run: |
+          echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      - name: Restore Debian package downloads (not installed rootfs)
+        id: deb-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/tabletos-deb-cache
+          key: miix-forky-downloads-v1-${{ steps.deb-key.outputs.week }}-${{ hashFiles('common/system/build-rootfs.sh') }}
+      - name: Build Debian rootfs using current signed indexes
+        run: |
+          mkdir -p "$RUNNER_TEMP/tabletos-deb-cache/bootstrap" "$RUNNER_TEMP/tabletos-deb-cache/apt"
+          set -o pipefail
+          bash common/system/build-rootfs-ci.sh amd64 "$RUNNER_TEMP/rootfs-miix" 2>&1 | tee "$RUNNER_TEMP/forky-rootfs.log"
+          test "$(cat "$RUNNER_TEMP/rootfs-miix/usr/share/tabletos/distribution-suite")" = forky
+          test "$(cat "$RUNNER_TEMP/rootfs-miix/usr/share/tabletos/image-version")" = 0.7.0
+          test "$(cat "$RUNNER_TEMP/rootfs-miix/usr/share/tabletos/shell-version")" = 0.7.0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: miix-forky-rootfs-log-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/forky-rootfs.log
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Prepare download cache for saving
+        id: deb-size
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/tabletos-deb-cache"
+          size=$(du -sm "$RUNNER_TEMP/tabletos-deb-cache" | cut -f1)
+          echo "Debian downloads cache: ${size} MiB"
+          if ((size > 0 && size <= 2048)); then echo 'save=true' >> "$GITHUB_OUTPUT"; fi
+      - name: Save Debian package downloads before tests
+        if: steps.deb-cache.outputs.cache-hit != 'true' && steps.deb-size.outputs.save == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/tabletos-deb-cache
+          key: miix-forky-downloads-v1-${{ steps.deb-key.outputs.week }}-${{ hashFiles('common/system/build-rootfs.sh') }}
+      - name: Add performance kernel alongside Debian kernel and build image
+        run: |
+          sudo bash devices/lenovo-miix-300-10iby/performance/install-rootfs.sh "$RUNNER_TEMP/rootfs-miix" "$RUNNER_TEMP/kernel-payload"
+          sudo bash devices/lenovo-miix-300-10iby/boot/build-sd-image.sh "$RUNNER_TEMP/rootfs-miix" "$RUNNER_TEMP/miix-image" "$RUNNER_TEMP/miix-split-test"
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/miix-image" "$RUNNER_TEMP/miix-split-test"
+          test "$(cat "$RUNNER_TEMP/rootfs-miix/usr/share/tabletos/miix-performance-kernel")" = 6.12.120-tabletos-miix-p1
+          grep -q '6.12.120-tabletos-miix-p1' "$RUNNER_TEMP/miix-image/internal-efi-kit/slot.txt"
+          grep -q '6.12.120-tabletos-miix-p1' "$RUNNER_TEMP/miix-image/efi-kit/grub.cfg"
+      - name: QEMU IA32 and x64 UEFI
+        run: bash devices/lenovo-miix-300-10iby/boot/test-uefi.sh "$RUNNER_TEMP/miix-image/TabletOS-Miix300-v0.4-SD.img" "$RUNNER_TEMP/boot-logs"
+      - name: QEMU split boot
+        run: bash devices/lenovo-miix-300-10iby/boot/test-split-boot.sh "$RUNNER_TEMP/miix-split-test" "$RUNNER_TEMP/boot-logs"
+      - name: QEMU actual IA32 rEFInd
+        run: bash devices/lenovo-miix-300-10iby/performance/test-refind-boot.sh "$RUNNER_TEMP/miix-split-test" "$RUNNER_TEMP/miix-image/internal-efi-kit" "$RUNNER_TEMP/boot-logs"
+      - name: Build canonical installer ZIP parts before mandatory GUI test
+        run: |
+          sudo rm -rf -- "$RUNNER_TEMP/rootfs-miix" "$RUNNER_TEMP/miix-split-test"
+          cd "$RUNNER_TEMP/miix-image"
+          python3 "$GITHUB_WORKSPACE/installers/windows/make_manifest.py" . raw
+          zstd -T2 -8 --rm TabletOS-Miix300-v0.4-SD.img
+          sha256sum TabletOS-Miix300-v0.4-SD.img.zst Install-TabletOS-Miix.sh > SHA256SUMS
+          python3 "$GITHUB_WORKSPACE/installers/windows/make_manifest.py" . final
+          python3 "$GITHUB_WORKSPACE/installers/windows/package_release.py" . "$RUNNER_TEMP/miix-perf-release"
+          cp "$GITHUB_WORKSPACE/devices/lenovo-miix-300-10iby/performance/README.md" "$RUNNER_TEMP/miix-perf-release/README-PERFORMANCE.md"
+          cp kernel-config.txt packages.tsv build-info.json "$RUNNER_TEMP/miix-perf-release/"
+          cp "$GITHUB_WORKSPACE/tools/forky/README.md" "$RUNNER_TEMP/miix-perf-release/README-FORKY.md"
+      - name: Virtual Lab - capture actual IA32 framebuffer after GUI readiness
+        timeout-minutes: 25
+        run: |
+          python3 tools/TabletOS-VirtualLab.py "$RUNNER_TEMP/miix-perf-release/TabletOS-Miix-download.json" \
+            --offline --firmware-source installed --expect 6.12.120-tabletos-miix-p1 --work-dir "$RUNNER_TEMP/virtual-lab-work" \
+            --headless --cpu-model Westmere --vga std --require-gui --seconds 840 --after-boot 30 --output "$RUNNER_TEMP/virtual-lab"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: miix-forky-virtual-lab-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/virtual-lab/
+          if-no-files-found: warn
+          retention-days: 1
+      - name: Preserve failed image for diagnostic retest (manual opt-in only)
+        id: diagnostic-image
+        if: failure() && inputs.keep_failed_image == true
+        run: |
+          raw="$RUNNER_TEMP/miix-image/TabletOS-Miix300-v0.4-SD.img"
+          out="$RUNNER_TEMP/diagnostic-image"
+          if [[ -s "$RUNNER_TEMP/miix-perf-release/TabletOS-Miix-download.json" ]]; then
+            mkdir -p "$out"
+            cp -l "$RUNNER_TEMP/miix-perf-release/TabletOS-Miix-download.json" "$RUNNER_TEMP/miix-perf-release/"TabletOS-Miix.zip.part* "$out/"
+          elif [[ -s $raw ]]; then
+            mkdir -p "$out"
+            zstd -T2 -3 "$raw" -o "$out/diagnostic.img.zst"
+            (cd "$out"; sha256sum diagnostic.img.zst > SHA256SUMS)
+          else echo 'No image available'; exit 0; fi
+          echo 'saved=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: failure() && steps.diagnostic-image.outputs.saved == 'true'
+        with:
+          name: miix-forky-diagnostic-image-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diagnostic-image/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TabletOS-Miix-Forky-v0.7.0-run${{ github.run_id }}
+          path: ${{ runner.temp }}/miix-perf-release/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: miix-forky-boot-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/boot-logs/
+          if-no-files-found: ignore
+          retention-days: 1
+  publish-preview:
+    needs: image
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: TabletOS-Miix-Forky-v0.7.0-run${{ github.run_id }}
+          path: ${{ runner.temp }}/release
+      - uses: actions/download-artifact@v4
+        with:
+          name: miix-forky-source-${{ github.run_id }}
+          path: ${{ runner.temp }}/source
+      - name: Publish explicitly separate experimental release (never stable auto-update)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd "$RUNNER_TEMP/source"; sha256sum -c SHA256SUMS)
+          read -r TAG BUILD ATTEMPT < <(python3 - "$RUNNER_TEMP/release/TabletOS-Miix-download.json" <<'PYIDENTITY'
+          import json,os,sys
+          b=json.load(open(sys.argv[1]))['build']
+          assert b['imageVersion']=='0.7.0' and b['shellVersion']=='0.7.0' and b['commit']==os.environ['GITHUB_SHA'] and b['runId']==int(os.environ['GITHUB_RUN_ID'])
+          print(f"miix-forky-v0.7.0-{b['runId']}-{b['buildAttempt']}",b['buildNumber'],b['buildAttempt'])
+          PYIDENTITY
+          )
+          tar -C "$RUNNER_TEMP/source" -cf "$RUNNER_TEMP/release/miix-kernel-corresponding-source.tar" .
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "TabletOS Miix Forky Edition v0.7.0 / build #${BUILD}.${ATTEMPT}" --notes 'Experimental fresh Debian Forky image. Native Debian Phosh/Phoc/Stevia packages, existing Miix kernel, verified IA32 and x64 boot, split boot, rEFInd, and mandatory QEMU GUI framebuffer. Physical hardware not yet validated. Not a Stable OTA or in-place distribution upgrade. Download the index and all ZIP parts together; use a spare SD. Kernel corresponding source and actual package versions included.'
+          gh release upload "$TAG" "$RUNNER_TEMP/release/"* --repo "$GITHUB_REPOSITORY"
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false

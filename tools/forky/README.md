@@ -1,0 +1,57 @@
+# TabletOS Miix 0.7.0 Forky Edition (experimental)
+
+This is a NEW image for Lenovo Miix 300-10IBY, not an upgrade of Debian 13.
+The existing Stable image, Aurora 0.6.16 OTA, source backport laboratory,
+release catalogue, boot tools and kernel recipes remain unchanged in Git.
+Only the isolated image build checkout receives the Forky overlay.
+
+## Build
+
+- Workflow: **Build TabletOS Miix Forky 0.7.0 (experimental)**.
+- Fresh amd64 rootfs from authenticated `forky` indexes, not `testing` or `sid`.
+- Native Debian Phosh, Phoc, Mobile Settings, Stevia and portal, at least
+  0.59.0. No forced dependencies, custom backports or unstable binary imports.
+- Package versions are resolved when the build runs and recorded in packages.tsv.
+  Testing is rolling; exact package versions can differ between builds.
+- Keep the exact existing 6.12.120-tabletos-miix-p1 kernel recipe and cache
+  identity. A valid cache hit is reused; a miss uses the existing build process.
+  Also retain the native Debian kernel as in the existing image builder.
+- Current Aurora launcher, Mode Manager (including keyboard rotation fix),
+  Smart Wake, performance engine and hardware diagnostics. The image/shell
+  identity is 0.7.0; internal performance-state protocol stays 0.6.6.
+- The rootfs retains existing Intel VA-API, Mesa, firmware and hardware tools.
+- Stable shell OTA selection is disabled in this new image. A separate Forky
+  OTA may be added later. Debian package updates remain distinct from OTA.
+
+The full existing QEMU IA32/x64 UEFI, split boot, rEFInd, and actual GUI
+framebuffer gates remain mandatory. The Forky guest additionally verifies
+native graphical package versions and the running Phoc process before the
+GUI-ready marker. Build logs and VM logs are retained; optional failed image
+retention is available on manual workflow dispatch. No automatic hardware
+writes occur during CI. Successful QEMU is not a physical hardware test.
+
+## Download / install
+
+After both kernel and image jobs succeed, a separate prerelease
+`miix-forky-v0.7.0-<run>-<attempt>` is published without setting Latest.
+The existing Windows installer and Virtual Lab automatic catalogues remain
+Stable-only; they deliberately will not choose this experimental tag.
+Download `TabletOS-Miix-download.json` and ALL `TabletOS-Miix.zip.partNNN`
+files from the same Forky release (or successful workflow artifact) into one
+folder. Use the existing installer's local package/index selector, or pass
+the local JSON to `TabletOS-VirtualLab.py`. Keep all parts together.
+
+Use a spare SD. The image and boot kit retain the existing 0.4.0 installer
+format; the internal boot entry is specific to the new root UUID and boot kit.
+Do not overwrite the working Stable SD or remove its working EFI entry.
+On the Miix use the existing Add / Repair TabletOS Boot operation for the
+new card after a verified write. Check available EFI space first.
+
+## Acceptance on physical Miix
+
+Before adopting Forky daily: test touchscreen, display rotation, keyboard
+attach/detach, Wi-Fi, Bluetooth, sound, camera, suspend/resume, battery and
+hardware rendering (DRI/Crocus and VA-API H.264). Compare cold boot and idle
+RAM with Stable using the existing Performance and Health Check panels.
+Debian Testing can temporarily lose packages or lag security updates.
+This preview is not a supported Stable distribution upgrade.
