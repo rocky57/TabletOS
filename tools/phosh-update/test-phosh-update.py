@@ -376,6 +376,61 @@ runuser(){
         s=(HERE/'lab-image.sh').read_text();self.assertIn('[[ -f $image && ! -L $2',s);self.assertIn('losetup --find --show --partscan "$image"',s)
         self.assertIn('cmp "$out/boot.before" "$out/boot.after"',s)
 
+# AURORA_070_RC11_APT_NO_REMOVE
+class NoRemovalSolver(unittest.TestCase):
+    def setUp(self):
+        self.baseline={'phosh':'0.46','phoc':'0.46','squeekboard':'1.0'}
+        self.targets={'phosh':U.TARGET,'phoc':U.TARGET}
+        self.good='Inst phosh [0.46] ('+U.TARGET+')\nInst phoc [0.46] ('+U.TARGET+')\n'
+        self.removal='Remv squeekboard [1.0]\n'+self.good
+        self.expected={'phosh':('0.46',U.TARGET),'phoc':('0.46',U.TARGET)}
+
+    def test_strict_primary_success(self):
+        with patch.object(U,'lab_apt_probe',return_value=(0,self.good)) as probe:
+            self.assertEqual(U.resolve_assembly_plan(self.baseline,self.targets),self.expected)
+            probe.assert_called_once_with(self.targets,None,True,None)
+
+    def test_strict_alternative_solver(self):
+        with patch.object(U,'lab_apt_probe',side_effect=[(100,''),(0,self.good)]) as probe:
+            self.assertEqual(U.resolve_assembly_plan(self.baseline,self.targets),self.expected)
+            self.assertEqual(probe.call_args.args,(self.targets,'3.0',True,None))
+
+    def test_diagnostic_never_accepted_and_keep_retry(self):
+        with patch.object(U,'lab_apt_probe',side_effect=[(100,'')]*3+[(0,self.removal),(0,self.good)]) as probe:
+            self.assertEqual(U.resolve_assembly_plan(self.baseline,self.targets),self.expected)
+            self.assertEqual(probe.call_args.args,(self.targets,'3.0',True,{'squeekboard':'1.0'}))
+            self.assertEqual(probe.call_args_list[3].args,(self.targets,'3.0',False))
+
+    def test_removal_even_if_solver_reports_success_is_rejected(self):
+        with patch.object(U,'lab_apt_probe',return_value=(0,self.removal)),patch.object(U,'report_apt_conflicts') as report:
+            with self.assertRaisesRegex(RuntimeError,'No approved removal-free'):
+                U.resolve_assembly_plan(self.baseline,self.targets)
+            report.assert_called_once_with({'squeekboard'},self.baseline,self.targets)
+
+    def test_no_relaxation_of_package_allowlist(self):
+        for extra in ('Remv squeekboard [1.0]','Purg phoc [0.46]', 'Inst systemd [1] (2)', 'Inst phosh:arm64 [1] (2)'):
+            with self.assertRaises((RuntimeError,ValueError)):
+                U.checked_assembly_plan(self.good+extra,self.baseline,self.targets)
+        with self.assertRaises(RuntimeError):U.checked_assembly_plan('Inst phosh [0.46] ('+U.TARGET+')',self.baseline,self.targets)
+        with self.assertRaises(RuntimeError):U.checked_assembly_plan(self.good.replace('[0.46]','[0.45]'),self.baseline,self.targets)
+
+    def test_all_probes_are_simulations(self):
+        fake=subprocess.CompletedProcess([],0,stdout='fixture plan')
+        with patch.object(U.subprocess,'run',return_value=fake) as run:
+            for strict in (True,False):
+                U.lab_apt_probe(self.targets,'3.0',strict)
+                args=run.call_args.args[0]
+                self.assertEqual(args[:2],[U.APT,'-s'])
+                self.assertEqual('--no-remove' in args,strict)
+                self.assertNotIn('-y',args)
+                self.assertIn('install',args)
+            with self.assertRaises(ValueError):U.lab_apt_probe({'phosh;bad':'1'})
+            with self.assertRaises(ValueError):U.lab_apt_probe(self.targets,'--danger')
+
+    def test_forward_install_contract_unchanged(self):
+        self.assertIn('--no-remove',U.apt_args(Path('/tmp/bundle'),{'packages':[]}))
+        self.assertEqual(U.diagnostic_removals('Remv squeekboard [1.0]\nRemv foo:arm64 [2]'),{'squeekboard'})
+
 class Bundle(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.p=Path(self.tmp.name)

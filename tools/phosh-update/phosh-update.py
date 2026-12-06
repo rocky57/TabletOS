@@ -50,8 +50,13 @@ def allowed(name):
 
 def run(args, capture=False, cwd=None):
     print('+', ' '.join(map(str,args)), file=sys.stderr, flush=True)
-    q = subprocess.run([str(x) for x in args], cwd=cwd, env=ENV, check=True,
-                       text=True, stdout=subprocess.PIPE if capture else None)
+    try:
+        q = subprocess.run([str(x) for x in args], cwd=cwd, env=ENV, check=True,
+                           text=True, stdout=subprocess.PIPE if capture else None)
+    except subprocess.CalledProcessError as exc:
+        # Never discard the solver's stdout on failure (also useful offline).
+        if capture and exc.stdout: print(exc.stdout, file=sys.stderr, flush=True)
+        raise
     return q.stdout if capture else None
 
 def name_only(name):
@@ -317,6 +322,123 @@ def verify_wayland_plan(baseline, ops):
         if actual != v:
             raise RuntimeError('Wayland plan version mismatch: '+n)
 
+# AURORA_070_RC11_APT_NO_REMOVE
+# These helpers are used exclusively by assemble() in the disposable CI image.
+# An unrestricted diagnostic is ALWAYS a simulation; its plan is never used
+# as an approved transaction. Actual install, offline checks and rollback keep
+# their original safeguards.
+def lab_apt_probe(targets, solver=None, strict=True, keep=None):
+    if solver not in (None, 'internal', '3.0'):
+        raise ValueError('Unknown APT solver')
+    selected = dict(targets)
+    for name,version in (keep or {}).items():
+        if name in selected and selected[name] != version:
+            raise ValueError('Conflicting keep target: '+name)
+        selected[name] = version
+    for n,v in selected.items():
+        if not PKG.fullmatch(n) or not VER.fullmatch(v):
+            raise ValueError('Invalid package/version selector')
+    args = [APT, '-s', '--no-install-recommends']
+    if strict: args.append('--no-remove')
+    else: args += ['-o', 'APT::Get::Remove=true']
+    if solver is not None: args += ['--solver', solver]
+    args += ['install', *[n+'='+v for n,v in sorted(selected.items())]]
+    print('+', ' '.join(args), file=sys.stderr, flush=True)
+    try:
+        q = subprocess.run(args, env=ENV, check=False, text=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
+    except subprocess.TimeoutExpired as exc:
+        raw=exc.stdout or ''
+        if isinstance(raw,bytes):raw=raw.decode('utf-8','replace')
+        print(raw,flush=True)
+        print('APT simulation timed out',file=sys.stderr,flush=True)
+        return 124,raw
+    output = q.stdout or ''
+    print(output,flush=True)
+    return q.returncode,output
+
+
+def checked_assembly_plan(output, baseline, targets):
+    # Reject every removal, purge, unknown package, architecture and duplicate.
+    ops=plan_ops(output)
+    for n,(old,new) in ops.items():
+        if baseline.get(n)!=old or new is None:
+            raise RuntimeError('APT baseline differs: '+n)
+    for n,v in targets.items():
+        actual=ops[n][1] if n in ops else baseline.get(n)
+        if actual!=v:raise RuntimeError('APT target not satisfied: '+n)
+    return ops
+
+
+def diagnostic_removals(output):
+    # Read-only diagnostic extraction; do NOT call plan_ops(rollback=True).
+    # A proposed removal of a foreign-architecture or unknown package is
+    # logged but not eligible for an automated exact-version retry.
+    names=set()
+    for line in output.splitlines():
+        if not line.startswith(('Remv ', 'Purg ')):continue
+        print('APT_PROPOSED_REMOVAL:',line,flush=True)
+        try:names.add(name_only(line.split()[1]))
+        except (ValueError,IndexError):continue
+    return names
+
+
+def report_apt_conflicts(names,baseline,targets):
+    print('=== APT conflict diagnostics (read only) ===',flush=True)
+    def report(args):
+        try:
+            q=subprocess.run(args,env=ENV,check=False,text=True,stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT,timeout=30)
+            print('+', ' '.join(args),flush=True);print(q.stdout or '',flush=True)
+        except (OSError,subprocess.TimeoutExpired) as exc:
+            print('Diagnostic unavailable:',exc,flush=True)
+    # Always print the key package candidates; also inspect proposed removals.
+    packages=sorted(set(names)|{'phosh','phoc','phosh-common','phosh-mobile-tweaks',
+                                'phosh-mobile-settings','squeekboard','libwayland-server0'})
+    report(['/usr/bin/apt-cache','policy',*packages[:32]])
+    for n in sorted(names)[:20]:
+        if n not in baseline:continue
+        report(['/usr/bin/dpkg-query','-W',
+                '-f=${binary:Package} ${Version}\nDepends: ${Depends}\nPre-Depends: ${Pre-Depends}\nBreaks: ${Breaks}\nConflicts: ${Conflicts}\n',n])
+        report(['/usr/bin/apt-cache','rdepends','--installed',n])
+    for n in ('phosh','phoc','phosh-common','phosh-mobile-tweaks'):
+        if n in targets:report(['/usr/bin/apt-cache','show',n+'='+targets[n]])
+    print('=== End APT conflict diagnostics ===',flush=True)
+
+
+def resolve_assembly_plan(baseline,targets):
+    # Try normal and alternative solvers with exactly the same strict safety
+    # rules. The only possible return is a validated no-removal transaction.
+    def strict_attempt(solver,keep=None):
+        rc,output=lab_apt_probe(targets,solver,True,keep)
+        if rc:return None
+        try:return checked_assembly_plan(output,baseline,{**targets,**(keep or {})})
+        except (RuntimeError,ValueError) as exc:
+            print('Rejected APT plan:',exc,flush=True);return None
+    for solver in (None,'3.0','internal'):
+        ops=strict_attempt(solver)
+        if ops is not None:
+            print('PASS: strict no-removal solver:',solver or 'default',flush=True)
+            return ops
+    # If both solvers want removals, inspect the raw simulation and attempt
+    # to preserve those exact installed versions. Never change the allowlist.
+    all_removed=set()
+    for solver in ('3.0','internal'):
+        print('=== APT diagnostic simulation:',solver,'===',flush=True)
+        _,output=lab_apt_probe(targets,solver,False)
+        removed=diagnostic_removals(output);all_removed.update(removed)
+        if not removed or len(removed)>20:continue
+        if any(n not in baseline or n in targets for n in removed):continue
+        keep={n:baseline[n] for n in sorted(removed)}
+        print('Retrying while keeping exact installed versions:',keep,flush=True)
+        ops=strict_attempt(solver,keep)
+        if ops is not None:
+            print('PASS: strict no-removal plan with explicit keep versions',flush=True)
+            return ops
+    report_apt_conflicts(all_removed,baseline,targets)
+    raise RuntimeError('No approved removal-free APT plan; see APT_PROPOSED_REMOVAL and conflict diagnostics. No packages changed.')
+
+
 def assemble(repo,bundle):
     """Run against the ACTUAL disposable Miix rootfs with CI-only APT repo configured."""
     check_device(True)
@@ -341,8 +463,7 @@ def assemble(repo,bundle):
     for n,v in wayland_targets(baseline).items():
         if n in targets and targets[n]!=v:raise RuntimeError('Conflicting local Wayland build: '+n)
         targets[n]=v
-    out=run([APT,'-s','--no-remove','--no-install-recommends','install',*[n+'='+v for n,v in sorted(targets.items())]],True)
-    print(out,flush=True);ops=plan_ops(out)
+    ops=resolve_assembly_plan(baseline,targets)
     verify_xkb_plan(baseline,xkb,ops)
     verify_wayland_plan(baseline,ops)
     verify_dconf_plan(baseline,ops)
