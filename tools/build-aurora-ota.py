@@ -10,7 +10,8 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PERF = pathlib.Path('devices/lenovo-miix-300-10iby/performance')
 BRIDGE = '0.6.7'
-PERFORMANCE = '0.6.11'
+PERFORMANCE = '0.6.12'
+# AURORA_0612_PACKAGE
 # AURORA_0611_PACKAGE
 # AURORA_0610_PACKAGE: publish new version only.
 # AURORA_069_PACKAGE: old released artifacts are immutable.

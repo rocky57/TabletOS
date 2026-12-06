@@ -3,7 +3,8 @@
 
 MODERN_VERSION = '0.6.6'
 # AURORA_0610_CLEAN_HOME
-MODERN_UI_REVISION = 'aurora-3.4-navigation'
+# AURORA_0612_MICROSOFT
+MODERN_UI_REVISION = 'aurora-3.5-connect'
 # Previous revision: aurora-3.1-tablet-experience
 # id, caption, category, action type, immutable action, background, icon foreground
 MODERN_APPS = (
@@ -13,6 +14,8 @@ MODERN_APPS = (
     ('max', 'HBO Max', 'Multimedia', 'web', 'https://www.hbomax.com/', '#4032aa', '#ffffff'),
     ('spotify', 'Spotify', 'Multimedia', 'web', 'https://open.spotify.com/', '#121b22', '#38dc80'),
     ('prime', 'Prime Video', 'Multimedia', 'web', 'https://www.primevideo.com/', '#0883ce', '#ffffff'),
+    ('teams', 'Teams', 'Microsoft', 'web', 'https://teams.microsoft.com/', '#5758bd', '#ffffff'),
+    ('onedrive', 'OneDrive', 'Microsoft', 'onedrive', None, '#1976d2', '#ffffff'),
     ('files', 'Pliki', 'System', 'files', None, '#1b9cee', '#ffffff'),
     ('movies', 'Filmy', 'Multimedia', 'movies', None, '#2253cf', '#ffffff'),
     ('docs', 'Dokumenty', 'Google', 'web', 'https://docs.google.com/document/', '#2979f2', '#ffffff'),
@@ -34,7 +37,7 @@ MODERN_APPS = (
 )
 MODERN_BY_ID = {a[0]: a for a in MODERN_APPS}
 MODERN_DOCK = ('apps', 'files', 'internet', 'youtube', 'netflix', 'spotify', 'docs', 'terminal', 'settings', 'performance')
-MODERN_CATEGORIES = ('Wszystkie', 'Multimedia', 'Google', 'System')
+MODERN_CATEGORIES = ('Wszystkie', 'Multimedia', 'Google', 'Microsoft', 'System')
 MODERN_THEMES = {
     'aurora': ('Aurora 2', '#081537', '#153c83', '#533a8b', '#e36c9d', '#ffffff', '#e3eaff', 'rgba(20,33,69,0.69)', 'rgba(255,255,255,0.18)', '#39b8ff'),
     'midnight': ('Midnight', '#080f22', '#182f52', '#253056', '#34355f', '#f4f7ff', '#becde4', 'rgba(12,21,40,0.88)', 'rgba(255,255,255,0.10)', '#66d5ed'),
@@ -43,6 +46,8 @@ MODERN_THEMES = {
 }
 # Hand-authored geometric symbols; no external icon downloads or font glyph dependency.
 _MODERN_SHAPES = {
+    'teams': '<circle cx="58" cy="30" r="11" fill="#d9d8ff" stroke="none"/><circle cx="76" cy="37" r="8" fill="#c2c1ff" stroke="none"/><path d="M45 43h28v18q0 15-14 15T45 61Z" fill="#a7a5f5" stroke="none"/><path d="M70 46h13v13q0 11-13 11Z" fill="#c2c1ff" stroke="none"/><rect x="18" y="31" width="40" height="40" rx="8" fill="#4646ad" stroke="none"/><path d="M28 42h20M38 42v19" stroke="#fff" stroke-width="5"/>',
+    'onedrive': '<path d="M19 59q-5-13 8-20 1-13 16-14 13-12 28 3 12 0 16 15 11 8 4 21-4 8-17 8H34Q22 72 19 59Z" fill="#e9f4ff" stroke="none"/><path d="M18 57q9-15 24-7 11-16 27-9 13-3 19 13 4 15-12 18H33Q20 72 18 57Z" fill="#78c7ff" stroke="none"/>',
     'internet': '<circle cx="48" cy="48" r="24"/><ellipse cx="48" cy="48" rx="11" ry="24"/><path d="M24 48h48M30 35h36M30 61h36"/>',
     'youtube': '<rect x="20" y="29" width="56" height="38" rx="11" fill="currentColor" stroke="none"/><path d="M43 39l17 9-17 9Z" fill="#fff" stroke="none"/>',
     'netflix': '<path d="M34 22v52m28-52v52M34 22l28 52" stroke-width="12" stroke-linecap="square"/>',
@@ -90,6 +95,7 @@ _MODERN_SHAPES.update({
 })
 
 _MODERN_TILE_COLORS = {
+    'teams': ('#9291ef','#4546ae'), 'onedrive': ('#42b5ff','#1459bd'),
     'internet': ('#ffffff','#dce8f9'), 'files': ('#fcfdff','#d7e6fb'),
     'youtube': ('#ffffff','#e3e9f5'), 'netflix': ('#242a35','#090b12'),
     'spotify': ('#1d292d','#070f15'), 'docs': ('#4a9eff','#1559ca'),
@@ -302,6 +308,12 @@ def modern_app_list(window):
     d.set_default_size(620, 480); d.add_button('Zamknij', Gtk.ResponseType.CLOSE)
     scroll = Gtk.ScrolledWindow(); scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
     box = Gtk.ListBox(); box.set_selection_mode(Gtk.SelectionMode.NONE)
+    for key in ('teams','onedrive'):
+        b=Gtk.Button(label=MODERN_BY_ID[key][1]); b.set_size_request(-1,46)
+        def open_ms(_b, k=key):
+            d.response(Gtk.ResponseType.CLOSE)
+            GLib.idle_add(lambda: (modern_launch(window,k),False)[1])
+        b.connect('clicked',open_ms);box.add(b)
     apps = sorted((a for a in Gio.AppInfo.get_all() if a.should_show()), key=lambda a:a.get_display_name().casefold())
     for app in apps:
         b = Gtk.Button(label=app.get_display_name()); b.set_size_request(-1, 46)
@@ -330,6 +342,7 @@ def modern_launch(window, app_id):
         if shutil.which('tabletos-health-check'): subprocess.Popen(['tabletos-health-check'])
         else: diagnostics(window)
     elif kind == 'about': about(window)
+    elif kind == 'onedrive': modern_onedrive_dialog(window)
     elif kind == 'tube': modern_tube_dialog(window)
     elif kind == 'web':
         try:
@@ -470,7 +483,7 @@ def modern_screen_policy(width, height):
 
 def modern_shell_version():
     try: return Path('/usr/share/tabletos/shell-version').read_text().strip()
-    except OSError: return '0.6.11'
+    except OSError: return '0.6.12'
 
 
 # AURORA_0611_NAVIGATION: no visible navigation bars, no raw input capture.
@@ -716,6 +729,154 @@ def modern_start_system_gestures(window, local_navigation):
     return stop
 
 
+# AURORA_0612_CAMERA: explicit read-only enumeration and opt-in frame test.
+MICROSOFT_URLS = {
+    'teams': 'https://teams.microsoft.com/',
+    'personal': 'https://onedrive.live.com/',
+    'work': 'https://onedrive.cloud.microsoft/',
+}
+
+
+def modern_open_web(window, url):
+    try:
+        cmd = modern_browser_command(url, shutil.which)
+        if not cmd: raise RuntimeError('Brak przegladarki')
+        proc = Gio.Subprocess.new(cmd, Gio.SubprocessFlags.NONE)
+        def done(child, result):
+            try: child.wait_check_finish(result)
+            except GLib.Error:
+                if window.get_visible(): modern_error(window, 'Nie udalo sie uruchomic przegladarki.')
+        proc.wait_check_async(None, done)
+    except (OSError, ValueError, RuntimeError, GLib.Error) as err:
+        modern_error(window, str(err))
+
+
+def modern_onedrive_dialog(window):
+    d=Gtk.Dialog(title='OneDrive', transient_for=window, flags=0)
+    d.set_default_size(360,220); d.add_button('Anuluj',Gtk.ResponseType.CANCEL)
+    box=d.get_content_area(); box.set_border_width(12); box.set_spacing(10)
+    box.pack_start(Gtk.Label(label='Wybierz rodzaj konta Microsoft',wrap=True),False,False,0)
+    for key,label in (('work','Konto sluzbowe / szkolne'),('personal','Konto osobiste')):
+        b=Gtk.Button(label=label); b.set_size_request(-1,48)
+        b.connect('clicked',lambda _,k=key:d.response(1 if k=='work' else 2))
+        box.pack_start(b,False,False,0)
+    d.modern_edge=modern_install_edge_drag(d,lambda action:modern_dialog_navigation(d,action))
+    d.show_all(); response=d.run(); d.destroy()
+    if response in (1,2): modern_open_web(window,MICROSOFT_URLS['work' if response==1 else 'personal'])
+
+
+def modern_camera_node_names(root=None):
+    import re, stat
+    root=Path('/dev') if root is None else Path(root)
+    result=[]
+    for p in root.glob('video*'):
+        if not re.fullmatch(r'video[0-9]+',p.name): continue
+        try:
+            if stat.S_ISCHR(p.stat().st_mode): result.append(p.name)
+        except OSError: pass
+    return sorted(result,key=lambda n:int(n[5:]))
+
+
+def modern_camera_command(args, timeout=6):
+    try:
+        p=subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
+                         text=True,errors='replace',timeout=timeout,check=False)
+        return p.returncode,p.stdout[-12000:]
+    except (OSError,subprocess.SubprocessError) as err: return -1,str(err)
+
+
+def modern_camera_report():
+    import re
+    lines=['TabletOS: camera / microphone diagnostic', 'Kernel: '+os.uname().release]
+    nodes=modern_camera_node_names()
+    lines.append('V4L2 capture candidates: '+(', '.join(nodes) or 'none'))
+    try:
+        ids=[p.name for p in Path('/sys/bus/acpi/devices').iterdir()
+             if re.search(r'OVTI|OV56|OV26|HM2056|HIMX|INT347',p.name,re.I)]
+    except OSError: ids=[]
+    lines.append('ACPI sensor candidates: '+(', '.join(sorted(ids)) or 'none'))
+    try:
+        modules=[x.split()[0] for x in Path('/proc/modules').read_text().splitlines()
+                 if re.search(r'atomisp|ov5648|ov2680|hm2056|uvcvideo|videodev',x,re.I)]
+    except OSError: modules=[]
+    lines.append('Relevant loaded modules: '+(', '.join(modules) or 'none'))
+    for folder in (Path('/usr/lib/firmware'),Path('/usr/lib/firmware/intel')):
+        if folder.is_dir():
+            lines.append(str(folder)+': '+(', '.join(sorted(p.name for p in folder.glob('*shisp*'))) or 'no shisp match at this level'))
+    v4l=shutil.which('v4l2-ctl')
+    commands=[]
+    if v4l:
+        commands.append([v4l,'--list-devices'])
+        commands.extend([v4l,'--device=/dev/'+n,'--info'] for n in nodes[:12])
+    else: lines.append('v4l2-ctl unavailable (v4l-utils)')
+    media=shutil.which('media-ctl')
+    if media:
+        commands.extend([media,'-d',str(p),'-p'] for p in sorted(Path('/dev').glob('media[0-9]*'))[:4])
+    wpctl=shutil.which('wpctl')
+    if wpctl: commands.append([wpctl,'status'])
+    journal=shutil.which('journalctl')
+    if journal: commands.append([journal,'-b','-k','--no-pager','-n','60','--grep=atomisp|ov5648|ov2680|hm2056|shisp|camera|uvcvideo'])
+    for args in commands:
+        rc,output=modern_camera_command(args,4)
+        lines.append('\n$ '+' '.join(args)+'\nexit='+str(rc)+'\n'+output.strip())
+    lines.append('\nNo camera frame requested. A video device alone does not establish a working camera.\nReview device names and identifiers before sharing.')
+    return '\n'.join(lines)
+
+
+def modern_camera_frame(node):
+    if node not in modern_camera_node_names(): return -1,'Nie znaleziono urzadzenia kamery.'
+    tool=shutil.which('v4l2-ctl')
+    if not tool: return -1,'Brak v4l2-ctl.'
+    # Explicit user action only; no saved photo or video.
+    return modern_camera_command([tool,'--device=/dev/'+node,'--stream-mmap=3','--stream-count=1','--stream-to=/dev/null','--verbose'],10)
+
+
+def modern_camera_dialog(window):
+    import threading
+    d=Gtk.Dialog(title='Kamera i mikrofon - diagnostyka',transient_for=window,flags=0)
+    d.set_default_size(590,480); d.add_button('Zamknij',Gtk.ResponseType.CLOSE)
+    box=d.get_content_area(); box.set_border_width(10); box.set_spacing(8)
+    status=Gtk.Label(label='Raport lokalny. Test klatki wlacza kamere na chwile; nic nie zapisuje.',wrap=True,xalign=0)
+    box.pack_start(status,False,False,0)
+    refresh=Gtk.Button(label='Sprawdz sprzet'); refresh.set_size_request(-1,46);box.pack_start(refresh,False,False,0)
+    row=modern_box(False,6); selected=Gtk.ComboBoxText()
+    for node in modern_camera_node_names():selected.append_text(node)
+    selected.set_active(0);row.pack_start(selected,True,True,0)
+    frame=Gtk.Button(label='Test jednej klatki');frame.set_sensitive(selected.get_active_text() is not None)
+    row.pack_end(frame,False,False,0);box.pack_start(row,False,False,0)
+    scroll=Gtk.ScrolledWindow();scroll.set_policy(Gtk.PolicyType.AUTOMATIC,Gtk.PolicyType.AUTOMATIC)
+    output=Gtk.TextView();output.set_editable(False);output.set_monospace(True);output.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+    scroll.add(output);box.pack_start(scroll,True,True,0)
+    copy=Gtk.Button(label='Kopiuj raport');box.pack_start(copy,False,False,0)
+    copy.connect('clicked',lambda *_:Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(output.get_buffer().get_text(output.get_buffer().get_start_iter(),output.get_buffer().get_end_iter(),True),-1))
+    alive=[True]; busy=[False]
+    def run(job):
+        if busy[0]:return
+        busy[0]=True;refresh.set_sensitive(False);frame.set_sensitive(False);status.set_text('Sprawdzanie...')
+        def worker():
+            try: result=job()
+            except Exception as err: result='Diagnostic error: '+str(err)
+            def done():
+                if not alive[0]:return False
+                output.get_buffer().set_text(result)
+                busy[0]=False;refresh.set_sensitive(True);frame.set_sensitive(selected.get_active_text() is not None)
+                status.set_text('Gotowe. Skopiuj raport. Przed wyslaniem sprawdz identyfikatory.');return False
+            GLib.idle_add(done)
+        threading.Thread(target=worker,daemon=True).start()
+    refresh.connect('clicked',lambda *_:run(modern_camera_report))
+    def test_frame(*_):
+        node=selected.get_active_text()
+        if not node:return
+        def test():
+            rc,details=modern_camera_frame(node)
+            return 'Explicit frame test /dev/'+node+'\nexit='+str(rc)+'\n'+details+'\nNo file saved. Exit 0 is not a Teams compatibility test.'
+        run(test)
+    frame.connect('clicked',test_frame)
+    d.connect('destroy',lambda *_:alive.__setitem__(0,False))
+    d.modern_edge=modern_install_edge_drag(d,lambda action:modern_dialog_navigation(d,action))
+    d.show_all();d.run();d.destroy()
+
+
 def modern_tube_entries(data):
     import re
     result=[]
@@ -877,6 +1038,7 @@ def create_modern_window():
     osk=Gtk.Button(label='Pokaż klawiaturę');osk.connect('clicked',lambda *_:(pop.popdown(),mode_command('--keyboard','show')));options.pack_start(osk,False,False,0)
     hide_osk=Gtk.Button(label='Ukryj klawiaturę');hide_osk.connect('clicked',lambda *_:mode_command('--keyboard','hide'));options.pack_start(hide_osk,False,False,0)
     classic_diag=Gtk.Button(label='Klasyczna diagnostyka');classic_diag.connect('clicked',lambda *_:(pop.popdown(),diagnostics(window)));options.pack_start(classic_diag,False,False,0)
+    camera=Gtk.Button(label='Kamera i mikrofon - diagnostyka');camera.connect('clicked',lambda *_:(pop.popdown(),modern_camera_dialog(window)));options.pack_start(camera,False,False,0)
     tube_button=Gtk.Button(label='AuroraTube (test)'); tube_button.connect('clicked',lambda *_:(pop.popdown(),modern_tube_dialog(window))); options.pack_start(tube_button,False,False,0)
     system_gestures=Gtk.CheckButton(label='Gesty systemowe (beta)')
     system_gestures.set_tooltip_text('Niewidoczne strefy dotyku Wayland. Wylacz, jesli koliduja z aplikacjami. Wymaga pakietow z Aktualizacji i jednego ekranu.')
@@ -956,9 +1118,9 @@ def create_modern_window():
         label = 'Aplikacje' if app_id == 'apps' else MODERN_BY_ID[app_id][1]
         b = Gtk.Button(); b.get_style_context().add_class('modern-app'); b.set_relief(Gtk.ReliefStyle.NONE)
         b.set_tooltip_text(label); b.get_accessible().set_name(label)
-        b.set_size_request(58 if dock else 108, 60 if dock else 108)
-        v = modern_box(spacing=5); v.set_halign(Gtk.Align.CENTER); v.set_valign(Gtk.Align.CENTER)
-        v.pack_start(picture(app_id, 54 if dock else 80), False, False, 0)
+        b.set_size_request(58 if dock else 108, 60 if dock else 92)
+        v = modern_box(spacing=3); v.set_halign(Gtk.Align.CENTER); v.set_valign(Gtk.Align.CENTER)
+        v.pack_start(picture(app_id, 54 if dock else 66), False, False, 0)
         if not dock:
             text = Gtk.Label(label=label); text.set_max_width_chars(13); text.set_ellipsize(Pango.EllipsizeMode.END); v.pack_start(text, False, False, 0)
         b.add(v); b.modern_id = app_id
@@ -1036,7 +1198,7 @@ def create_modern_window():
         value, bar = metrics[key]; value.set_text(text); bar.set_fraction(fraction)
     def refresh():
         now = datetime.datetime.now(); clock.set_text(now.strftime('%H:%M')); date.set_text(modern_date_label(now))
-        mem, battery = system_status(); status.set_text('Obraz '+modern_image_version()+' · OTA '+modern_shell_version()+' · Aurora 3.4')
+        mem, battery = system_status(); status.set_text('Obraz '+modern_image_version()+' · OTA '+modern_shell_version()+' · Aurora 3.5')
         current_mode=modern_mode_state()
         if current_mode:
             requested=current_mode.get('requested','auto');effective=current_mode.get('effective','unknown')
@@ -1185,7 +1347,7 @@ def modern_smoke(window):
     try:
         grid, dock, chooser, cache, search, category, css_errors, rings = window.modern_widgets
         assert window.get_mapped() and window.get_allocated_width() > 500
-        assert len(grid.get_children()) == 24 and len(dock.get_children()) == 10
+        assert len(grid.get_children()) == 26 and len(dock.get_children()) == 10
         # Verify the real mapped GTK tree, not only the pure geometry helper.
         def descendants(widget):
             yield widget
@@ -1198,7 +1360,9 @@ def modern_smoke(window):
                 assert widget.get_placeholder_text() != 'Zapytaj Gemini...'
         assert isinstance(window.modern_edge,Gtk.GestureDrag)
         assert MODERN_BY_ID['youtube'][1:4]==('AuroraTube','Multimedia','tube')
-        assert len(cache) == 34 and all(p.get_width() > 0 and p.get_height() > 0 for p in cache.values())
+        assert MODERN_BY_ID['teams'][2:4]==('Microsoft','web')
+        assert MODERN_BY_ID['onedrive'][2:4]==('Microsoft','onedrive')
+        assert len(cache) == 36 and all(p.get_width() > 0 and p.get_height() > 0 for p in cache.values())
         assert set(rings) == {'cpu','ram','zram'} and all(x[0].get_pixbuf() is not None for x in rings.values())
         metrics=window.modern_layout()
         if '--portrait-test' not in sys.argv:
@@ -1220,8 +1384,8 @@ def modern_smoke(window):
         search.set_text('Netflix'); grid.invalidate_filter()
         assert sum(c.get_child_visible() for c in grid.get_children()) == 1
         search.set_text(''); grid.invalidate_filter()
-        assert sum(c.get_child_visible() for c in grid.get_children()) == 24
-        print('PASS: Modern GTK window, 24 apps, 10 dock icons, three live rings, all themes and search')
+        assert sum(c.get_child_visible() for c in grid.get_children()) == 26
+        print('PASS: Modern GTK window, 26 apps, 10 dock icons, three live rings, all themes and search')
         _MODERN_SMOKE_STATUS = 0
     except Exception as err:
         print('FAIL: Modern GTK smoke test:', repr(err), file=sys.stderr)

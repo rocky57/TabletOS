@@ -32,7 +32,7 @@ class Experience(unittest.TestCase):
             self.assertIn('modern_install_edge_drag',calls)
             self.assertNotIn('modern_nav_button',calls)
         self.assertEqual(len(UI.MODERN_DOCK),10)
-        self.assertEqual(len(UI.MODERN_APPS),24)
+        self.assertEqual(len(UI.MODERN_APPS),26)
     def test_0610_channel(self):
         tag='ota-performance-v0.6.10'
         names=('TabletOS-Shell_0.6.10_all.deb','SHA256SUMS')
@@ -44,7 +44,7 @@ class Experience(unittest.TestCase):
     def test_auroratube_is_visible(self):
         self.assertEqual(UI.MODERN_BY_ID['youtube'][1:4],('AuroraTube','Multimedia','tube'))
         self.assertIn('youtube',UI.MODERN_DOCK)
-        self.assertEqual(len(UI.MODERN_APPS),24)
+        self.assertEqual(len(UI.MODERN_APPS),26)
     def test_gesture_priority(self):
         a=UI.modern_gesture_choice
         self.assertEqual(a('menu',True),'home')
@@ -71,6 +71,30 @@ class Experience(unittest.TestCase):
         self.assertEqual(OTA.choose_release([release],'0.6.10',True)['version'],'0.6.11')
         self.assertIsNone(OTA.choose_release([release],'0.6.10',False))
         self.assertIsNone(OTA.choose_release([release],'0.6.11',True))
+    # AURORA_0612_REGRESSION
+    def test_microsoft_webapps(self):
+        self.assertEqual(UI.MODERN_BY_ID['teams'][4],UI.MICROSOFT_URLS['teams'])
+        self.assertEqual(UI.MODERN_BY_ID['onedrive'][3],'onedrive')
+        self.assertEqual({a[0] for a in UI.MODERN_APPS if a[2]=='Microsoft'},{'teams','onedrive'})
+        self.assertEqual(UI.MICROSOFT_URLS['work'],'https://onedrive.cloud.microsoft/')
+        self.assertEqual(UI.MICROSOFT_URLS['personal'],'https://onedrive.live.com/')
+        self.assertEqual(len(UI.MODERN_DOCK),10)
+    def test_camera_invalid_node_no_capture(self):
+        with patch.object(UI,'modern_camera_node_names',return_value=['video0']),patch.object(UI,'modern_camera_command') as command:
+            self.assertEqual(UI.modern_camera_frame('../sda')[0],-1)
+            command.assert_not_called()
+    def test_camera_explicit_frame_no_saved_file(self):
+        # The production helper must never persist images or capture continuously.
+        with patch.object(UI,'modern_camera_node_names',return_value=['video0']),patch.object(UI,'shutil',create=True) as sh,patch.object(UI,'modern_camera_command',return_value=(0,'ok')) as command:
+            sh.which.return_value='/usr/bin/v4l2-ctl'
+            self.assertEqual(UI.modern_camera_frame('video0'),(0,'ok'))
+            args,timeout=command.call_args.args
+            self.assertIn('--stream-count=1',args);self.assertIn('--stream-to=/dev/null',args);self.assertEqual(timeout,10)
+    def test_0612_channel(self):
+        tag='ota-performance-v0.6.12';names=('TabletOS-Shell_0.6.12_all.deb','SHA256SUMS')
+        release={'tag_name':tag,'draft':False,'assets':[{'name':n,'state':'uploaded','size':20,'browser_download_url':OTA.asset_url(tag,n)} for n in names]}
+        self.assertEqual(OTA.choose_release([release],'0.6.11',True)['version'],'0.6.12')
+        self.assertIsNone(OTA.choose_release([release],'0.6.11',False))
     def test_tube(self):
         self.assertEqual(UI.modern_tube_entries({'entries':[None,{'id':'abcDEF12_-3','title':'Example'},{'id':'--bad','title':'Bad'}]}),[('abcDEF12_-3','Example')])
     def test_wifi_profile_selection(self):
