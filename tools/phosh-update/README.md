@@ -11,6 +11,16 @@ Squeekboard remains installed; Stevia is required by new Mobile Settings.
 The transaction may update graphics and other
 narrowly approved runtime libraries; the manifest lists the exact changes.
 
+## RC13 source pin repair (experimental, NOT installable yet)
+
+RC12 source prefetch succeeded for 16 of 17 packages, but the signed source
+indexes no longer offered libnotify 0.8.8-1. RC13 pins Debian source 0.8.9-1
+and requires libnotify4 0.8.9-1+tabletos13.1 in the exact runtime family.
+On future source download failures, the per-source log records the versions
+advertised by the current authenticated source indexes. No automatic version
+substitution is permitted. This fix does not resolve the later GTK/Rust
+dependency blockers; the complete dependency matrix and QEMU gates remain.
+
 ## RC12 dependency gate (experimental, NOT installable yet)
 
 RC11 requested removal of phosh-core, gnome-control-center, gnome-settings-daemon,

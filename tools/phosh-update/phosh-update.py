@@ -43,7 +43,7 @@ RC12_REQUIRED = {
     'gnome-settings-daemon': '51.0-2+tabletos13.1',
     'gnome-settings-daemon-common': '51.0-2+tabletos13.1',
     'pfs-common': '0.2.1-1+tabletos13.1',
-    'libnotify4': '0.8.8-1+tabletos13.1',
+    'libnotify4': '0.8.9-1+tabletos13.1',
     'libcellbroadcast-0.0-0': '0.0.3-2+tabletos13.1',
     'libdisplay-info3': '0.3.0-1+tabletos13.1',
 }

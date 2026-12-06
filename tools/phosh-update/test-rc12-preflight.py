@@ -12,6 +12,16 @@ P = importlib.util.module_from_spec(spec); spec.loader.exec_module(P)
 
 
 class Preflight(unittest.TestCase):
+    def test_rc13_libnotify_source_and_runtime_match(self):
+        pins = dict(P.read_pins(HERE / 'sources.txt'))
+        self.assertEqual(pins['libnotify'], '0.8.9-1')
+        spec = importlib.util.spec_from_file_location('updater', HERE / 'phosh-update.py')
+        u = importlib.util.module_from_spec(spec); spec.loader.exec_module(u)
+        self.assertEqual(u.RC12_REQUIRED['libnotify4'], pins['libnotify'] + '+tabletos13.1')
+        self.assertIn('SOURCE_PIN_UNAVAILABLE_OR_DOWNLOAD_FAILED',
+                      (HERE / 'build-backports.sh').read_text())
+        self.assertIn('SOURCE_CANDIDATES', (HERE / 'build-backports.sh').read_text())
+
     def test_exact_pins(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / 'pins'

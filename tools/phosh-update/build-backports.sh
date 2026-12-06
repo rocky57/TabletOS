@@ -110,6 +110,15 @@ prefetch_sources(){
       printf 'PASS: source %s %s\n' "$pkg" "$ver"
     else
       printf 'FAIL: source %s %s\n' "$pkg" "$ver" >&2
+      # RC13: report exact source versions in the signed APT indexes. Never
+      # substitute a newer source automatically or bypass signature checks.
+      {
+        printf 'SOURCE_PIN_UNAVAILABLE_OR_DOWNLOAD_FAILED: %s %s\n' "$pkg" "$ver"
+        printf 'SOURCE_CANDIDATES (current authenticated source indexes):\n'
+        apt-cache showsrc --only-source "$pkg" 2>/dev/null |
+          awk -v wanted="$pkg" '/^Package: / { p=$2 } /^Version: / && p==wanted { print p, $2 }' |
+          sort -u || true
+      } >>"$logs/source-$pkg.log"
       cat "$logs/source-$pkg.log" >&2; failed=1
     fi
   done <"$pins"

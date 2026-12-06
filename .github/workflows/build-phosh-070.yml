@@ -1,5 +1,5 @@
 name: TabletOS 0.7.0 Phosh backport lab
-run-name: "Phosh 0.59 / Phoc 0.59 / RC12 dependency lab #${{ github.run_number }}"
+run-name: "Phosh 0.59 / Phoc 0.59 / RC13 source pin repair #${{ github.run_number }}"
 on:
   push:
     paths:
