@@ -5,11 +5,28 @@ The base image remains Miix Performance 0.6.6, Debian 13 amd64 and IA32 EFI.
 The RC rebuilds Debian source packages for Debian 13; no Testing binary APT
 repository is installed on the tablet. The source versions are pinned in
 `sources.txt`. If source packages or compatible dependencies are unavailable,
-the build must fail rather than relax requirements. RC12 upgrades Phosh Mobile
-Settings, portal, GNOME Settings Daemon and their exact runtime siblings.
+the build must fail rather than relax requirements. RC14 upgrades Phosh Mobile
+Settings, GNOME Settings Daemon and their exact runtime siblings, while retaining the stable portal.
 Squeekboard remains installed; Stevia is required by new Mobile Settings.
 The transaction may update graphics and other
 narrowly approved runtime libraries; the manifest lists the exact changes.
+
+## RC14: Debian stable portal and coherent build elfutils
+
+RC14 targets Phosh/Phoc, Stevia and Mobile Settings 0.59 while retaining
+xdg-desktop-portal-phosh 0.46.0-2 from authenticated Debian Trixie. The
+standalone phosh-file-selector 0.2.1 and portal 0.59 source builds are deferred
+because they require a newer GTK/Rust stack. This does not lower any upstream
+build or runtime dependency. Mobile Settings declares portal >= 0.46~; the
+actual source builds, strict offline transaction, rollback and QEMU checks
+must still pass. The older portal does not provide the newer file chooser
+features. If the stable portal conflicts with another new package, fail
+closed rather than remove packages or force dependencies.
+
+The build-only elfutils family is explicitly aligned to the official Debian
+backport 0.196-1~bpo13+2 before the dependency matrix. Core library, GTK,
+GLib, ELF development package, kernel and EFI changes remain outside the
+runtime allowlist. No new Testing binary repository is enabled.
 
 ## RC13 source pin repair (experimental, NOT installable yet)
 

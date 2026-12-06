@@ -123,7 +123,8 @@ else
   run python3 /var/tmp/tabletos-phosh-ci/phosh-update.py apply /var/tmp/tabletos-phosh-ci/bundle --lab
   run dpkg-query -W phosh phoc phosh-mobile-settings squeekboard \
     phosh-core gnome-control-center gnome-settings-daemon gnome-settings-daemon-common \
-    xdg-desktop-portal-phosh phosh-osk-stevia phosh-osk-stevia-common libpms-1.0-0 pfs-common
+    xdg-desktop-portal-phosh phosh-osk-stevia phosh-osk-stevia-common libpms-1.0-0
+  [[ $(run dpkg-query -W -f='${Version}' xdg-desktop-portal-phosh) == 0.46.0-2 ]]
   run apt-get check
   boot_hashes >"$out/boot.after"; cmp "$out/boot.before" "$out/boot.after"
   [[ $(sha256sum "${loop}p1" | cut -d' ' -f1) == $(cat "$out/esp.before") ]]

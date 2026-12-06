@@ -39,10 +39,8 @@ RC12_REQUIRED = {
     'libpms-1.0-common': TARGET,
     'phosh-osk-stevia': TARGET,
     'phosh-osk-stevia-common': TARGET,
-    'xdg-desktop-portal-phosh': TARGET,
     'gnome-settings-daemon': '51.0-2+tabletos13.1',
     'gnome-settings-daemon-common': '51.0-2+tabletos13.1',
-    'pfs-common': '0.2.1-1+tabletos13.1',
     'libnotify4': '0.8.9-1+tabletos13.1',
     'libcellbroadcast-0.0-0': '0.0.3-2+tabletos13.1',
     'libdisplay-info3': '0.3.0-1+tabletos13.1',
@@ -50,12 +48,36 @@ RC12_REQUIRED = {
 # Deliberately exact names, not an unrestricted GTK/GNOME/Rust prefix.
 # Optional stable dependencies may only enter via the validated APT plan.
 RC12_ALLOWED = set(RC12_REQUIRED) | {
+    'xdg-desktop-portal-phosh',  # signed Debian stable portal only in RC14
     'gir1.2-pms-1.0', 'gir1.2-notify-0.7', 'libnotify-bin',
     'cellbroadcastd', 'cellbroadcastd-common',
     'libyaml-0-2', 'libgovarnam1', 'libhunspell-1.7-0',
     'libpresage1v5', 'libuim8', 'libuim-data', 'libuim-custom2',
     'libuim-scm0', 'libuim-plugins', 'libgcroots0',
 }
+
+
+# AURORA_070_RC14_STABLE_PORTAL
+RC14_PORTAL = 'xdg-desktop-portal-phosh'
+RC14_PORTAL_VERSION = '0.46.0-2'
+
+
+def verify_rc14_portal(baseline, ops):
+    actual = ops[RC14_PORTAL][1] if RC14_PORTAL in ops else baseline.get(RC14_PORTAL)
+    if actual != RC14_PORTAL_VERSION:
+        raise RuntimeError(f'RC14 stable portal mismatch: {actual!r}; expected {RC14_PORTAL_VERSION}')
+
+
+def select_rc14_portal(baseline, targets):
+    # Do not silently downgrade an already newer portal, nor accept a locally
+    # rebuilt portal under the stable version. Assembly downloads the exact
+    # Debian package through the authenticated configured APT sources.
+    old = baseline.get(RC14_PORTAL)
+    if old is not None and old != RC14_PORTAL_VERSION:
+        raise RuntimeError(f'RC14 requires stable portal baseline {RC14_PORTAL_VERSION}, found {old}')
+    if RC14_PORTAL in targets:
+        raise RuntimeError('Unexpected locally built portal; RC14 uses Debian stable')
+    targets[RC14_PORTAL] = RC14_PORTAL_VERSION
 
 
 def require_rc12_targets(targets):
@@ -262,6 +284,7 @@ def apply(bundle,lab=False,check=False):
     current_matches(expected)
     verify_dconf_plan(installed(),expected)
     verify_wayland_plan(installed(),expected)
+    verify_rc14_portal(installed(),expected)
     for name,(old,new) in expected.items():
         if old:run(['/usr/bin/dpkg','--compare-versions',new,'gt',old])
     if shutil.disk_usage('/').free<max(2*1024**3,total*3+512*1024**2):raise RuntimeError('At least 2 GiB free required for graphics RC and rollback')
@@ -277,11 +300,13 @@ def apply(bundle,lab=False,check=False):
     args=apt_args(STATE,data2)
     current_matches(expected);verify_dconf_plan(installed(),expected);simulate(args,expected)
     verify_wayland_plan(installed(),expected)
+    verify_rc14_portal(installed(),expected)
     # Store rollback information before APT changes anything. No network downloads.
     write_json(STATE/'transaction.json',{'phase':'prepared','target':TARGET})
     run([APT,'-y',*args])
     current_matches(expected,True);verify_dconf_plan(installed(),{});run([APT,'check'])
     verify_wayland_plan(installed(),{})
+    verify_rc14_portal(installed(),{})
     write_json(STATE/'transaction.json',{'phase':'installed','target':TARGET})
     print('PASS: installed exact Phosh/Phoc RC; reboot manually. Rollback: sudo python3 '+str(STATE/'recover.py')+' rollback')
 
@@ -484,6 +509,7 @@ def assemble(repo,bundle):
         targets[name]=item['version']
     if targets.get('phosh')!=TARGET or targets.get('phoc')!=TARGET:raise RuntimeError('Missing source build targets')
     require_rc12_targets(targets)
+    select_rc14_portal(baseline,targets)
     for n,v in dconf.items():
         if targets.get(n)!=v:raise RuntimeError('Missing exact DConf source rebuild: '+n)
     # Only in the disposable lab: exact official backport packages are resolved
@@ -497,6 +523,7 @@ def assemble(repo,bundle):
         if n in targets and targets[n]!=v:raise RuntimeError('Conflicting local Wayland build: '+n)
         targets[n]=v
     ops=resolve_assembly_plan(baseline,targets)
+    verify_rc14_portal(baseline,ops)
     verify_xkb_plan(baseline,xkb,ops)
     verify_wayland_plan(baseline,ops)
     verify_dconf_plan(baseline,ops)

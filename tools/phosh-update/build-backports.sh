@@ -55,6 +55,38 @@ install_xkb_family(){
 }
 # END_AURORA_070_RC4_XKB_COHERENCE
 install_xkb_family "$XKB_VERSION" 2>&1 | tee /out/logs/xkb-family.log
+# AURORA_070_RC14_ELFUTILS
+# Build container only. Keep the four exact ELF/DWARF library/dev siblings
+# coherent before preflight and before any real source build. No ELF package
+# is added to the tablet runtime allowlist.
+ELFUTILS_VERSION='0.196-1~bpo13+2'
+install_elfutils_family(){
+  local v=$1 p got
+  local packages=(libelf1t64 libdw1t64 libelf-dev libdw-dev)
+  local optional=(elfutils libasm1t64 libasm-dev libdebuginfod1t64 libdebuginfod-dev libdebuginfod-common debuginfod)
+  local args=()
+  # Only already installed optional siblings are explicitly upgraded.
+  for p in "${optional[@]}"; do
+    if [[ $(dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null || true) == installed ]]; then
+      packages+=("$p")
+    fi
+  done
+  for p in "${packages[@]}"; do args+=("$p=$v"); done
+  apt-cache policy "${packages[@]}" || return 1
+  apt-get -s --no-install-recommends --no-remove install "${args[@]}" || return 1
+  apt-get -y --no-install-recommends --no-remove install "${args[@]}" || return 1
+  for p in "${packages[@]}"; do
+    got=$(dpkg-query -W -f='${Version}' "$p") || return 1
+    [[ $got == "$v" ]] || { printf 'ELFUTILS_VERSION_MISMATCH: %s %s != %s\n' "$p" "$got" "$v" >&2; return 1; }
+    printf '%s\t%s\n' "$p" "$got"
+  done
+  echo "PASS: coherent Debian backports elfutils family $v"
+}
+# END_AURORA_070_RC14_ELFUTILS
+install_elfutils_family "$ELFUTILS_VERSION" 2>&1 | tee /out/logs/elfutils-family.log
+# Check that the stable portal is available from the signed Debian binary
+# indexes. This is a simulation, not an installation in the build container.
+apt-get -s --no-install-recommends --no-remove install xdg-desktop-portal-phosh=0.46.0-2 2>&1 | tee /out/logs/rc14-stable-portal.log
 # AURORA_070_RC6_PIDFD_COMPAT
 # The wlls example in Phoc 0.59 uses Linux >= 6.13 PIDFD_GET_INFO.
 # Trixie's glibc already provides pidfd_getpid (GLIBC_2.39), including

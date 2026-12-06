@@ -403,11 +403,13 @@ class RC12DesktopFamily(unittest.TestCase):
         source=(HERE/'build-backports.sh').read_text()
         self.assertLess(source.index('dependency-preflight.py /input/sources.txt'),source.index('build_one(){'))
         pins=(HERE/'sources.txt').read_text()
-        for n in ('gnome-settings-daemon','phosh-osk-stevia','phosh-file-selector',
-                  'xdg-desktop-portal-phosh','phosh-mobile-settings','libnotify','cellbroadcastd'):
+        for n in ('gnome-settings-daemon','phosh-osk-stevia',
+                  'phosh-mobile-settings','libnotify','cellbroadcastd'):
             self.assertIn(n+' ',pins)
         self.assertLess(pins.index('phosh-osk-stevia '),pins.index('phosh-mobile-settings '))
-        self.assertLess(pins.index('phosh-file-selector '),pins.index('xdg-desktop-portal-phosh '))
+        actual_pins={line.split()[0] for line in pins.splitlines() if line.strip() and not line.lstrip().startswith('#')}
+        self.assertNotIn('phosh-file-selector',actual_pins)
+        self.assertNotIn('xdg-desktop-portal-phosh',actual_pins)
 
 
 class NoRemovalSolver(unittest.TestCase):
