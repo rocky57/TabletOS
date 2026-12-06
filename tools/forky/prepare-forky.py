@@ -96,6 +96,65 @@ def gui_overlay(text):
     return once(text, old, new)
 
 
+# AURORA_FORKY_FIX2_RUNTIME_GUARDS
+# The image identity changed, but the performance state wire protocol did not.
+def performance_engine_overlay(text):
+    text = once(text, "def run():\n", '''def require_forky_image():
+    if (read('/usr/share/tabletos/image-version') != '0.7.0' or
+            read('/usr/share/tabletos/distribution-suite') != 'forky'):
+        raise RuntimeError('Performance Engine requires the TabletOS Forky 0.7.0 image')
+
+
+def run():
+''')
+    return once(text, "    if read('/usr/share/tabletos/image-version') != '0.6.6':\n"
+                      "        raise RuntimeError('This service is restricted to the v0.6.6 performance image')\n",
+                "    require_forky_image()\n")
+
+
+def updater_runtime_overlay(text):
+    # Keep the original base-version, kernel marker and mode-manager checks.
+    old = '''    if info.get('ID', '').strip('"') != 'debian' or info.get('VERSION_CODENAME', '').strip('"') != 'trixie':
+        raise RuntimeError('Wymagany TabletOS na Debianie 13 (trixie).')'''
+    new = '''    if (info.get('ID', '').strip('"') != 'debian' or
+            info.get('VERSION_CODENAME', '').strip('"') != 'forky' or
+            Path('/usr/share/tabletos/distribution-suite').read_text().strip() != 'forky' or
+            not performance_image()):
+        raise RuntimeError('Wymagany TabletOS Forky 0.7.0 (Miix Performance).')'''
+    text = once(text, old, new)
+    # Now that check_os permits Forky, never let the old Trixie-only AuroraTube
+    # action add a Trixie APT source. Use native packages with the same strict
+    # feature allowlist, confirmation and second simulation instead.
+    start = 'def tube_install():\n'
+    end = '\n\n# AURORA_0615_MAINTENANCE:'
+    if text.count(start) != 1 or text.count(end) != 1:
+        raise ValueError('Unexpected AuroraTube source anchors')
+    a = text.index(start); b = text.index(end, a)
+    original = text[a:b]
+    if "'yt-dlp/trixie-backports','quickjs/trixie','mpv'" not in original or 'brave_new_file(TUBE_BACKPORT_SOURCE' not in original:
+        raise ValueError('Review changed AuroraTube implementation')
+    # Keep the original transaction and protection logic; replace only source
+    # selection and the old backport-specific version requirement.
+    native = '''def tube_install():
+    if not performance_image():raise RuntimeError('Wymagany Miix Performance')
+    dpkg_ready()
+    command(['/usr/bin/apt-get','-o','APT::Update::Error-Mode=any','update'])
+    args=['--no-install-recommends','install','yt-dlp/forky','quickjs/forky','mpv/forky']
+    plan=apt_simulate(args);actual=tube_install_plan(plan)
+    if not actual:
+        print('Silnik AuroraTube jest juz zainstalowany.');return
+    print(plan,flush=True)
+    confirm('Zainstalowac tylko powyzsze pakiety z Debiana Forky?')
+    if tube_install_plan(apt_simulate(args))!=actual:raise RuntimeError('AuroraTube: plan APT zmienil sie; przerwano.')
+    command(['/usr/bin/apt-get','--no-remove','-y',*args])
+    clean_apt_cache()
+    print('OK. Otworz ponownie AuroraTube. Restart nie jest potrzebny.')
+'''
+    text = text[:a] + native.rstrip('\n') + text[b:]
+    return once(text, "        if base=='yt-dlp' and '~bpo13+' not in target:\n"
+                      "            raise RuntimeError('AuroraTube: oczekiwano wersji Debian 13 backports.')\n", '')
+
+
 def prepare(root):
     root = Path(root).resolve()
     if root == Path('/') or (root/'TABLETOS_VERSION').read_text().strip() != '0.5.3':
@@ -122,6 +181,7 @@ def prepare(root):
             return text
         edit(PERF/name, guard)
     edit(PERF/'gui-probe.sh', gui_overlay)
+    edit(PERF/'perf_engine.py', performance_engine_overlay)
     edit('common/tablet-shell/tabletos-launcher', lambda t: once(once(t,"MODERN_VERSION = '0.6.6'", "MODERN_VERSION = '0.7.0'"),
         "    except OSError: return '0.6.16'", "    except OSError: return '0.7.0'"))
     # The existing performance feature checks remain valid, but no legacy
@@ -133,6 +193,8 @@ def prepare(root):
     if Path('/usr/share/tabletos/distribution-suite').read_text().strip() == 'forky':
         raise RuntimeError('Forky Edition: aktualizacje obrazu sa oddzielne od OTA Stable. Uzyj wydania miix-forky.')
 '''))
+    updater=root/'common/tablet-shell/tabletos-update'
+    changes[updater]=updater_runtime_overlay(changes[updater])
     for p in (root/'TABLETOS_VERSION',root/'common/tablet-shell/VERSION'):
         if p.read_text().strip() != '0.6.6': raise ValueError('Unexpected stable overlay version')
         changes[p]=VERSION+'\n'
@@ -141,7 +203,7 @@ def prepare(root):
     for p,t in changes.items(): p.write_text(t)
     for p in changes:
         if p.suffix=='.sh': subprocess.run(['bash','-n',str(p)],check=True)
-    print('PASS: isolated Forky image overlay; original kernel, boot kit and performance engine retained')
+    print('PASS: isolated Forky overlay; kernel, boot kit and performance state protocol retained; runtime guards updated')
 
 
 if __name__ == '__main__':

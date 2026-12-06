@@ -76,8 +76,14 @@ class Forky(unittest.TestCase):
             self.assertIn('$modern_ver == 0.7.0',(clone/PERF/'gui-probe.sh').read_text())
             self.assertIn("MODERN_VERSION = '0.7.0'",(clone/'common/tablet-shell/tabletos-launcher').read_text())
             self.assertIn('Forky Edition: aktualizacje obrazu',(clone/'common/tablet-shell/tabletos-update').read_text())
-            for name in ('build-kernel.sh','kernel-cache.py','kernel.config','debian-config.sh','mode_manager.py','phosh-vt-start.conf','perf_engine.py'):
+            for name in ('build-kernel.sh','kernel-cache.py','kernel.config','debian-config.sh','mode_manager.py','phosh-vt-start.conf'):
                 self.assertEqual((clone/PERF/name).read_bytes(),(ROOT/PERF/name).read_bytes(),name)
+            engine=(clone/PERF/'perf_engine.py').read_text()
+            self.assertEqual(engine,F.performance_engine_overlay((ROOT/PERF/'perf_engine.py').read_text()))
+            self.assertIn('require_forky_image()',engine)
+            self.assertIn("version='0.6.6'",engine)
+            self.assertIn("!= 'forky'",engine)
+            self.assertIn('Wymagany TabletOS Forky 0.7.0', (clone/'common/tablet-shell/tabletos-update').read_text())
             # Keep the performance state schema unchanged; check the image guard.
             self.assertIn("s.get('version')=='0.6.6'",(clone/PERF/'install-userspace.sh').read_text())
             for name in ('install-rootfs.sh','install-userspace.sh','install-graphics.sh','install-tablet-experience.sh'):
@@ -85,6 +91,52 @@ class Forky(unittest.TestCase):
                 self.assertIn('== 0.7.0 && $(cat "$root/usr/share/tabletos/distribution-suite") == forky',text)
             self.assertEqual(before,{p:hashlib.sha256(p.read_bytes()).digest() for p in tracked})
             with self.assertRaises(ValueError):F.prepare(clone)
+
+    def test_runtime_image_guards_and_protocol(self):
+        import ast
+        def function(source, name, ns):
+            tree=ast.parse(source)
+            matches=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name==name]
+            self.assertEqual(len(matches),1,name)
+            exec(compile(ast.Module(body=matches,type_ignores=[]),'<guard-test>','exec'),ns)
+            return ns[name]
+        engine=F.performance_engine_overlay((ROOT/PERF/'perf_engine.py').read_text())
+        self.assertIn('    require_forky_image()\n',engine)
+        self.assertIn("monotonic=now, version='0.6.6'",engine)
+        self.assertIn("if os.geteuid() != 0:",engine)
+        for ver,suite,ok in (('0.7.0','forky',True),('0.6.6','trixie',False),('0.7.0','trixie',False),('0.7.0','',False),('0.8.0','forky',False)):
+            vals={'/usr/share/tabletos/image-version':ver,'/usr/share/tabletos/distribution-suite':suite}
+            check=function(engine,'require_forky_image',{'read':lambda p:vals.get(p,'')})
+            if ok:check()
+            else:
+                with self.assertRaises(RuntimeError):check()
+        original=(ROOT/'common/tablet-shell/tabletos-update').read_text()
+        updater=F.updater_runtime_overlay(original)
+        for os_id,suite,marker,perf,base,ok in (
+                ('debian','forky','forky',True,'0.4.0',True),
+                ('debian','trixie','forky',True,'0.4.0',False),
+                ('debian','forky','trixie',True,'0.4.0',False),
+                ('debian','forky','forky',False,'0.4.0',False),
+                ('ubuntu','forky','forky',True,'0.4.0',False),
+                ('debian','forky','forky',True,'0.5.0',False)):
+            vals={'/usr/share/tabletos/version':base,'/etc/os-release':'ID='+os_id+'\nVERSION_CODENAME='+suite+'\n','/usr/share/tabletos/distribution-suite':marker}
+            class FakePath:
+                def __init__(self,p):self.p=p
+                def is_file(self):return self.p in vals
+                def read_text(self):return vals[self.p]
+            check=function(updater,'check_os',{'Path':FakePath,'performance_image':lambda:perf})
+            if ok:check()
+            else:
+                with self.assertRaises(RuntimeError):check()
+        tube=next(n for n in ast.parse(updater).body if isinstance(n,ast.FunctionDef) and n.name=='tube_install')
+        body=ast.get_source_segment(updater,tube)
+        self.assertIn('yt-dlp/forky',body)
+        self.assertIn('quickjs/forky',body)
+        self.assertIn('--no-remove',body)
+        self.assertNotIn('trixie',body)
+        self.assertNotIn('brave_new_file',body)
+        self.assertEqual(body.count('apt_simulate(args)'),2)
+        self.assertIn('if not performance_image()',body)
 
     def test_overlay_ci_only(self):
         import os,sys
