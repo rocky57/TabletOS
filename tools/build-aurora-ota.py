@@ -10,7 +10,9 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PERF = pathlib.Path('devices/lenovo-miix-300-10iby/performance')
 BRIDGE = '0.6.7'
-PERFORMANCE = '0.6.9'
+PERFORMANCE = '0.6.11'
+# AURORA_0611_PACKAGE
+# AURORA_0610_PACKAGE: publish new version only.
 # AURORA_069_PACKAGE: old released artifacts are immutable.
 
 
@@ -57,7 +59,7 @@ def build(out):
             (shell/'VERSION').write_text(version+'\n')
             (shell/'tabletos-launcher').write_text(prepare_launcher(launcher, modern))
             subprocess.run(['bash', str(shell/'build.sh'), str(out/folder), profile], check=True)
-    print('Built Performance OTA 0.6.9:', out)
+    print('Built Performance OTA '+PERFORMANCE+':', out)
 
 
 if __name__ == '__main__':

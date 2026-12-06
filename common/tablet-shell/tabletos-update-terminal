@@ -2,7 +2,8 @@
 # Run privileged operations in a real terminal, never from a root GTK session.
 case "${1:-}" in
   # AURORA_069_TERMINAL
-  apply|debian|audio|tube-deps|wifi-repair|wifi-status) sudo /usr/bin/tabletos-update "$1"; result=$?;;
+  # AURORA_0611_GESTURE_TERMINAL
+  apply|debian|audio|tube-deps|wifi-repair|wifi-status|gesture-deps) sudo /usr/bin/tabletos-update "$1"; result=$?;;
   boot-status) /usr/bin/tabletos-update boot-status; result=$?;;
   *) exit 2;;
 esac

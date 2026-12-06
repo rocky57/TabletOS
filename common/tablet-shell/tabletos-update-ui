@@ -28,7 +28,9 @@ def window():
     wifi=Gtk.Button(label='Stabilizuj aktywne polaczenie Wi-Fi')
     wifi_log=Gtk.Button(label='Diagnostyka Wi-Fi')
     tube=Gtk.Button(label='AuroraTube: opcjonalny yt-dlp')
-    for b in (check,apply,debian,boot,audio,wifi,wifi_log,tube):
+    # AURORA_0611_GESTURES_UI
+    gestures=Gtk.Button(label='Gesty systemowe (beta): pakiety Wayland')
+    for b in (check,apply,debian,boot,audio,wifi,wifi_log,tube,gestures):
         b.set_size_request(-1,56); body.pack_start(b,False,False,0)
     note=Gtk.Label(label='Instalacja otwiera terminal i wymaga hasła sudo. Kernel i firmware nie są aktualizowane automatycznie. Po aktualizacji Performance uruchom tablet ponownie. Naprawy Wi-Fi/audio sa oddzielnie potwierdzane; nie zmieniaja kernela.', xalign=0, wrap=True); body.pack_start(note,False,False,0)
     def run_check(_):
@@ -54,7 +56,7 @@ def window():
         except OSError as err: status.set_text(str(err))
     check.connect('clicked',run_check);apply.connect('clicked',lambda _:terminal('apply'))
     debian.connect('clicked',lambda _:terminal('debian'));boot.connect('clicked',lambda _:terminal('boot-status'))
-    for b,action in ((audio,'audio'),(wifi,'wifi-repair'),(wifi_log,'wifi-status'),(tube,'tube-deps')):
+    for b,action in ((audio,'audio'),(wifi,'wifi-repair'),(wifi_log,'wifi-status'),(tube,'tube-deps'),(gestures,'gesture-deps')):
         b.connect('clicked',lambda _,a=action:terminal(a))
     scroll=Gtk.ScrolledWindow();scroll.add(body);w.add(scroll);w.show_all();return w
 

@@ -336,7 +336,9 @@ def debian_update():
 
 
 # AURORA_069_HARDWARE: explicit actions; no maintainer scripts or root daemon.
+# AURORA_0611_GESTURE_DEPS
 FEATURE_PACKAGES = {
+    'gesture-deps': ({'gir1.2-gtklayershell-0.1','wlrctl','wtype','python3-gi-cairo'}, {'gir1.2-gtklayershell-0.1','libgtk-layer-shell0','wlrctl','wtype','python3-gi-cairo','python3-cairo'}),
     'audio': ({'alsa-ucm-conf','pipewire-alsa'}, {'alsa-ucm-conf','pipewire-alsa','libasound2-plugins'}),
     'tube-deps': ({'yt-dlp'}, {'yt-dlp','python3-certifi','python3-mutagen','python3-pycryptodome','python3-requests','python3-urllib3','python3-websockets','python3-charset-normalizer','python3-idna','python3-chardet','python3-brotli'}),
 }
@@ -413,7 +415,7 @@ def wifi_status():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['check', 'apply', 'debian', 'boot-status', 'audio', 'tube-deps', 'wifi-repair', 'wifi-status'])
+    parser.add_argument('action', choices=['check', 'apply', 'debian', 'boot-status', 'audio', 'tube-deps', 'wifi-repair', 'wifi-status', 'gesture-deps'])
     args = parser.parse_args()
     check_os()
     if args.action == 'check':

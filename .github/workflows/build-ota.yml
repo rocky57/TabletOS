@@ -50,10 +50,12 @@ jobs:
         run: |
           xvfb-run -a /usr/bin/python3 common/tablet-shell/tabletos-launcher --smoke-test
           xvfb-run -a /usr/bin/python3 common/tablet-shell/tabletos-update-ui --smoke-test
-      - name: Build Aurora OTA Performance 0.6.9
+      - name: Build Aurora OTA Performance 0.6.11
         run: |
           # AURORA_OTA_WORKFLOW_V1
           # AURORA_069_WORKFLOW
+          # AURORA_0610_WORKFLOW
+          # AURORA_0611_WORKFLOW
           export SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
           python3 tools/build-aurora-ota.py "$RUNNER_TEMP/ota"
           (cd "$RUNNER_TEMP/ota/performance" && sha256sum -c SHA256SUMS)
@@ -109,4 +111,4 @@ jobs:
             gh release upload "$tag" "$folder/TabletOS-Shell_${v}_all.deb" "$folder/SHA256SUMS" --repo "$GITHUB_REPOSITORY"
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
           }
-          publish performance 0.6.9 ota-performance-v0.6.9
+          publish performance 0.6.11 ota-performance-v0.6.11

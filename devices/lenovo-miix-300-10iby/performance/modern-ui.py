@@ -2,12 +2,13 @@
 # Pure catalogue/appearance helpers are importable without GTK for Termux tests.
 
 MODERN_VERSION = '0.6.6'
-MODERN_UI_REVISION = 'aurora-3.2-hardware-experience'
+# AURORA_0610_CLEAN_HOME
+MODERN_UI_REVISION = 'aurora-3.4-navigation'
 # Previous revision: aurora-3.1-tablet-experience
 # id, caption, category, action type, immutable action, background, icon foreground
 MODERN_APPS = (
     ('internet', 'Internet', 'Multimedia', 'web', 'https://www.google.com/', '#147bea', '#ffffff'),
-    ('youtube', 'YouTube', 'Multimedia', 'web', 'https://www.youtube.com/', '#f5f7fc', '#e51b26'),
+    ('youtube', 'AuroraTube', 'Multimedia', 'tube', 'https://www.youtube.com/', '#f5f7fc', '#e51b26'),
     ('netflix', 'Netflix', 'Multimedia', 'web', 'https://www.netflix.com/', '#11131b', '#ef2637'),
     ('max', 'HBO Max', 'Multimedia', 'web', 'https://www.hbomax.com/', '#4032aa', '#ffffff'),
     ('spotify', 'Spotify', 'Multimedia', 'web', 'https://open.spotify.com/', '#121b22', '#38dc80'),
@@ -308,8 +309,8 @@ def modern_app_list(window):
             try: a.launch([], None); d.response(Gtk.ResponseType.CLOSE)
             except GLib.Error as err: modern_error(window, str(err))
         b.connect('clicked', go); box.add(b)
-    scroll.add(box); list_row=modern_box(False,4); list_row.pack_start(scroll,True,True,0)
-    d.modern_edge=modern_nav_button('‹','back',lambda action:d.response(Gtk.ResponseType.CLOSE)); d.modern_edge.set_size_request(36,-1); list_row.pack_end(d.modern_edge,False,False,0); d.get_content_area().pack_start(list_row,True,True,6)
+    scroll.add(box); d.get_content_area().pack_start(scroll,True,True,6)
+    d.modern_edge = modern_install_edge_drag(d, lambda action:modern_dialog_navigation(d,action))
     d.show_all()
     try: d.run()
     finally:
@@ -329,6 +330,7 @@ def modern_launch(window, app_id):
         if shutil.which('tabletos-health-check'): subprocess.Popen(['tabletos-health-check'])
         else: diagnostics(window)
     elif kind == 'about': about(window)
+    elif kind == 'tube': modern_tube_dialog(window)
     elif kind == 'web':
         try:
             cmd = modern_browser_command(value, shutil.which)
@@ -409,12 +411,12 @@ def modern_edge_action(x, y, dx, dy, width, height):
 
 def modern_install_edge_drag(widget, callback, allowed=('menu','back')):
     drag = Gtk.GestureDrag.new(widget)
-    drag.set_touch_only(True)
+    drag.set_touch_only(False)
     drag.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-    start = [None]
+    start = [None]; recognized=[None]
     def begin(gesture,x,y):
         w,h=widget.get_allocated_width(),widget.get_allocated_height()
-        start[0]=(x,y,w,h)
+        start[0]=(x,y,w,h); recognized[0]=None
         if not (('menu' in allowed and y>=h-85) or ('back' in allowed and x>=w-65)):
             start[0]=None; gesture.set_state(Gtk.EventSequenceState.DENIED)
     def action(dx,dy):
@@ -423,9 +425,11 @@ def modern_install_edge_drag(widget, callback, allowed=('menu','back')):
         a=modern_edge_action(x,y,dx,dy,w,h)
         return a if a in allowed else None
     def update(gesture,dx,dy):
-        if action(dx,dy): gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        a=action(dx,dy)
+        if a and recognized[0] is None:
+            recognized[0]=a; gesture.set_state(Gtk.EventSequenceState.CLAIMED)
     def end(gesture,dx,dy):
-        a=action(dx,dy); start[0]=None
+        a=recognized[0] or action(dx,dy); start[0]=None; recognized[0]=None
         if a:
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
             callback(a)
@@ -466,55 +470,250 @@ def modern_screen_policy(width, height):
 
 def modern_shell_version():
     try: return Path('/usr/share/tabletos/shell-version').read_text().strip()
-    except OSError: return '0.6.9'
+    except OSError: return '0.6.11'
 
 
-def modern_nav_direction(dx, dy, direction):
-    # Dedicated visible touch target. Do not steal normal grid scrolls.
-    if direction == 'menu': return dy <= -42 and abs(dy) >= 1.3 * abs(dx)
-    if direction == 'back': return dx <= -42 and abs(dx) >= 1.3 * abs(dy)
-    return False
+# AURORA_0611_NAVIGATION: no visible navigation bars, no raw input capture.
+def modern_gesture_choice(action, keyboard_visible, browser=False):
+    if action == 'menu': return 'home'
+    if action != 'back': return None
+    if keyboard_visible is True: return 'hide-keyboard'
+    if keyboard_visible is not False: return None
+    return 'browser-back' if browser else 'escape'
 
 
-def modern_nav_button(label, direction, callback):
-    import time
-    button = Gtk.Button(label=label)
-    button.set_tooltip_text('Swipe up / tap' if direction == 'menu' else 'Swipe left / tap')
-    button.get_accessible().set_name('Aplikacje' if direction == 'menu' else 'Wstecz')
-    drag = Gtk.GestureDrag.new(button)
-    drag.set_touch_only(False)
-    drag.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-    fired = [False]; last = [-100.0]
-    def fire():
-        now = time.monotonic()
-        if now - last[0] < .6: return
-        last[0] = now
-        def dispatch(): callback(direction); return False
-        GLib.idle_add(dispatch)
-    def begin(*_): fired[0] = False
-    def update(g, dx, dy):
-        if modern_nav_direction(dx,dy,direction) and not fired[0]:
-            fired[0] = True
-            g.set_state(Gtk.EventSequenceState.CLAIMED)
-    def end(g, dx, dy):
-        update(g,dx,dy)
-        if fired[0]: fire()
-    drag.connect('drag-begin',begin); drag.connect('drag-update',update); drag.connect('drag-end',end)
-    button.connect('clicked',lambda *_:fire())
-    button.modern_navigation=drag
-    return button
-
-
-def modern_open_gemini(window, prompt):
-    # No undocumented prompt URL and no API key. Copy only on explicit action.
-    text=prompt.strip()
-    if text:
-        Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(text,-1)
+def modern_short_command(args, timeout=1.2):
+    import subprocess
     try:
-        cmd=modern_browser_command('https://gemini.google.com/app',shutil.which)
-        if not cmd: raise RuntimeError('Brak przegladarki')
-        subprocess.Popen(cmd)
-    except (OSError,ValueError,RuntimeError) as err: modern_error(window,str(err))
+        p=subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,timeout=timeout)
+        return p.returncode==0,p.stdout.strip()
+    except (OSError,subprocess.SubprocessError): return False,''
+
+
+def modern_osk_visible():
+    ok,out=modern_short_command(['/usr/bin/busctl','--user','--auto-start=no','get-property','sm.puri.OSK0','/sm/puri/OSK0','sm.puri.OSK0','Visible'],.6)
+    if not ok:
+        ok,out=modern_short_command(['/usr/bin/busctl','--user','--auto-start=no','call','sm.puri.OSK0','/sm/puri/OSK0','sm.puri.OSK0','GetVisible'],.6)
+    return {'b true':True,'b false':False}.get(out) if ok else None
+
+
+def modern_hide_osk():
+    return modern_short_command(['/usr/bin/busctl','--user','--auto-start=no','call','sm.puri.OSK0','/sm/puri/OSK0','sm.puri.OSK0','SetVisible','b','false'],.8)[0]
+
+
+def modern_session_unlocked():
+    ok,out=modern_short_command(['/usr/bin/busctl','--user','--auto-start=no','call','org.gnome.ScreenSaver','/org/gnome/ScreenSaver','org.gnome.ScreenSaver','GetActive'],.8)
+    return ok and out=='b false'
+
+
+def modern_dialog_navigation(dialog,action):
+    visible=modern_osk_visible()
+    if visible is True:
+        modern_hide_osk()
+        if action=='back': return
+    dialog.response(Gtk.ResponseType.CLOSE)
+
+
+def modern_add_feedback(overlay):
+    # The chevrons occupy no layout space and cannot receive input.
+    import time
+    labels={}
+    for action,symbol in (('menu','⌃'),('back','‹')):
+        label=Gtk.Label(); label.set_markup('<span foreground="#d7eaff" size="xx-large" weight="bold">'+symbol+'</span>')
+        label.set_halign(Gtk.Align.CENTER if action=='menu' else Gtk.Align.END)
+        label.set_valign(Gtk.Align.END if action=='menu' else Gtk.Align.CENTER)
+        label.set_no_show_all(True); overlay.add_overlay(label); overlay.set_overlay_pass_through(label,True)
+        labels[action]=label
+    source=[0]
+    def flash(action):
+        if action not in labels:return
+        if source[0]:GLib.source_remove(source[0]);source[0]=0
+        for label in labels.values():label.hide()
+        label=labels[action];start=time.monotonic();label.set_opacity(1);label.show()
+        def tick():
+            t=min(1.,(time.monotonic()-start)/.22)
+            if action=='menu':label.set_margin_bottom(14+int(28*t))
+            else:label.set_margin_end(8+int(26*t))
+            label.set_opacity(1-t)
+            if t>=1:label.hide();source[0]=0;return False
+            return True
+        tick();source[0]=GLib.timeout_add(16,tick)
+    def cleanup(*_):
+        if source[0]:GLib.source_remove(source[0]);source[0]=0
+    overlay.connect('destroy',cleanup)
+    return flash
+
+
+def modern_system_gesture_pref():
+    return modern_pref_path().parent/'system-gestures'
+
+
+def modern_system_gesture_enabled():
+    try:return modern_system_gesture_pref().read_text().strip()=='on'
+    except OSError:return False
+
+
+def modern_system_gesture_available():
+    import gi
+    if not os.environ.get('WAYLAND_DISPLAY') or not shutil.which('wlrctl') or not shutil.which('wtype'):
+        return False
+    try:
+        import cairo
+        gi.require_foreign('cairo')
+        gi.require_version('GtkLayerShell','0.1')
+        from gi.repository import GtkLayerShell
+        return bool(GtkLayerShell.is_supported())
+    except (ImportError,ValueError,RuntimeError,GLib.Error):return False
+
+
+def modern_focus_home(window):
+    # Never close external applications or launch duplicate home windows.
+    for dialog in Gtk.Window.list_toplevels():
+        if isinstance(dialog,Gtk.Dialog) and dialog.get_transient_for() is window and dialog.get_visible():
+            dialog.response(Gtk.ResponseType.CLOSE)
+    window.present()
+
+
+def modern_start_system_gestures(window, local_navigation):
+    """Opt-in single-output Wayland layer surfaces, no root or /dev/input access.
+
+    Phosh owns its native bar; our bottom target is immediately above it.
+    On an unsupported compositor or unknown lock status the targets stay hidden.
+    """
+    import time, threading, cairo
+    from gi.repository import GtkLayerShell as Layer
+    display=Gdk.Display.get_default()
+    if not modern_system_gesture_available() or not display or display.get_n_monitors()!=1:
+        raise RuntimeError('Gesty systemowe: wymagane Wayland, pakiety gestow i jeden ekran.')
+    bus=Gio.bus_get_sync(Gio.BusType.SESSION,None)
+    surfaces=[]; dead=[False]; unlocked=[False]; busy=[False]; epoch=[0]; checking=[False]
+    timers=[]; screen=window.get_screen()
+    def show_if_safe():
+        visible=not dead[0] and unlocked[0] and display.get_n_monitors()==1
+        for surface in surfaces:
+            if visible:surface.show_all()
+            else:surface.hide()
+    def lock_signal(_bus,_sender,_path,_interface,_signal,params):
+        epoch[0]+=1
+        unlocked[0]=params.unpack()==(False,)
+        show_if_safe()
+    subscription=bus.signal_subscribe('org.gnome.ScreenSaver','org.gnome.ScreenSaver','ActiveChanged','/org/gnome/ScreenSaver',None,Gio.DBusSignalFlags.NONE,lock_signal)
+    def check_lock():
+        if dead[0]:return False
+        if checking[0]:return True
+        checking[0]=True; generation=epoch[0]
+        def done(connection,result):
+            checking[0]=False
+            if dead[0] or generation!=epoch[0]:return
+            try:unlocked[0]=connection.call_finish(result).unpack()==(False,)
+            except GLib.Error:unlocked[0]=False
+            show_if_safe()
+        bus.call('org.gnome.ScreenSaver','/org/gnome/ScreenSaver','org.gnome.ScreenSaver','GetActive',None,GLib.VariantType.new('(b)'),Gio.DBusCallFlags.NO_AUTO_START,600,None,done)
+        return True
+    def action(direction):
+        if dead[0] or not unlocked[0] or busy[0]:return
+        busy[0]=True
+        def worker():
+            result='none'
+            try:
+                if dead[0] or not modern_session_unlocked():return
+                keyboard=modern_osk_visible()
+                if direction=='menu':
+                    if keyboard is True:modern_hide_osk()
+                    if not dead[0] and modern_session_unlocked():
+                        modern_short_command(['/usr/bin/wlrctl','toplevel','focus','title:TabletOS Aurora Home'])
+                        result='home'
+                    return
+                if keyboard is True:
+                    if not dead[0] and modern_session_unlocked():modern_hide_osk()
+                    return
+                if keyboard is not False:return
+                if modern_short_command(['/usr/bin/wlrctl','toplevel','find','state:active','title:TabletOS Aurora Home'])[0]:
+                    result='local-back';return
+                if not modern_short_command(['/usr/bin/wlrctl','toplevel','find','state:active'])[0]:return
+                browser=modern_short_command(['/usr/bin/wlrctl','toplevel','find','state:active','app_id:chromium','app_id:chromium-browser','app_id:firefox','app_id:firefox-esr','app_id:brave-browser','app_id:brave-browser-stable'])[0]
+                choice=modern_gesture_choice(direction,keyboard,browser)
+                if dead[0] or not modern_session_unlocked():return
+                # If focus or OSK changed while deciding, prefer a no-op.
+                if modern_osk_visible() is not False:return
+                if choice=='browser-back':
+                    if modern_short_command(['/usr/bin/wlrctl','toplevel','find','state:active','app_id:chromium','app_id:chromium-browser','app_id:firefox','app_id:firefox-esr','app_id:brave-browser','app_id:brave-browser-stable'])[0] and not dead[0] and modern_session_unlocked():
+                        modern_short_command(['/usr/bin/wtype','-m','alt','-k','Left','-M','alt'])
+                elif choice=='escape':modern_short_command(['/usr/bin/wtype','-k','Escape'])
+            finally:
+                def finish():
+                    busy[0]=False
+                    if not dead[0] and unlocked[0]:
+                        if result=='home':local_navigation('menu',False)
+                        elif result=='local-back':local_navigation('back',False)
+                    return False
+                GLib.idle_add(finish)
+        threading.Thread(target=worker,daemon=True).start()
+    def surface_for(direction):
+        surface=Gtk.Window(type=Gtk.WindowType.TOPLEVEL);surface.set_decorated(False);surface.set_accept_focus(False)
+        surface.set_app_paintable(True);visual=screen.get_rgba_visual()
+        if visual is None:raise RuntimeError('Brak przezroczystego RGBA.')
+        surface.set_visual(visual);surface.set_name('tabletos-gesture-edge')
+        provider=Gtk.CssProvider();provider.load_from_data(b'#tabletos-gesture-edge, #tabletos-gesture-edge drawingarea {background-color: transparent; background-image: none; border: 0; box-shadow: none;}')
+        surface.get_style_context().add_provider(provider,Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        surface.gesture_css=provider
+        Layer.init_for_window(surface);Layer.set_layer(surface,Layer.Layer.TOP);Layer.set_exclusive_zone(surface,0)
+        Layer.set_keyboard_mode(surface,Layer.KeyboardMode.NONE)
+        Layer.set_namespace(surface,'tabletos-gesture')
+        if direction=='menu':
+            Layer.set_anchor(surface,Layer.Edge.BOTTOM,True);surface.set_default_size(220,22)
+        else:
+            for edge in (Layer.Edge.RIGHT,Layer.Edge.TOP,Layer.Edge.BOTTOM):Layer.set_anchor(surface,edge,True)
+            Layer.set_margin(surface,Layer.Edge.TOP,72);Layer.set_margin(surface,Layer.Edge.BOTTOM,70);surface.set_default_size(22,120)
+        area=Gtk.DrawingArea();area.set_size_request(220,22) if direction=='menu' else area.set_size_request(22,1)
+        area.add_events(Gdk.EventMask.TOUCH_MASK);surface.add(area)
+        state={'start':0.,'source':0,'valid':False,'y':0.}
+        def draw(w,cr):
+            cr.set_operator(cairo.OPERATOR_SOURCE);cr.set_source_rgba(0,0,0,0);cr.paint();cr.set_operator(cairo.OPERATOR_OVER)
+            if not state['source']:return False
+            t=min(1.,(time.monotonic()-state['start'])/.20);a=(1-t)*.85
+            cr.set_source_rgba(.75,.88,1.,a);cr.set_line_width(2.5);cr.set_line_cap(cairo.LINE_CAP_ROUND)
+            width,height=w.get_allocated_width(),w.get_allocated_height()
+            if direction=='menu':
+                x=width/2;y=height-6-9*t;cr.move_to(x-7,y);cr.line_to(x,y-5);cr.line_to(x+7,y)
+            else:
+                x=width-5-8*t;y=max(12,min(height-12,state['y']));cr.move_to(x,y-7);cr.line_to(x-5,y);cr.line_to(x,y+7)
+            cr.stroke();return False
+        area.connect('draw',draw)
+        def flash():
+            if state['source']:GLib.source_remove(state['source'])
+            state['start']=time.monotonic()
+            def tick():
+                if time.monotonic()-state['start']>=.20:
+                    state['source']=0;area.queue_draw();return False
+                area.queue_draw();return True
+            state['source']=GLib.timeout_add(16,tick);area.queue_draw()
+        drag=Gtk.GestureDrag.new(area);drag.set_touch_only(True);drag.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        def begin(_g,_x,y):state['valid']=False;state['y']=y
+        def update(g,dx,dy):
+            good=(dy<=-55 and abs(dy)>=1.5*abs(dx)) if direction=='menu' else (dx<=-55 and abs(dx)>=1.5*abs(dy))
+            if good:state['valid']=True;g.set_state(Gtk.EventSequenceState.CLAIMED)
+        def end(g,dx,dy):
+            update(g,dx,dy)
+            if state['valid'] and unlocked[0] and not dead[0]:flash();action(direction)
+            state['valid']=False
+        drag.connect('drag-begin',begin);drag.connect('drag-update',update);drag.connect('drag-end',end)
+        def destroy(*_):
+            if state['source']:GLib.source_remove(state['source']);state['source']=0
+        surface.connect('destroy',destroy);surface.gesture_drag=drag
+        surfaces.append(surface)
+    def stop():
+        if dead[0]:return
+        dead[0]=True;unlocked[0]=False
+        bus.signal_unsubscribe(subscription)
+        for timer in timers:GLib.source_remove(timer)
+        for surface in surfaces:surface.destroy()
+    try:
+        surface_for('menu');surface_for('back')
+        timers.append(GLib.timeout_add_seconds(2,check_lock));check_lock()
+    except Exception:
+        stop();raise
+    return stop
 
 
 def modern_tube_entries(data):
@@ -538,7 +737,16 @@ def modern_tube_dialog(window):
     query=Gtk.SearchEntry(); query.set_placeholder_text('Szukaj filmu na YouTube')
     go=Gtk.Button(label='Szukaj'); row=modern_box(False,6); row.pack_start(query,True,True,0); row.pack_end(go,False,False,0); box.pack_start(row,False,False,0)
     status=Gtk.Label(label='Eksperymentalny odtwarzacz MPV, do 720p.',xalign=0,wrap=True); box.pack_start(status,False,False,0)
-    browser=Gtk.Button(label='Otworz zwykly YouTube'); browser.connect('clicked',lambda *_:modern_launch(window,'youtube')); box.pack_start(browser,False,False,0)
+    browser=Gtk.Button(label='YouTube w przegladarce')
+    def web_youtube(*_):
+        try:
+            cmd=modern_browser_command('https://www.youtube.com/',shutil.which)
+            if not cmd:raise RuntimeError('Brak przegladarki')
+            subprocess.Popen(cmd);d.response(Gtk.ResponseType.CLOSE)
+        except (OSError,ValueError,RuntimeError) as err:status.set_text(str(err)[:180])
+    browser.connect('clicked',web_youtube);box.pack_start(browser,False,False,0)
+    if not shutil.which('yt-dlp'):
+        status.set_text('Aby uzyc lekkiego odtwarzacza: Aktualizacje > AuroraTube: opcjonalny yt-dlp.')
     scroll=Gtk.ScrolledWindow(); scroll.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC)
     results=Gtk.ListBox(); results.set_selection_mode(Gtk.SelectionMode.NONE); scroll.add(results); box.pack_start(scroll,True,True,0)
     alive=[True]; busy=[False]
@@ -579,6 +787,7 @@ def modern_tube_dialog(window):
         threading.Thread(target=worker,daemon=True).start()
     query.connect('activate',search); go.connect('clicked',search)
     d.connect('destroy',lambda *_:alive.__setitem__(0,False))
+    d.modern_edge=modern_install_edge_drag(d,lambda action:modern_dialog_navigation(d,action))
     d.show_all(); d.run(); d.destroy()
 
 
@@ -594,6 +803,7 @@ def create_modern_window():
     from gi.repository import GdkPixbuf, Pango
     window = Gtk.Window(title='TabletOS • Modern UI')
     home = '--home' in sys.argv
+    if home: window.set_title('TabletOS Aurora Home')
     window.set_default_size(1248, 736)
     if home:
         display=Gdk.Display.get_default()
@@ -668,6 +878,9 @@ def create_modern_window():
     hide_osk=Gtk.Button(label='Ukryj klawiaturę');hide_osk.connect('clicked',lambda *_:mode_command('--keyboard','hide'));options.pack_start(hide_osk,False,False,0)
     classic_diag=Gtk.Button(label='Klasyczna diagnostyka');classic_diag.connect('clicked',lambda *_:(pop.popdown(),diagnostics(window)));options.pack_start(classic_diag,False,False,0)
     tube_button=Gtk.Button(label='AuroraTube (test)'); tube_button.connect('clicked',lambda *_:(pop.popdown(),modern_tube_dialog(window))); options.pack_start(tube_button,False,False,0)
+    system_gestures=Gtk.CheckButton(label='Gesty systemowe (beta)')
+    system_gestures.set_tooltip_text('Niewidoczne strefy dotyku Wayland. Wylacz, jesli koliduja z aplikacjami. Wymaga pakietow z Aktualizacji i jednego ekranu.')
+    if home: options.pack_start(system_gestures,False,False,0)
     brave_button=Gtk.Button(label='Wyprobuj Brave'); brave_button.connect('clicked',lambda *_:(pop.popdown(),modern_try_brave(window))); options.pack_start(brave_button,False,False,0)
     full = Gtk.ToggleButton(label='Pełny ekran'); options.pack_start(full, False, False, 0)
     chooser = Gtk.ComboBoxText()
@@ -684,11 +897,7 @@ def create_modern_window():
     page = modern_box(spacing=10)
     page.set_margin_start(22); page.set_margin_end(22); page.set_margin_top(9); page.set_margin_bottom(10)
     if home: page.pack_start(header,False,False,0)
-    gemini_row=modern_box(False,6); gemini=Gtk.Entry(); gemini.set_placeholder_text('Zapytaj Gemini...'); gemini.set_max_length(2000); gemini.set_width_chars(12)
-    gemini_go=Gtk.Button(label='Gemini'); gemini_go.set_tooltip_text('Kopiuje pytanie i otwiera Gemini Web; wklej pytanie w przegladarce')
-    gemini_go.connect('clicked',lambda *_:modern_open_gemini(window,gemini.get_text())); gemini.connect('activate',lambda *_:modern_open_gemini(window,gemini.get_text()))
-    gemini_row.pack_start(gemini,True,True,0); gemini_row.pack_end(gemini_go,False,False,0); page.pack_start(gemini_row,False,False,0)
-    body_row=modern_box(False,4); page.pack_start(body_row,True,True,0); middle = modern_box(False, 20); body_row.pack_start(middle,True,True,0)
+    middle = modern_box(False, 20); page.pack_start(middle,True,True,0)
     side = modern_box(spacing=15); side.set_size_request(320,-1)
     middle.pack_start(side, False, False, 0)
     clocks = modern_box(spacing=1)
@@ -798,8 +1007,6 @@ def create_modern_window():
     swipe.connect('drag-end',finish_drag);window.modern_swipe=swipe
     dock = modern_box(False, 8, 'modern-dock'); dock.set_halign(Gtk.Align.CENTER)
     for app_id in MODERN_DOCK: dock.pack_start(button(app_id, True), False, False, 0)
-    nav=modern_nav_button('↑  Aplikacje','menu',lambda action:edge_navigation(action)); nav.set_size_request(-1,30); page.pack_end(nav,False,False,0)
-    back=modern_nav_button('‹','back',lambda action:edge_navigation(action)); back.set_size_request(28,-1); body_row.pack_end(back,False,False,0)
     dock_scroll = Gtk.ScrolledWindow(); dock_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER); dock_scroll.set_propagate_natural_height(True); dock_scroll.set_propagate_natural_width(False); dock_scroll.set_min_content_width(1); dock_scroll.add(dock); page.pack_end(dock_scroll, False, False, 0)
     leave_full = Gtk.Button(label='Wyjdź z pełnego ekranu'); leave_full.set_no_show_all(True)
     leave_full.set_halign(Gtk.Align.CENTER); page.pack_end(leave_full, False, False, 0)
@@ -829,7 +1036,7 @@ def create_modern_window():
         value, bar = metrics[key]; value.set_text(text); bar.set_fraction(fraction)
     def refresh():
         now = datetime.datetime.now(); clock.set_text(now.strftime('%H:%M')); date.set_text(modern_date_label(now))
-        mem, battery = system_status(); status.set_text('Obraz '+modern_image_version()+' · OTA '+modern_shell_version()+' · Aurora 3.2')
+        mem, battery = system_status(); status.set_text('Obraz '+modern_image_version()+' · OTA '+modern_shell_version()+' · Aurora 3.4')
         current_mode=modern_mode_state()
         if current_mode:
             requested=current_mode.get('requested','auto');effective=current_mode.get('effective','unknown')
@@ -892,18 +1099,42 @@ def create_modern_window():
         def run():
             pending_layout[0]=False; adapt(); return False
         GLib.idle_add(run)
-    def edge_navigation(action):
-        if action == 'menu':
-            def open_list():
-                if window.get_visible(): modern_app_list(window)
-                return False
-            GLib.idle_add(open_list)
-        elif pop.get_visible(): pop.popdown()
-        elif search_button.get_active(): search_button.set_active(False)
-        elif category.get_active()!=0: category.set_active(0)
-    # Dedicated bars avoid competing with Phosh, grid and nested scroll gestures.
-    window.modern_edge = (nav,back)
-    window.add(page); window.connect('size-allocate', schedule_layout)
+    overlay=Gtk.Overlay();overlay.add(page)
+    feedback=modern_add_feedback(overlay)
+    def edge_navigation(action,check_keyboard=True):
+        feedback(action)
+        if check_keyboard and modern_osk_visible() is True:
+            modern_hide_osk()
+            if action=='back':return
+        if action=='menu':
+            pop.popdown()
+            search_button.set_active(False);search.set_text('');category.set_active(0)
+            modern_focus_home(window)
+        elif pop.get_visible():pop.popdown()
+        elif search_button.get_active():search_button.set_active(False)
+        elif category.get_active()!=0:category.set_active(0)
+    window.modern_edge=modern_install_edge_drag(window,edge_navigation)
+    window.add(overlay);window.connect('size-allocate',schedule_layout)
+    global_stop=[None];toggle_guard=[False]
+    def stop_global(*_):
+        if global_stop[0]:global_stop[0]();global_stop[0]=None
+    def set_global(b):
+        if toggle_guard[0] or '--smoke-test' in sys.argv:return
+        pref=modern_system_gesture_pref()
+        try:
+            if b.get_active():
+                if not home or not modern_system_gesture_available():raise RuntimeError('Najpierw zainstaluj pakiety w Aktualizacje > Gesty systemowe (beta), potem wlacz te opcje w menu Aurora.')
+                stop_global();global_stop[0]=modern_start_system_gestures(window,edge_navigation)
+                pref.parent.mkdir(parents=True,exist_ok=True);pref.write_text('on\n')
+            else:stop_global();pref.unlink(missing_ok=True)
+        except Exception as err:
+            stop_global();toggle_guard[0]=True;b.set_active(False);toggle_guard[0]=False
+            try:pref.unlink(missing_ok=True)
+            except OSError:pass
+            modern_error(window,str(err)[:200])
+    system_gestures.connect('toggled',set_global);window.connect('destroy',stop_global)
+    if home and '--smoke-test' not in sys.argv and modern_system_gesture_enabled():
+        GLib.idle_add(lambda: (system_gestures.set_active(True),False)[1])
     window.modern_widgets = (grid, dock, chooser, cache, search, category, css_errors, rings)
     window.modern_layout = lambda: modern_layout_metrics(window,grid,scroll,dock_scroll)
     window.show_all()
@@ -955,6 +1186,18 @@ def modern_smoke(window):
         grid, dock, chooser, cache, search, category, css_errors, rings = window.modern_widgets
         assert window.get_mapped() and window.get_allocated_width() > 500
         assert len(grid.get_children()) == 24 and len(dock.get_children()) == 10
+        # Verify the real mapped GTK tree, not only the pure geometry helper.
+        def descendants(widget):
+            yield widget
+            if isinstance(widget,Gtk.Container):
+                for child in widget.get_children(): yield from descendants(child)
+        for widget in descendants(window):
+            if isinstance(widget,Gtk.Button):
+                assert widget.get_label() not in ('↑  Aplikacje','‹','Gemini')
+            if isinstance(widget,Gtk.Entry):
+                assert widget.get_placeholder_text() != 'Zapytaj Gemini...'
+        assert isinstance(window.modern_edge,Gtk.GestureDrag)
+        assert MODERN_BY_ID['youtube'][1:4]==('AuroraTube','Multimedia','tube')
         assert len(cache) == 34 and all(p.get_width() > 0 and p.get_height() > 0 for p in cache.values())
         assert set(rings) == {'cpu','ram','zram'} and all(x[0].get_pixbuf() is not None for x in rings.values())
         metrics=window.modern_layout()

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Portable tests for Aurora 0.6.9 helpers and OTA compatibility."""
-import importlib.machinery,importlib.util, pathlib, unittest
+import ast, importlib.machinery,importlib.util, pathlib, unittest
 from unittest.mock import patch
 R=pathlib.Path(__file__).resolve().parents[1]
 
@@ -15,9 +15,62 @@ class Experience(unittest.TestCase):
         p=UI.modern_screen_policy(800,1280);self.assertTrue(p['portrait']);self.assertEqual(p['columns'],4);self.assertGreaterEqual(p['bottom'],40)
         p=UI.modern_screen_policy(1280,800);self.assertFalse(p['compact']);self.assertEqual(p['columns'],6);self.assertGreaterEqual(p['bottom'],30)
         self.assertTrue(UI.modern_screen_policy(600,960)['stack']);self.assertIsNone(UI.modern_screen_policy(0,800))
-    def test_dedicated_gesture(self):
-        self.assertTrue(UI.modern_nav_direction(5,-70,'menu'));self.assertTrue(UI.modern_nav_direction(-70,4,'back'))
-        for args in [(30,-30,'menu'),(0,70,'menu'),(-15,0,'back'),(-70,70,'back')]:self.assertFalse(UI.modern_nav_direction(*args))
+    # AURORA_0610_CLEAN_HOME_TEST
+    def test_invisible_edge_gestures(self):
+        a=UI.modern_edge_action
+        self.assertEqual(a(400,760,10,-100,1280,800),'menu')
+        self.assertEqual(a(1250,350,-120,10,1280,800),'back')
+        self.assertIsNone(a(600,400,0,-140,1280,800))
+        self.assertIsNone(a(1250,350,-40,0,1280,800))
+    def test_no_extra_navigation_or_gemini_bars(self):
+        self.assertFalse(hasattr(UI,'modern_nav_button'))
+        self.assertFalse(hasattr(UI,'modern_open_gemini'))
+        tree=ast.parse(pathlib.Path(UI.__file__).read_text())
+        for name in ('create_modern_window','modern_app_list'):
+            func=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name==name)
+            calls=[n.func.id for n in ast.walk(func) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name)]
+            self.assertIn('modern_install_edge_drag',calls)
+            self.assertNotIn('modern_nav_button',calls)
+        self.assertEqual(len(UI.MODERN_DOCK),10)
+        self.assertEqual(len(UI.MODERN_APPS),24)
+    def test_0610_channel(self):
+        tag='ota-performance-v0.6.10'
+        names=('TabletOS-Shell_0.6.10_all.deb','SHA256SUMS')
+        release={'tag_name':tag,'draft':False,'assets':[{'name':n,'state':'uploaded','size':20,'browser_download_url':OTA.asset_url(tag,n)} for n in names]}
+        self.assertEqual(OTA.choose_release([release],'0.6.9',True)['version'],'0.6.10')
+        self.assertIsNone(OTA.choose_release([release],'0.6.9',False))
+        self.assertIsNone(OTA.choose_release([release],'0.6.10',True))
+    # AURORA_0611_NAVIGATION_TEST
+    def test_auroratube_is_visible(self):
+        self.assertEqual(UI.MODERN_BY_ID['youtube'][1:4],('AuroraTube','Multimedia','tube'))
+        self.assertIn('youtube',UI.MODERN_DOCK)
+        self.assertEqual(len(UI.MODERN_APPS),24)
+    def test_gesture_priority(self):
+        a=UI.modern_gesture_choice
+        self.assertEqual(a('menu',True),'home')
+        self.assertEqual(a('back',True,True),'hide-keyboard')
+        self.assertEqual(a('back',False,True),'browser-back')
+        self.assertEqual(a('back',False,False),'escape')
+        self.assertIsNone(a('back',None,True));self.assertIsNone(a('unknown',False))
+    def test_session_lock_guard(self):
+        for ok,reply,expected in [(True,'b false',True),(True,'b true',False),(False,'',False),(True,'invalid',False)]:
+            with patch.object(UI,'modern_short_command',return_value=(ok,reply)):
+                self.assertEqual(UI.modern_session_unlocked(),expected)
+    def test_osk_priority_and_unknown(self):
+        for ok,reply,expected in [(True,'b true',True),(True,'b false',False),(False,'',None)]:
+            with patch.object(UI,'modern_short_command',return_value=(ok,reply)):
+                self.assertIs(UI.modern_osk_visible(),expected)
+    def test_gesture_dependencies_only(self):
+        requested,allowed=OTA.FEATURE_PACKAGES['gesture-deps']
+        self.assertEqual(requested,{'gir1.2-gtklayershell-0.1','wlrctl','wtype','python3-gi-cairo'})
+        self.assertEqual(len(OTA.feature_plan('Inst wlrctl (0.2.2 Debian [amd64])',allowed)),1)
+        with self.assertRaises(RuntimeError):OTA.feature_plan('Inst linux-image-amd64 (9 Debian [amd64])',allowed)
+    def test_0611_channel(self):
+        tag='ota-performance-v0.6.11';names=('TabletOS-Shell_0.6.11_all.deb','SHA256SUMS')
+        release={'tag_name':tag,'draft':False,'assets':[{'name':n,'state':'uploaded','size':20,'browser_download_url':OTA.asset_url(tag,n)} for n in names]}
+        self.assertEqual(OTA.choose_release([release],'0.6.10',True)['version'],'0.6.11')
+        self.assertIsNone(OTA.choose_release([release],'0.6.10',False))
+        self.assertIsNone(OTA.choose_release([release],'0.6.11',True))
     def test_tube(self):
         self.assertEqual(UI.modern_tube_entries({'entries':[None,{'id':'abcDEF12_-3','title':'Example'},{'id':'--bad','title':'Bad'}]}),[('abcDEF12_-3','Example')])
     def test_wifi_profile_selection(self):
