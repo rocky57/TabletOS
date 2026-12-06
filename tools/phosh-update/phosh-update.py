@@ -21,6 +21,10 @@ TARGET = '0.59.0-1+tabletos13.1'
 XKB_BACKPORT_VERSION = '1.13.1-1~bpo13+1'
 XKB_RUNTIME_REQUIRED = ('libxkbcommon0','libxkbregistry0','libxkbcommon-x11-0')
 XKB_RUNTIME_OPTIONAL = ('libxkbcommon-tools',)
+# AURORA_070_RC8_DCONF_BACKPORT: keep the library, writer and backend in sync.
+DCONF_BACKPORT_VERSION = '51.0-2+tabletos13.1'
+DCONF_RUNTIME_REQUIRED = ('libdconf1','dconf-service','dconf-gsettings-backend')
+DCONF_RUNTIME_OPTIONAL = ('dconf-cli',)
 STATE = Path('/var/lib/tabletos/phosh-070-rollback')
 APT = '/usr/bin/apt-get'
 PKG = re.compile(r'[a-z0-9][a-z0-9+.-]*\Z')
@@ -33,7 +37,8 @@ EXACT = {'phosh','phosh-common','phosh-mobile-tweaks','phosh-plugins','phoc',
          'libxcb-errors0','libqrcodegen1','callaudiod','libcallaudio-tools',
          'feedbackd','feedbackd-common','libgmobile-common','gir1.2-gm-0',
          'gir1.2-phosh-0','libliftoff0','libdisplay-info2','libdisplay-info3',
-         'wayland-protocols','libevdocument3-4t64','libevview3-3t64'}
+         'wayland-protocols','libevdocument3-4t64','libevview3-3t64',
+         *DCONF_RUNTIME_REQUIRED,*DCONF_RUNTIME_OPTIONAL}
 PREFIX = ('libphosh-','libgmobile','libdrm','libpixman-','libwayland-',
           'libxkbcommon','libxkbregistry','libcallaudio-','libfeedback-',
           'libdisplay-info','libevdocument','libevview','libportal-','libwlroots-')
@@ -218,6 +223,7 @@ def apply(bundle,lab=False,check=False):
     check_device(lab)
     data,expected,total=read_manifest(bundle,not lab)
     current_matches(expected)
+    verify_dconf_plan(installed(),expected)
     for name,(old,new) in expected.items():
         if old:run(['/usr/bin/dpkg','--compare-versions',new,'gt',old])
     if shutil.disk_usage('/').free<max(2*1024**3,total*3+512*1024**2):raise RuntimeError('At least 2 GiB free required for graphics RC and rollback')
@@ -231,11 +237,11 @@ def apply(bundle,lab=False,check=False):
     compare(expected2,expected)
     if data2!=data:raise RuntimeError('Manifest changed during staging')
     args=apt_args(STATE,data2)
-    current_matches(expected);simulate(args,expected)
+    current_matches(expected);verify_dconf_plan(installed(),expected);simulate(args,expected)
     # Store rollback information before APT changes anything. No network downloads.
     write_json(STATE/'transaction.json',{'phase':'prepared','target':TARGET})
     run([APT,'-y',*args])
-    current_matches(expected,True);run([APT,'check'])
+    current_matches(expected,True);verify_dconf_plan(installed(),{});run([APT,'check'])
     write_json(STATE/'transaction.json',{'phase':'installed','target':TARGET})
     print('PASS: installed exact Phosh/Phoc RC; reboot manually. Rollback: sudo python3 '+str(STATE/'recover.py')+' rollback')
 
@@ -280,18 +286,33 @@ def verify_xkb_plan(baseline,targets,ops):
         if actual!=v:raise RuntimeError('XKB plan version mismatch: '+n)
 
 
+def dconf_targets(baseline):
+    # The backend and writer are runtime siblings, not just build dependencies.
+    return {n:DCONF_BACKPORT_VERSION for n in DCONF_RUNTIME_REQUIRED+DCONF_RUNTIME_OPTIONAL
+            if n in DCONF_RUNTIME_REQUIRED or n in baseline}
+
+
+def verify_dconf_plan(baseline,ops):
+    # Also validate an optional CLI if the solver newly introduces it.
+    for n,v in dconf_targets({**baseline,**ops}).items():
+        actual=ops[n][1] if n in ops else baseline.get(n)
+        if actual!=v:raise RuntimeError('DConf plan version mismatch: '+n)
+
+
 def assemble(repo,bundle):
     """Run against the ACTUAL disposable Miix rootfs with CI-only APT repo configured."""
     check_device(True)
-    baseline=installed();targets={}
+    baseline=installed();targets={};dconf=dconf_targets(baseline)
     for f in sorted(repo.glob('*.deb')):
         # Skip build-only packages before invoking strict metadata validator.
         name=run(['/usr/bin/dpkg-deb','-f',f,'Package'],True).strip()
-        if not allowed(name) or (name not in baseline and name not in ('phosh','phoc')):continue
+        if not allowed(name) or (name not in baseline and name not in ('phosh','phoc') and name not in dconf):continue
         item=metadata(f)
         if name in targets:raise RuntimeError('Ambiguous locally built package: '+name)
         targets[name]=item['version']
     if targets.get('phosh')!=TARGET or targets.get('phoc')!=TARGET:raise RuntimeError('Missing source build targets')
+    for n,v in dconf.items():
+        if targets.get(n)!=v:raise RuntimeError('Missing exact DConf source rebuild: '+n)
     # Only in the disposable lab: exact official backport packages are resolved
     # with authenticated APT indexes and recorded in the existing offline bundle.
     # Do not change the live tablet's APT sources or global pinning.
@@ -302,6 +323,7 @@ def assemble(repo,bundle):
     out=run([APT,'-s','--no-remove','--no-install-recommends','install',*[n+'='+v for n,v in sorted(targets.items())]],True)
     print(out,flush=True);ops=plan_ops(out)
     verify_xkb_plan(baseline,xkb,ops)
+    verify_dconf_plan(baseline,ops)
     if any(ops.get(n,(None,None))[1]!=TARGET for n in ('phosh','phoc')):raise RuntimeError('No target upgrade in plan')
     bundle.mkdir();(bundle/'new').mkdir();(bundle/'old').mkdir();entries=[]
     for n,(old,new) in sorted(ops.items()):

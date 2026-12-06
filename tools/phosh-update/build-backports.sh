@@ -207,6 +207,64 @@ verify_phosh_gcr(){
     "$(dpkg-query -W -f='${Version}' libgcr-3-dev)" "$(pkg-config --modversion gcr-3)"
 }
 # END_AURORA_070_RC7_GCR_COMPAT
+# AURORA_070_RC8_DCONF_BACKPORT
+# Phosh 0.59 uses DConf >= 0.49. Build the actual Debian 51.0 source,
+# not a falsified pkg-config version. Keep all installed siblings coherent.
+DCONF_VERSION='51.0-2+tabletos13.1'
+DCONF_BUILD_PACKAGES=(libdconf1 libdconf-dev dconf-gsettings-backend dconf-service dconf-cli)
+verify_dconf_family(){
+  local p got
+  for p in "${DCONF_BUILD_PACKAGES[@]}"; do
+    got=$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$p") || return 1
+    if [[ $got != "installed $DCONF_VERSION" ]]; then
+      printf 'DConf package mismatch: %s (%s); expected installed %s\n' "$p" "$got" "$DCONF_VERSION" >&2
+      return 1
+    fi
+    printf '%s\t%s\n' "$p" "$got"
+  done
+  [[ $(pkg-config --modversion dconf) == 51.0 ]] || { echo 'Wrong dconf.pc version' >&2; return 1; }
+  pkg-config --atleast-version=0.49 dconf || return 1
+  echo 'PASS: DConf 51.0 exact package family and required pkg-config API'
+}
+install_dconf_family(){
+  local p args=()
+  for p in "${DCONF_BUILD_PACKAGES[@]}"; do args+=("$p=$DCONF_VERSION"); done
+  apt-get -s --no-install-recommends --no-remove install "${args[@]}" || return 1
+  apt-get -y --no-install-recommends --no-remove install "${args[@]}" || return 1
+  verify_dconf_family || return 1
+}
+# Check all direct required pkg-config dependencies of upstream 0.59.0
+# plus its enabled GTK4 plugin preference dependencies. This does not
+# replace Meson: bundled subprojects, tool checks and API/link checks remain.
+verify_phosh_pkgconfig(){
+  local spec name actual failed=0
+  local specs=(
+    'appstream >= 1.0.0' 'dconf >= 0.49'
+    'libecal-2.0 >= 3.33.1' 'libedataserver-1.2 >= 3.33.1' 'fribidi'
+    'gcr-3 >= 3.7.5' 'glib-2.0 >= 2.80' 'gio-2.0 >= 2.80' 'gio-unix-2.0 >= 2.80'
+    'gnome-bluetooth-3.0 >= 46.0' 'gmobile >= 0.1.0' 'gmodule-no-export-2.0 >= 2.80'
+    'gnome-desktop-3.0 >= 3.26' 'gobject-2.0 >= 2.80' 'gsettings-desktop-schemas >= 47'
+    'gtk+-3.0 >= 3.22' 'gtk+-wayland-3.0 >= 3.22' 'gudev-1.0' 'json-glib-1.0'
+    'libfeedback-0.0 >= 0.7.0' 'libhandy-1 >= 1.1.90' 'libnm >= 1.14'
+    'polkit-agent-1 >= 0.122' 'libsoup-3.0 >= 3.6' 'libsystemd >= 241'
+    'mm-glib >= 1.24' 'libsecret-1' 'libpipewire-0.3' 'upower-glib >= 1.90'
+    'wayland-client >= 1.14' 'wayland-protocols >= 1.12'
+    'libadwaita-1 >= 1.5' 'gtk4 >= 4.12'
+  )
+  for spec in "${specs[@]}"; do
+    name=${spec%% *}
+    actual=$(pkg-config --modversion "$name" 2>/dev/null) || actual='missing'
+    if pkg-config --exists "$spec"; then
+      printf 'PASS: %s (found %s)\n' "$spec" "$actual"
+    else
+      printf 'FAIL: %s (found %s)\n' "$spec" "$actual" >&2
+      failed=1
+    fi
+  done
+  [[ $failed == 0 ]] || return 1
+  echo 'PASS: direct Phosh 0.59 pkg-config dependency matrix'
+}
+# END_AURORA_070_RC8_DCONF_BACKPORT
 build_one(){
   local package=$1 version=$2 stage dsc src ver f
   stage=/build/$package
@@ -257,6 +315,8 @@ build_one(){
   apt-get -y --no-install-recommends --no-remove build-dep ./
   if [[ $package == phosh ]]; then
     verify_phosh_gcr 2>&1 | tee /out/logs/phosh-gcr-api.log
+    verify_dconf_family 2>&1 | tee /out/logs/phosh-dconf-api.log
+    verify_phosh_pkgconfig 2>&1 | tee /out/logs/phosh-pkgconfig.log
   fi
   if [[ $package == phoc || $package == phosh ]]; then
     verify_wayland_protocols
@@ -279,6 +339,9 @@ while read -r pkg ver; do
   [[ $pkg != \#* && -n $pkg ]] || continue
   printf '\n=== Backport %s %s ===\n' "$pkg" "$ver"
   build_one "$pkg" "$ver" 2>&1 | tee "/out/logs/$pkg.log"
+  if [[ $pkg == dconf ]]; then
+    install_dconf_family 2>&1 | tee /out/logs/dconf-family.log
+  fi
   if [[ $pkg == wayland-protocols ]]; then
     install_wayland_protocols 2>&1 | tee /out/logs/wayland-protocols-api.log
   fi

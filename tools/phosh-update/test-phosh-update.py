@@ -230,6 +230,86 @@ pkg-config(){
         self.assertLess(s.index('verify_phosh_gcr 2>&1'),s.index('dpkg-buildpackage -us -uc -b'))
         self.assertIn('AURORA_070_RC6_PIDFD_COMPAT',s)
         self.assertIn('AURORA_070_RC5_WAYLAND_PROTOCOLS',s)
+    def test_rc8_dconf_build_family(self):
+        s=(HERE/'build-backports.sh').read_text()
+        funcs=s.split('# AURORA_070_RC8_DCONF_BACKPORT\n',1)[1].split('# END_AURORA_070_RC8_DCONF_BACKPORT',1)[0]
+        stub=r'''apt-get(){
+  [[ $* == *--no-remove* ]] || return 90
+  for p in libdconf1 libdconf-dev dconf-gsettings-backend dconf-service dconf-cli; do
+    [[ " $* " == *" $p=51.0-2+tabletos13.1 "* ]] || return 91
+  done
+  if [[ $1 == -s && ${FAIL_SIM:-0} == 1 ]]; then return 92; fi
+  if [[ $1 == -y && ${FAIL_INSTALL:-0} == 1 ]]; then return 93; fi
+  return 0
+}
+dpkg-query(){
+  if [[ ${BAD_PKG:-0} == 1 && $3 == dconf-service ]]; then printf 'installed 0.40.0-5';
+  else printf 'installed 51.0-2+tabletos13.1'; fi
+}
+pkg-config(){
+  case "$1" in
+    --modversion) if [[ ${BAD_PC:-0} == 1 ]]; then printf 0.40.0; else printf 51.0; fi;;
+    --atleast-version=0.49) [[ ${BAD_API:-0} != 1 && $2 == dconf ]];;
+    *) return 94;;
+  esac
+}
+'''
+        for opts,success in [('',True),('FAIL_SIM=1;',False),('FAIL_INSTALL=1;',False),('BAD_PKG=1;',False),('BAD_PC=1;',False),('BAD_API=1;',False)]:
+            with self.subTest(opts=opts):
+                result=subprocess.run(['bash','-c','set -Eeuo pipefail\n'+stub+funcs+'\n'+opts+' install_dconf_family\n'],capture_output=True,text=True)
+                self.assertEqual(result.returncode==0,success,result.stdout+result.stderr)
+                if success:self.assertIn('PASS: DConf 51.0',result.stdout)
+    def test_rc8_phosh_dependency_matrix_reports_all_failures(self):
+        s=(HERE/'build-backports.sh').read_text()
+        funcs=s.split('# AURORA_070_RC8_DCONF_BACKPORT\n',1)[1].split('# END_AURORA_070_RC8_DCONF_BACKPORT',1)[0]
+        stub=r'''pkg-config(){
+  if [[ $1 == --modversion ]]; then
+    case $2 in dconf) printf 51.0;; *) printf fixture;; esac
+    return 0
+  fi
+  [[ $1 == --exists ]] || return 90
+  if [[ ${FAIL_DEPS:-0} == 1 && ( $2 == 'dconf >= 0.49' || $2 == 'libsoup-3.0 >= 3.6' ) ]]; then return 1; fi
+  return 0
+}
+'''
+        for opts,success in [('',True),('FAIL_DEPS=1;',False)]:
+            result=subprocess.run(['bash','-c','set -Eeuo pipefail\n'+stub+funcs+'\n'+opts+' verify_phosh_pkgconfig\n'],capture_output=True,text=True)
+            self.assertEqual(result.returncode==0,success,result.stdout+result.stderr)
+            self.assertIn('PASS: gtk4 >= 4.12',result.stdout)
+            if not success:
+                self.assertIn('FAIL: dconf >= 0.49',result.stderr)
+                self.assertIn('FAIL: libsoup-3.0 >= 3.6',result.stderr)
+    def test_rc8_dconf_runtime_allowlist_and_plan(self):
+        required={'libdconf1','dconf-service','dconf-gsettings-backend'}
+        self.assertEqual(set(U.DCONF_RUNTIME_REQUIRED),required)
+        for n in required|{'dconf-cli'}:self.assertTrue(U.allowed(n),n)
+        for n in ('libdconf-dev','libdconf-doc','libdconf1-dbgsym','dconf-editor','dconf-fake','libglib2.0-0t64','systemd'):
+            self.assertFalse(U.allowed(n),n)
+        baseline={n:'0.40.0-5' for n in required|{'dconf-cli'}}
+        targets=U.dconf_targets(baseline)
+        ops={n:(baseline[n],v) for n,v in targets.items()}
+        U.verify_dconf_plan(baseline,ops)
+        U.verify_dconf_plan(targets,{})
+        self.assertEqual(set(U.dconf_targets({})),required)
+        for bad in ({},{**ops,'dconf-service':('0.40.0-5','0.40.0-5')},{**ops,'libdconf1':('0.40.0-5',None)}):
+            with self.assertRaises(RuntimeError):U.verify_dconf_plan(baseline,bad)
+        # Adding an optional sibling also has to be the exact source rebuild.
+        with self.assertRaises(RuntimeError):U.verify_dconf_plan({n:targets[n] for n in required},{'dconf-cli':(None,'0.40.0-5')})
+        parsed=U.plan_ops('Inst libdconf1 [0.40.0-5] (51.0-2+tabletos13.1 local [amd64])')
+        self.assertEqual(parsed,{'libdconf1':('0.40.0-5',U.DCONF_BACKPORT_VERSION)})
+    def test_rc8_wiring_and_unchanged_requirements(self):
+        pins=(HERE/'sources.txt').read_text().splitlines();s=(HERE/'build-backports.sh').read_text();u=(HERE/'phosh-update.py').read_text()
+        self.assertLess(pins.index('dconf 51.0-2'),pins.index('phosh 0.59.0-1'))
+        self.assertIn('install_dconf_family 2>&1 | tee /out/logs/dconf-family.log',s)
+        self.assertIn('verify_dconf_family 2>&1 | tee /out/logs/phosh-dconf-api.log',s)
+        self.assertLess(s.index('apt-get -y --no-install-recommends --no-remove build-dep ./'),s.index('verify_phosh_pkgconfig 2>&1'))
+        self.assertLess(s.index('verify_phosh_pkgconfig 2>&1'),s.index('dpkg-buildpackage -us -uc -b'))
+        self.assertIn('verify_dconf_plan(baseline,ops)',u)
+        self.assertIn('verify_dconf_plan(installed(),expected)',u)
+        self.assertIn('verify_dconf_plan(installed(),{})',u)
+        self.assertIn('Missing exact DConf source rebuild',u)
+        self.assertIn('download(n,old,bundle/\'old\') if old else None',u)
+        self.assertNotIn('sed -i.*0.49',s)
     def test_no_testing_binary_source(self):
         s=(HERE/'build-backports.sh').read_text();self.assertIn('Types: deb-src\nURIs: https://deb.debian.org/debian\nSuites: forky sid',s)
         self.assertNotIn('Types: deb\nURIs: https://deb.debian.org/debian\nSuites: forky',s)
