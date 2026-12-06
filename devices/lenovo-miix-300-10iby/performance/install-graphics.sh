@@ -80,6 +80,8 @@ ExecStart=/usr/local/bin/tabletos-phosh-start
 Restart=on-failure
 RestartSec=5s
 UNIT
+# TABLETOS_VT7_HUP_FIX: retain vendor PAM and pre-start VT selection.
+install -D -m644 "$here/phosh-vt-start.conf" "$root/etc/systemd/system/phosh.service.d/91-tabletos-vt-start.conf"
 offline enable phosh.service
 offline is-enabled phosh.service
 [[ $(offline is-enabled greetd.service || true) == masked ]]

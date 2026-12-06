@@ -23,6 +23,27 @@ class Userspace(unittest.TestCase):
     def file(self, path, text):
         f = self.root/path; f.parent.mkdir(parents=True, exist_ok=True); f.write_text(text); return f
 
+    # TABLETOS_VT7_HUP_FIX: guard the service fix and shared RC boot policy.
+    def test_phosh_vt7_startup_policy(self):
+        unit=(HERE/'phosh-vt-start.conf').read_text()
+        lines=unit.splitlines()
+        self.assertIn('[Service]',lines)
+        self.assertEqual([x for x in lines if x.startswith('ExecStartPost=')],['ExecStartPost='])
+        self.assertIn('RestartForceExitStatus=SIGHUP',lines)
+        fresh=(HERE/'install-graphics.sh').read_text()
+        self.assertIn('ExecStartPre=+/usr/bin/chvt 7',fresh)
+        self.assertIn('Restart=on-failure',fresh)
+        self.assertIn('PAMName=login',fresh)
+        self.assertIn('91-tabletos-vt-start.conf',fresh)
+        lab=HERE.parents[2]/'tools/phosh-update/lab-image.sh'
+        self.assertIn('91-tabletos-vt-start.conf',lab.read_text())
+        probe=(HERE/'gui-probe.sh').read_text()
+        self.assertIn('User runtime directory or session bus unavailable',probe)
+        self.assertIn('TABLETOS_GUI_FAILED',probe)
+        self.assertIn('TABLETOS_GUI_OK',probe)
+        for path in (HERE/'install-graphics.sh',HERE/'gui-probe.sh',lab):
+            subprocess.run(['bash','-n',str(path)],check=True)
+
     def test_cpu_uses_deltas_not_absolute_ticks(self):
         self.assertEqual(c.cpu_busy((100, 50), (200, 80)), 70)
         self.assertIsNone(c.cpu_busy(None, (200, 80)))

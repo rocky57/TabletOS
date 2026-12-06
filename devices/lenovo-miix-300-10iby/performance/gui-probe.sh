@@ -44,8 +44,13 @@ output_report(){
     cat "$connector"
     cat "${connector%/status}/enabled" 2>/dev/null || true
   done
-  as_tablet gsettings get org.gnome.desktop.session idle-delay || true
-  as_tablet busctl --user --auto-start=no --timeout=5s call org.gnome.ScreenSaver /org/gnome/ScreenSaver org.gnome.ScreenSaver GetActive || true
+  # TABLETOS_VT7_HUP_FIX: do not invoke dconf in a nonexistent user session.
+  if [[ -S $runtime/bus && $(stat -c %u "$runtime" 2>/dev/null) == "$uid" ]]; then
+    as_tablet gsettings get org.gnome.desktop.session idle-delay || true
+    as_tablet busctl --user --auto-start=no --timeout=5s call org.gnome.ScreenSaver /org/gnome/ScreenSaver org.gnome.ScreenSaver GetActive || true
+  else
+    echo 'User runtime directory or session bus unavailable; skipping DConf queries'
+  fi
 }
 # Inspect the actual compositor output independently of the QEMU scanout.
 # All of this is behind the VM-only guard above. Never capture physical devices.
@@ -170,6 +175,13 @@ done
   free -m || true
   echo '=== kernel errors ==='
   journalctl -b -k --no-pager -n 200 | grep -Ei 'segfault|trap|drm|oom|gpu|hang|lockup' || true
+  echo '=== VT7 and PAM session diagnostics ==='
+  cat /sys/class/tty/tty0/active || true
+  stat -c '%U:%G %a %n' "$runtime" "$runtime/bus" "$runtime/dconf" || true
+  loginctl list-sessions --no-pager || true
+  systemctl show phosh.service -p ActiveState -p SubState -p Result -p ExecMainCode -p ExecMainStatus -p NRestarts -p ExecStartPre -p ExecStartPost -p RestartForceExitStatus || true
+  systemctl status "user@$uid.service" "user-runtime-dir@$uid.service" --no-pager -l || true
+  journalctl -b -u systemd-logind.service -u "user@$uid.service" -u "user-runtime-dir@$uid.service" -n 100 --no-pager -l || true
   echo '=== display service ==='
   journalctl -b -u phosh.service -n 150 --no-pager -l || true
   echo '=== session and compositor ==='

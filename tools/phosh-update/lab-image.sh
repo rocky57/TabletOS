@@ -64,6 +64,14 @@ if [[ -e $root/etc/resolv.conf || -L $root/etc/resolv.conf ]]; then mv "$root/et
 cp -L /etc/resolv.conf "$root/etc/resolv.conf"
 install -m755 "$here/phosh-update.py" "$work/phosh-update.py"
 if [[ $mode == baseline ]]; then
+  # TABLETOS_VT7_HUP_FIX: patch only the disposable downloaded baseline image.
+  # Candidate inherits this exact policy, so the comparison uses the same boot path.
+  perf="$here/../../devices/lenovo-miix-300-10iby/performance"
+  unit="$root/etc/systemd/system/phosh.service.d/90-tabletos.conf"
+  grep -qxF 'ExecStartPre=+/usr/bin/chvt 7' "$unit" || { echo 'Unexpected base VT startup policy; choose a compatible image' >&2; exit 1; }
+  grep -qxF 'Restart=on-failure' "$unit" || { echo 'Unexpected base restart policy' >&2; exit 1; }
+  install -D -m644 "$perf/phosh-vt-start.conf" "$root/etc/systemd/system/phosh.service.d/91-tabletos-vt-start.conf"
+  install -m755 "$perf/gui-probe.sh" "$root/usr/local/lib/tabletos/gui-probe"
   # Test against current Aurora 0.6.15, not the original 0.6.6 shell.
   [[ $(dpkg-deb -f "$ota" Package) == tabletos-shell && $(dpkg-deb -f "$ota" Version) == 0.6.15 ]]
   install -m644 "$ota" "$work/aurora.deb"; run dpkg -i /var/tmp/tabletos-phosh-ci/aurora.deb
