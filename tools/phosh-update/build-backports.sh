@@ -118,6 +118,9 @@ prefetch_sources(){
 }
 # END_AURORA_070_RC3_SOURCE_PREFLIGHT
 prefetch_sources /input/sources.txt /build /out/logs
+# RC12: verify the external build dependencies of the whole pinned source plan
+# before starting the expensive compilation loop. No real APT changes here.
+python3 /input/dependency-preflight.py /input/sources.txt /build 2>&1 | tee /out/logs/rc12-dependency-preflight.log
 # AURORA_070_RC5_WAYLAND_PROTOCOLS
 # 1.47 lacks the text-input-v3 revision 2 API used by bundled wlroots 0.20.
 # Rebuild the pinned Debian source in Trixie and use the exact resulting package.
@@ -328,7 +331,7 @@ build_one(){
     apt-cache show libevince-dev | grep '^Package:' >/dev/null
     sed -i 's/\blibevince-gtk3-dev\b/libevince-dev/g' debian/control
   fi
-  if [[ $package == phosh ]] && grep -q '\blibhandy-dev\b' debian/control && ! apt-cache show libhandy-dev 2>/dev/null | grep '^Package:' >/dev/null; then
+  if [[ $package == phosh || $package == phosh-osk-stevia ]] && grep -q '\blibhandy-dev\b' debian/control && ! apt-cache show libhandy-dev 2>/dev/null | grep '^Package:' >/dev/null; then
     apt-cache show libhandy-1-dev | grep '^Package:' >/dev/null
     sed -i 's/\blibhandy-dev\b/libhandy-1-dev/g' debian/control
   fi
@@ -348,6 +351,14 @@ build_one(){
   cp debian/control "/out/source/$package/control.backport"
   cp debian/changelog "/out/source/$package/changelog.backport"
   printf '%s\t%s\t%s\n' "$package" "$version" "$ver" >>/out/source/versions.tsv
+  # Native GTK requirement from the authenticated portal source Cargo.toml.
+  # Do not silently downgrade Rust feature flags or falsify pkg-config.
+  if [[ $package == xdg-desktop-portal-phosh ]]; then
+    grep -Eq 'features[[:space:]]*=[[:space:]]*\[.*"v4_20"' Cargo.toml
+    apt-get -s --no-install-recommends --no-remove satisfy "libgtk-4-dev (>= 4.20)"
+    apt-get -y --no-install-recommends --no-remove satisfy "libgtk-4-dev (>= 4.20)"
+    pkg-config --atleast-version=4.20 gtk4
+  fi
   # The local source tree supplies Build-Depends. APT still sees only stable/backport/local binaries.
   apt-get -s --no-install-recommends --no-remove build-dep ./ | tee "/out/logs/$package-build-deps.txt"
   apt-get -y --no-install-recommends --no-remove build-dep ./

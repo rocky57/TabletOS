@@ -19,7 +19,7 @@ class Policy(unittest.TestCase):
         for n in ('phosh','phoc','phosh-common','libgmobile0','libdrm2','libpixman-1-0','libwayland-server0','libdisplay-info3'):
             self.assertTrue(U.allowed(n),n)
     def test_protect_core(self):
-        for n in ('linux-image-amd64','libc6','libglib2.0-0t64','systemd','libsystemd0','udev','libudev1','firmware-realtek','grub-efi-ia32','refind','efibootmgr','tabletos-shell','squeekboard','phosh-mobile-settings','network-manager','libdrm-dev','libphosh-0.45-dev','../phosh','phosh:arm64'):
+        for n in ('linux-image-amd64','libc6','libglib2.0-0t64','systemd','libsystemd0','udev','libudev1','firmware-realtek','grub-efi-ia32','refind','efibootmgr','tabletos-shell','squeekboard','gnome-control-center','network-manager','libdrm-dev','libphosh-0.45-dev','../phosh','phosh:arm64'):
             self.assertFalse(U.allowed(n),n)
     def test_parse_forward(self):
         self.assertEqual(U.plan_ops('Inst phosh [0.46.0-3] (0.59.0-1+tabletos13.1 local [amd64])\nInst libdisplay-info3:amd64 (0.3.0-1+tabletos13.1 local [amd64])\nConf phosh'),{'phosh':('0.46.0-3',U.TARGET),'libdisplay-info3':(None,'0.3.0-1+tabletos13.1')})
@@ -27,7 +27,7 @@ class Policy(unittest.TestCase):
         for plan in ('Remv phosh [0.46.0-3]','Purg phoc [0.46.0-1]'):
             with self.assertRaises(RuntimeError): U.plan_ops(plan)
     def test_core_install_rejected(self):
-        for n in ('libc6','systemd','libglib2.0-0t64','linux-image-amd64','phosh-mobile-settings'):
+        for n in ('libc6','systemd','libglib2.0-0t64','linux-image-amd64','gnome-control-center'):
             with self.assertRaises(RuntimeError):U.plan_ops(f'Inst {n} [1] (2 Debian [amd64])')
     def test_duplicate_rejected(self):
         with self.assertRaises(RuntimeError):U.plan_ops('Inst phosh [1] (2)\nInst phosh (2)')
@@ -377,6 +377,39 @@ runuser(){
         self.assertIn('cmp "$out/boot.before" "$out/boot.after"',s)
 
 # AURORA_070_RC11_APT_NO_REMOVE
+class RC12DesktopFamily(unittest.TestCase):
+    def test_exact_family_and_core_protection(self):
+        self.assertTrue(all(U.allowed(n) for n in U.RC12_REQUIRED))
+        for n in ('systemd','libc6','libglib2.0-0t64','gnome-control-center',
+                  'phosh-core','squeekboard','libgtk-4-1','libgtk-4-dev',
+                  'libpms-dev','phosh-osk-stevia-dbgsym'):
+            self.assertFalse(U.allowed(n),n)
+        U.require_rc12_targets(dict(U.RC12_REQUIRED))
+        for n in U.RC12_REQUIRED:
+            targets=dict(U.RC12_REQUIRED); targets.pop(n)
+            with self.assertRaisesRegex(RuntimeError,'Missing exact RC12'):
+                U.require_rc12_targets(targets)
+        targets=dict(U.RC12_REQUIRED); targets['phosh-mobile-settings']='0.46.0-1'
+        with self.assertRaises(RuntimeError):U.require_rc12_targets(targets)
+
+    def test_no_removal_even_for_new_family(self):
+        for n in ('phosh-mobile-settings','xdg-desktop-portal-phosh','gnome-settings-daemon',
+                  'gnome-control-center','phosh-core','squeekboard'):
+            with self.assertRaises(RuntimeError):U.plan_ops('Remv '+n+' [1]')
+        self.assertEqual(U.plan_ops('Inst libpms-1.0-0 (0.59.0-1+tabletos13.1 local [amd64])'),
+                         {'libpms-1.0-0':(None,U.TARGET)})
+
+    def test_preflight_before_any_compilation(self):
+        source=(HERE/'build-backports.sh').read_text()
+        self.assertLess(source.index('dependency-preflight.py /input/sources.txt'),source.index('build_one(){'))
+        pins=(HERE/'sources.txt').read_text()
+        for n in ('gnome-settings-daemon','phosh-osk-stevia','phosh-file-selector',
+                  'xdg-desktop-portal-phosh','phosh-mobile-settings','libnotify','cellbroadcastd'):
+            self.assertIn(n+' ',pins)
+        self.assertLess(pins.index('phosh-osk-stevia '),pins.index('phosh-mobile-settings '))
+        self.assertLess(pins.index('phosh-file-selector '),pins.index('xdg-desktop-portal-phosh '))
+
+
 class NoRemovalSolver(unittest.TestCase):
     def setUp(self):
         self.baseline={'phosh':'0.46','phoc':'0.46','squeekboard':'1.0'}

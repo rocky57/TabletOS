@@ -5,9 +5,28 @@ The base image remains Miix Performance 0.6.6, Debian 13 amd64 and IA32 EFI.
 The RC rebuilds Debian source packages for Debian 13; no Testing binary APT
 repository is installed on the tablet. The source versions are pinned in
 `sources.txt`. If source packages or compatible dependencies are unavailable,
-the build must fail rather than relax requirements. Phosh Mobile Settings and
-Squeekboard are kept unchanged. The transaction may update graphics and other
+the build must fail rather than relax requirements. RC12 upgrades Phosh Mobile
+Settings, portal, GNOME Settings Daemon and their exact runtime siblings.
+Squeekboard remains installed; Stevia is required by new Mobile Settings.
+The transaction may update graphics and other
 narrowly approved runtime libraries; the manifest lists the exact changes.
+
+## RC12 dependency gate (experimental, NOT installable yet)
+
+RC11 requested removal of phosh-core, gnome-control-center, gnome-settings-daemon,
+phosh-mobile-settings and xdg-desktop-portal-phosh. RC12 pins the compatible
+desktop source family and adds a read-only early dependency matrix. The portal
+0.59 Cargo manifest requires native GTK >= 4.20 and new Rust crates; Debian 13
+has GTK 4.18 and older Rust crate packages. This is a known unresolved blocker.
+RC12 intentionally stops before compilation if compatible dependencies are
+not available, listing each missing direct Build-Depends and combined APT
+errors in `phosh-070-build-logs/rc12-dependency-preflight.log`. It also prints
+candidate source pins from authenticated indexes for review. The early report
+does not prove transitive compatibility of planned source binaries or their
+ABI; real build-dep simulation, compilation and QEMU remain mandatory.
+No Testing binary packages, GLib/core upgrade, fake dependencies, forced
+removals or GTK feature downgrades are introduced by this patch.
+Do not install any source-build artifact until the original VM gates pass.
 
 ## Build and validation
 

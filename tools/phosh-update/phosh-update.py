@@ -32,6 +32,38 @@ VER = re.compile(r'[A-Za-z0-9.+:~_-]+\Z')
 FILE = re.compile(r'[A-Za-z0-9.+_%~-]+\.deb\Z')
 ENV = {k:v for k,v in os.environ.items() if not k.startswith(('APT_', 'DPKG_', 'LD_', 'PYTHON')) and k not in ('BASH_ENV', 'ENV')}
 ENV.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin', LC_ALL='C', DEBIAN_FRONTEND='noninteractive')
+# AURORA_070_RC12_DESKTOP_FAMILY
+RC12_REQUIRED = {
+    'phosh-mobile-settings': TARGET,
+    'libpms-1.0-0': TARGET,
+    'libpms-1.0-common': TARGET,
+    'phosh-osk-stevia': TARGET,
+    'phosh-osk-stevia-common': TARGET,
+    'xdg-desktop-portal-phosh': TARGET,
+    'gnome-settings-daemon': '51.0-2+tabletos13.1',
+    'gnome-settings-daemon-common': '51.0-2+tabletos13.1',
+    'pfs-common': '0.2.1-1+tabletos13.1',
+    'libnotify4': '0.8.8-1+tabletos13.1',
+    'libcellbroadcast-0.0-0': '0.0.3-2+tabletos13.1',
+    'libdisplay-info3': '0.3.0-1+tabletos13.1',
+}
+# Deliberately exact names, not an unrestricted GTK/GNOME/Rust prefix.
+# Optional stable dependencies may only enter via the validated APT plan.
+RC12_ALLOWED = set(RC12_REQUIRED) | {
+    'gir1.2-pms-1.0', 'gir1.2-notify-0.7', 'libnotify-bin',
+    'cellbroadcastd', 'cellbroadcastd-common',
+    'libyaml-0-2', 'libgovarnam1', 'libhunspell-1.7-0',
+    'libpresage1v5', 'libuim8', 'libuim-data', 'libuim-custom2',
+    'libuim-scm0', 'libuim-plugins', 'libgcroots0',
+}
+
+
+def require_rc12_targets(targets):
+    for name,version in RC12_REQUIRED.items():
+        if targets.get(name) != version:
+            raise RuntimeError('Missing exact RC12 runtime build: '+name+'='+version)
+
+
 # Deliberately narrow. New dependencies outside this list require human review.
 EXACT = {'phosh','phosh-common','phosh-mobile-tweaks','phosh-plugins','phoc',
          'libxcb-errors0','libqrcodegen1','callaudiod','libcallaudio-tools',
@@ -46,7 +78,7 @@ PREFIX = ('libphosh-','libgmobile','libdrm','libpixman-','libwayland-',
 def allowed(name):
     if not isinstance(name,str) or not PKG.fullmatch(name): return False
     if name.endswith(('-dev','-doc','-dbgsym','-udeb','-examples','-tests')): return False
-    return name in EXACT or name.startswith(PREFIX)
+    return name in EXACT or name in RC12_ALLOWED or name.startswith(PREFIX)
 
 def run(args, capture=False, cwd=None):
     print('+', ' '.join(map(str,args)), file=sys.stderr, flush=True)
@@ -446,11 +478,12 @@ def assemble(repo,bundle):
     for f in sorted(repo.glob('*.deb')):
         # Skip build-only packages before invoking strict metadata validator.
         name=run(['/usr/bin/dpkg-deb','-f',f,'Package'],True).strip()
-        if not allowed(name) or (name not in baseline and name not in ('phosh','phoc') and name not in dconf):continue
+        if not allowed(name) or (name not in baseline and name not in ('phosh','phoc') and name not in dconf and name not in RC12_REQUIRED):continue
         item=metadata(f)
         if name in targets:raise RuntimeError('Ambiguous locally built package: '+name)
         targets[name]=item['version']
     if targets.get('phosh')!=TARGET or targets.get('phoc')!=TARGET:raise RuntimeError('Missing source build targets')
+    require_rc12_targets(targets)
     for n,v in dconf.items():
         if targets.get(n)!=v:raise RuntimeError('Missing exact DConf source rebuild: '+n)
     # Only in the disposable lab: exact official backport packages are resolved

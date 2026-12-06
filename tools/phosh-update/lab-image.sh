@@ -121,7 +121,9 @@ else
   [[ $(cat "$root/usr/share/tabletos/shell-version") == 0.6.16 ]]
   rm -rf "$root/var/lib/tabletos/phosh-070-rollback"
   run python3 /var/tmp/tabletos-phosh-ci/phosh-update.py apply /var/tmp/tabletos-phosh-ci/bundle --lab
-  run dpkg-query -W phosh phoc phosh-mobile-settings squeekboard
+  run dpkg-query -W phosh phoc phosh-mobile-settings squeekboard \
+    phosh-core gnome-control-center gnome-settings-daemon gnome-settings-daemon-common \
+    xdg-desktop-portal-phosh phosh-osk-stevia phosh-osk-stevia-common libpms-1.0-0 pfs-common
   run apt-get check
   boot_hashes >"$out/boot.after"; cmp "$out/boot.before" "$out/boot.after"
   [[ $(sha256sum "${loop}p1" | cut -d' ' -f1) == $(cat "$out/esp.before") ]]
