@@ -54,6 +54,35 @@ class Policy(unittest.TestCase):
         back=U.apt_args(Path('/tmp/bundle'),data,True)
         self.assertIn('--no-download',back);self.assertIn('--allow-downgrades',back);self.assertIn('libdisplay-info3-',back)
         self.assertNotIn('--allow-unauthenticated',back)
+    def test_rc3_pins_and_preflight(self):
+        pins=(HERE/'sources.txt').read_text()
+        self.assertIn('gmobile 0.7.5-1\n',pins)
+        self.assertNotIn('gmobile 0.7.4-1',pins)
+        text=(HERE/'build-backports.sh').read_text()
+        self.assertLess(text.index('prefetch_sources /input/sources.txt /build /out/logs'),text.index('build_one(){'))
+        self.assertEqual(text.count('apt-get source --download-only --only-source'),1)
+    def test_source_preflight_missing_and_success(self):
+        text=(HERE/'build-backports.sh').read_text()
+        funcs=text.split('# AURORA_070_RC3_SOURCE_PREFLIGHT\n',1)[1].split('# END_AURORA_070_RC3_SOURCE_PREFLIGHT',1)[0]
+        # Exercise the actual Bash functions, but never access APT or the network.
+        stub=r'''chown(){ :; }
+runuser(){
+    [[ ${*:1:7} == '-u builder -- apt-get source --download-only --only-source' ]] || return 8
+    case "${@: -1}" in
+      missing=*) echo 'source missing' >&2; return 100;;
+      nodsc=*) return 0;;
+      *) printf 'test source\n' > fixture.dsc;;
+    esac
+}
+'''
+        for pins,success in [('a 1\nb 2\n',True),('missing 1\nb 2\n',False),('nodsc 1\nb 2\n',False),('a 1\na 2\n',False),('',False),('../x 1\n',False)]:
+            with self.subTest(pins=pins),tempfile.TemporaryDirectory() as d:
+                root=Path(d); (root/'build').mkdir(); (root/'logs').mkdir(); (root/'pins').write_text(pins)
+                script='set -Eeuo pipefail\n'+stub+funcs+'\nprefetch_sources "$1/pins" "$1/build" "$1/logs"\n'
+                p=subprocess.run(['bash','-c',script,'test',d],capture_output=True,text=True)
+                self.assertEqual(p.returncode==0,success,p.stdout+p.stderr)
+                if 'b 2' in pins: self.assertTrue((root/'build/b/fixture.dsc').is_file(),p.stdout+p.stderr)
+                if 'missing' in pins: self.assertIn('source missing',(root/'logs/source-missing.log').read_text())
     def test_no_testing_binary_source(self):
         s=(HERE/'build-backports.sh').read_text();self.assertIn('Types: deb-src\nURIs: https://deb.debian.org/debian\nSuites: forky sid',s)
         self.assertNotIn('Types: deb\nURIs: https://deb.debian.org/debian\nSuites: forky',s)

@@ -43,12 +43,49 @@ printf 'deb [trusted=yes] file:/out/repo ./\n' >/etc/apt/sources.list.d/tabletos
 : >/out/repo/Packages
 index_repo(){ (cd /out/repo; dpkg-scanpackages --multiversion . /dev/null > Packages; gzip -n -kf Packages); apt-get -o APT::Update::Error-Mode=any update; }
 index_repo
+# AURORA_070_RC3_SOURCE_PREFLIGHT
+# Fetch every exact pinned source from authenticated APT indexes before compiling.
+# Keep downloaded sources in the same private per-package build directories.
+# Do not silently substitute versions or weaken repository verification.
+prefetch_one(){ (
+  local package=$1 version=$2 build_dir=$3 stage
+  stage="$build_dir/$package"
+  mkdir "$stage" || return 1
+  chown builder:builder "$stage" || return 1
+  cd "$stage" || return 1
+  runuser -u builder -- apt-get source --download-only --only-source "$package=$version" || return 1
+  local ds=("$stage"/*.dsc)
+  [[ ${#ds[@]} == 1 && -f ${ds[0]} && ! -L ${ds[0]} ]] || return 1
+); }
+prefetch_sources(){
+  local pins=$1 build_dir=$2 logs=$3 pkg ver extra failed=0 count=0
+  local -A seen=()
+  while read -r pkg ver extra || [[ -n ${pkg:-} ]]; do
+    [[ -n $pkg && $pkg != \#* ]] || continue
+    if [[ ! $pkg =~ ^[a-z0-9][a-z0-9+.-]*$ || ! $ver =~ ^[0-9][a-zA-Z0-9.+:~_-]*$ || -n $extra ]]; then
+      echo "Invalid source pin: $pkg $ver" >&2; return 1
+    fi
+    if [[ ${seen[$pkg]:-} == yes ]]; then echo "Duplicate source pin: $pkg" >&2; return 1; fi
+    seen[$pkg]=yes; count=$((count+1))
+    printf 'Checking source %s %s\n' "$pkg" "$ver"
+    if prefetch_one "$pkg" "$ver" "$build_dir" >"$logs/source-$pkg.log" 2>&1; then
+      printf 'PASS: source %s %s\n' "$pkg" "$ver"
+    else
+      printf 'FAIL: source %s %s\n' "$pkg" "$ver" >&2
+      cat "$logs/source-$pkg.log" >&2; failed=1
+    fi
+  done <"$pins"
+  [[ $count -gt 0 && $failed == 0 ]] || return 1
+  echo 'PASS: all pinned sources downloaded before compilation'
+}
+# END_AURORA_070_RC3_SOURCE_PREFLIGHT
+prefetch_sources /input/sources.txt /build /out/logs
 build_one(){
   local package=$1 version=$2 stage dsc src ver f
-  stage=/build/$package; mkdir "$stage"; chown builder:builder "$stage"
+  stage=/build/$package
+  # Reuse the exact source already downloaded and verified during preflight.
+  [[ -d $stage && ! -L $stage ]]
   cd "$stage"
-  # apt verifies source tarball hashes against authenticated Debian Sources indexes.
-  runuser -u builder -- apt-get source --download-only --only-source "$package=$version"
   local ds=("$stage"/*.dsc); [[ ${#ds[@]} == 1 && -f ${ds[0]} ]]; dsc=${ds[0]}
   mkdir -p "/out/source/$package"
   cp "$stage"/* "/out/source/$package/"
