@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - 'common/system/**'
+      - 'common/kids/**'
       - 'common/tablet-shell/**'
       - 'devices/lenovo-miix-300-10iby/boot/**'
       - 'devices/lenovo-miix-300-10iby/system/**'

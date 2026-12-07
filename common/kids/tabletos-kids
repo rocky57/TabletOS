@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+[ "$(id -u)" != 0 ] || { echo 'Run as desktop user, not root' >&2; exit 1; }
+profile=${XDG_DATA_HOME:-$HOME/.local/share}/tabletos-kids/chromium
+mkdir -p "$profile"; chmod 700 "$profile"
+exec chromium --user-data-dir="$profile" --no-first-run --no-default-browser-check --disable-background-networking --disable-sync --disable-extensions --disable-component-update --disable-background-mode --host-resolver-rules='MAP * ~NOTFOUND' --app=file:///usr/share/tabletos-kids/index.html

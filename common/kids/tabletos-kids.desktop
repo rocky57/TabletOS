@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Mali Odkrywcy
+Comment=Odkrywaj swiat i rozwiazuj quizy
+Exec=tabletos-kids
+Icon=tabletos-kids
+Terminal=false
+Categories=Education;Science;
+StartupNotify=true

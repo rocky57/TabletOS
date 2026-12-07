@@ -67,6 +67,11 @@ mkdir -p "$root/var/tmp/tabletos-build"
 bash "$repo/common/tablet-shell/build.sh" "$root/var/tmp/tabletos-build"
 shell_version=$(cat "$repo/common/tablet-shell/VERSION")
 run dpkg -i "/var/tmp/tabletos-build/TabletOS-Shell_${shell_version}_all.deb"
+# TABLETOS_KIDS_010
+bash "$repo/common/kids/build.sh" "$root/var/tmp/tabletos-build/kids"
+run dpkg -i "/var/tmp/tabletos-build/kids/tabletos-kids_0.1.0_all.deb"
+run test -x /usr/bin/tabletos-kids
+
 rm -rf "$root/var/tmp/tabletos-build"
 install -D -m644 "$repo/common/tablet-shell/tabletos-home.desktop" "$root/etc/xdg/autostart/tabletos-home.desktop"
 if [[ $arch == amd64 ]]; then

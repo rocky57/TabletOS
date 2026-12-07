@@ -7,6 +7,7 @@ on:
       - 'devices/lenovo-miix-300-10iby/boot/**'
       - 'devices/lenovo-miix-300-10iby/system/**'
       - 'common/system/**'
+      - 'common/kids/**'
       - 'common/tablet-shell/**'
       - 'TABLETOS_VERSION'
       - 'TABLETOS_BASE_VERSION'

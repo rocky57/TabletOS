@@ -1,0 +1,39 @@
+name: Build TabletOS Kids
+on:
+  push:
+    paths:
+      - 'common/kids/**'
+      - '.github/workflows/build-kids.yml'
+  pull_request:
+    paths:
+      - 'common/kids/**'
+      - '.github/workflows/build-kids.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate source and regenerate content
+        run: |
+          python3 common/kids/make.py
+          git diff --exit-code -- common/kids/index.html
+          python3 -c 'import re,pathlib; s=pathlib.Path("common/kids/index.html").read_text(); pathlib.Path("/tmp/kids.js").write_text(re.search(r"<script>(.*?)</script>",s,re.S)[1])'
+          node --check /tmp/kids.js
+          sh -n common/kids/tabletos-kids
+          bash -n common/kids/build.sh
+      - name: Build Debian package
+        run: |
+          bash common/kids/build.sh "$RUNNER_TEMP/kids"
+          cd "$RUNNER_TEMP/kids"
+          sha256sum -c SHA256SUMS
+          dpkg-deb -c tabletos-kids_0.1.0_all.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TabletOS-Kids-DEB
+          path: ${{ runner.temp }}/kids/
+          if-no-files-found: error
