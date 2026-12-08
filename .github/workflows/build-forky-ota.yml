@@ -1,0 +1,81 @@
+name: Build TabletOS Forky OTA
+run-name: "Forky OTA / build #${{ github.run_number }} / ${{ github.sha }}"
+on:
+  push:
+    paths:
+      - 'tools/forky-ota/**'
+      - '.github/workflows/build-forky-ota.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tabletos-forky-ota-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install package and GTK test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends desktop-file-utils python3-gi gir1.2-gtk-3.0 librsvg2-common xvfb xauth
+      - name: Test channel, bootstrap overlay and existing image contracts
+        run: |
+          python3 tools/forky/test-forky.py
+          python3 tools/forky-ota/test-ota.py
+      - name: Build and verify actual Forky DEB
+        run: |
+          export SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
+          python3 tools/forky-ota/build-ota.py "$RUNNER_TEMP/forky-ota"
+          (cd "$RUNNER_TEMP/forky-ota" && sha256sum -c SHA256SUMS)
+          mkdir -p "$RUNNER_TEMP/ota-extracted"
+          dpkg-deb -x "$RUNNER_TEMP/forky-ota/"*.deb "$RUNNER_TEMP/ota-extracted"
+          base="$RUNNER_TEMP/ota-extracted/usr/bin"
+          xvfb-run -a /usr/bin/python3 "$base/tabletos-update-ui" --smoke-test
+          xvfb-run -a -s '-screen 0 1280x800x24' /usr/bin/python3 "$base/tabletos-launcher" --smoke-test
+          xvfb-run -a -s '-screen 0 800x1100x24' /usr/bin/python3 "$base/tabletos-launcher" --smoke-test --portrait-test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TabletOS-Forky-OTA
+          path: ${{ runner.temp }}/forky-ota/
+          if-no-files-found: error
+          retention-days: 7
+  publish:
+    needs: package
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: TabletOS-Forky-OTA
+          path: ota
+      - name: Publish only verified Forky release, never overwrite assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          version=$(python3 -c 'import runpy; print(runpy.run_path("tools/forky-ota/build-ota.py")["VERSION"])')
+          [[ $version =~ ^0\.7\.[0-9]+$ ]]
+          tag="ota-forky-v$version"
+          (cd ota && sha256sum -c SHA256SUMS)
+          test "$(dpkg-deb -f "ota/TabletOS-Shell_${version}_all.deb" X-TabletOS-Channel)" = forky
+          test "$(dpkg-deb -f "ota/TabletOS-Shell_${version}_all.deb" Version)" = "$version"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' > "$RUNNER_TEMP/forky-existing" 2>/dev/null; then
+            [[ $(cat "$RUNNER_TEMP/forky-existing") == false ]] || { echo 'Existing draft: inspect manually'; exit 1; }
+            previous=$(mktemp -d)
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir "$previous"
+            cmp ota/SHA256SUMS "$previous/SHA256SUMS" || { echo 'Existing version differs; increment VERSION'; exit 1; }
+            echo 'Identical version already published'; exit 0
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "TabletOS Forky OTA $version" --notes 'Experimental only: Miix image 0.7.0 or 0.7.1, Debian Forky. Updates shell, diagnostics and selected configuration. No kernel, EFI, partition or password changes. SHA256 integrity checks, not independent signatures. Restart after installation.'
+          gh release upload "$tag" "ota/TabletOS-Shell_${version}_all.deb" ota/SHA256SUMS --repo "$GITHUB_REPOSITORY"
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false

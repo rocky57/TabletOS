@@ -198,6 +198,10 @@ def prepare(root):
 '''))
     updater=root/'common/tablet-shell/tabletos-update'
     changes[updater]=updater_runtime_overlay(changes[updater])
+    ota=load('forky_ota_overlay',Path(__file__).resolve().parent.parent/'forky-ota'/'overlay.py')
+    changes[updater]=ota.updater_overlay(changes[updater])
+    edit('common/tablet-shell/tabletos-update-ui',ota.ui_overlay)
+    edit('common/tablet-shell/build.sh',ota.build_channel)
     for p in (root/'TABLETOS_VERSION',root/'common/tablet-shell/VERSION'):
         if p.read_text().strip() != '0.6.6': raise ValueError('Unexpected stable overlay version')
         changes[p]=VERSION+'\n'

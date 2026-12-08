@@ -1,0 +1,11 @@
+# Forky OTA (experimental)
+
+Independent shell OTA, first release 0.7.2, compatible with existing Miix Forky images 0.7.0 and 0.7.1. Does not change image-version or the performance engine's wire protocol. Future shell releases: increment VERSION in build-ota.py; do not overwrite an existing release. Stable OTA remains untouched.
+
+1. Run Update-TabletOS-Forky-OTA-v0.7.2.sh in Termux to update the repo and trigger GitHub Actions.
+2. On the existing Miix copy Enable-TabletOS-Forky-OTA.sh (USB, LocalSend) and run `sudo bash Enable-TabletOS-Forky-OTA.sh` once. It requires the already configured administrator password, patches only the two installed package-owned updater files, validates the source anchors and keeps backups in /var/backups. It works offline. New 0.7.1 images built after the source integration already have the channel.
+3. Open TabletOS Updates, Check, then Install OTA. The updater downloads only ota-forky-v0.7.x releases and validates the package channel, exact file allowlist, conffiles, SHA256, version, architecture and APT plan. Review the terminal and confirm. Restart manually.
+
+OTA 0.7.2 includes the taller landscape Home hit region, current Aurora launcher, Mode Manager, support application and privacy-minimized log collector, and fixed RTL8723BS NetworkManager/console config. Disabling scan MAC randomization trades scan privacy for compatibility, only on that driver. The existing diagnostic helper has a fixed read-only sudoers permission. Normal Debian and firmware/kernel updates remain separate. Existing settings and first-boot credentials are not reinitialized; no live first-boot/VT migration, no chassis modification on existing 0.7.0, no partitions/EFI/kernel changes. To set chassis explicitly on an existing 0.7.0 tablet, `sudo hostnamectl set-chassis tablet`; reboot. Gesture dependencies, if missing, can be installed from the existing gesture packages action. Enable gestures in Aurora if disabled.
+
+The first release is not published until CI builds the actual DEB and tests the source and GTK windows. Public GitHub assets and their checksum are not an independent cryptographic signature. Back up important data; physical hardware testing is still necessary.

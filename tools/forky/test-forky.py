@@ -118,7 +118,9 @@ class Forky(unittest.TestCase):
             self.assertEqual(zone(1024,600),(8,84,True))
             self.assertEqual(zone(640,360),(8,64,True))
             self.assertEqual(zone(800,1280),(290,22,False))
-            self.assertIn('Forky Edition: aktualizacje obrazu',(clone/'common/tablet-shell/tabletos-update').read_text())
+            self.assertIn('TABLETOS_FORKY_OTA_V1',(clone/'common/tablet-shell/tabletos-update').read_text())
+            self.assertIn("PERFORMANCE_TAG = 'ota-forky-v'",(clone/'common/tablet-shell/tabletos-update').read_text())
+            self.assertIn('X-TabletOS-Channel: forky',(clone/'common/tablet-shell/build.sh').read_text())
             for name in ('build-kernel.sh','kernel-cache.py','kernel.config','debian-config.sh','mode_manager.py','phosh-vt-start.conf'):
                 self.assertEqual((clone/PERF/name).read_bytes(),(ROOT/PERF/name).read_bytes(),name)
             engine=(clone/PERF/'perf_engine.py').read_text()

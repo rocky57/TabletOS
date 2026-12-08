@@ -30,8 +30,7 @@ Only the isolated image build checkout receives the Forky overlay.
 - Global gesture dependencies installed and enabled for a fresh Forky image. The Aurora toggle can disable gestures. The requested landscape strip is nearly full width and 64-88 logical pixels high (14% of logical screen height, clamped). The actual geometry is measured. The transparent strip can overlap bottom controls; disable system gestures if needed. The gesture surfaces remain hidden while locked.
 - Aurora > Zbierz logi, or the Zbierz logi application, creates one local support ZIP in Downloads. The archive has classified journal events, anonymous Wi-Fi settings, package/service state, dock mode and recent display/lock geometry. No automatic upload, raw journal messages, passwords, saved Wi-Fi keys or screenshots. Review before sharing.
 - LocalSend 1.19.0 (official, SHA256-pinned DEB); installed by the shared Trixie/Forky rootfs builder, without a new APT repository or autostart.
-- Stable shell OTA selection is disabled in this new image. A separate Forky
-  OTA may be added later. Debian package updates remain distinct from OTA.
+- Forky OTA uses its own `ota-forky-v0.7.x` releases and strict channel-marked DEB validation. The first OTA is shell 0.7.2, compatible with Forky images 0.7.0 and 0.7.1. New images have the channel enabled. Existing tablets use Enable-TabletOS-Forky-OTA.sh once, then the update center. Existing passwords, boot files and partition layout remain unchanged. Kernel/firmware and Debian packages are separate maintenance operations.
 
 The full existing QEMU IA32/x64 UEFI, split boot, rEFInd, and actual GUI
 framebuffer gates remain mandatory. The Forky guest additionally verifies
