@@ -55,6 +55,31 @@ class BuildVersion(unittest.TestCase):
         for name in ENV:self.assertIn('--env '+name,docker)
         self.assertIn('build-info.json',shell);self.assertIn('image-version',shell);self.assertIn('imageVersion', (R/'common/system/build_info.py').read_text())
         self.assertIn('needs.miix-sd.outputs.artifact',w);self.assertIn('steps.identity.outputs.miix_artifact',w);self.assertLess(w.index('test-split-boot.sh'),w.index('name: ${{ steps.identity.outputs.miix_artifact }}'))
-        self.assertIn('test-build-version.py',w);self.assertIn('miix-v([0-9]',p);self.assertIn('CompareTo(best.Value)>0',p);self.assertIn('M.SystemVersion=="0.4.0"',p);self.assertIn('Equals(package.M.Build,index.Build)',p)
+        self.assertIn('test-build-version.py',w)
+        # The catalogue supports both Classic and Performance; Forky is deliberately separate.
+        import re
+        match=re.search(r'Regex\.Match\(tag,@"([^"]+)"\)',p)
+        self.assertIsNotNone(match)
+        pattern=match.group(1)
+        for tag in ('miix-v0.5.3-123-1','miix-performance-v0.6.6-123-1'):
+            self.assertIsNotNone(re.fullmatch(pattern,tag),tag)
+        for tag in ('ota-v0.6.18','miix-forky-v0.7.0-123-1','miix-v0.5.3-123'):
+            self.assertIsNone(re.fullmatch(pattern,tag),tag)
+        self.assertIn('OrderByDescending(r=>r.Key)',p)
+        self.assertIn('ThenByDescending(r=>r.Published)',p)
+        self.assertIn('M.SystemVersion=="0.4.0"',p)
+        self.assertIn('Equals(package.M.Build,index.Build)',p)
         self.assertIn('new image versions and retry builds sort after old ones',(R/'installers/windows/TabletOSInstaller/Program.cs').read_text())
+    def test_release_metadata_only_does_not_build_reference_kernels(self):
+        import runpy
+        choose=runpy.run_path(str(R/'tests/select-targets.py'))['choose']
+        metadata='tests/test-build-version.py'; routing='tests/select-targets.py'
+        self.assertEqual(choose('push','',[metadata,routing,'']),set())
+        self.assertEqual(choose('push','',[metadata]),set())
+        self.assertEqual(choose('push','',[routing]),set())
+        self.assertIn('miix',choose('push','',[metadata,'devices/lenovo-miix-300-10iby/scripts/build-kernel.sh']))
+        self.assertIn('x505f',choose('push','',[metadata,'devices/lenovo-x505f/scripts/build-kernel.sh']))
+        self.assertEqual(choose('push','',None),{'miix','x505f','shell'})
+        self.assertEqual(choose('workflow_dispatch','all'),{'miix','x505f','shell'})
+        self.assertEqual(choose('workflow_dispatch','miix'),{'miix'})
 if __name__=='__main__':unittest.main(verbosity=2)
