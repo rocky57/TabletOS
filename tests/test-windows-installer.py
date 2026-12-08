@@ -45,8 +45,8 @@ class ManifestTests(unittest.TestCase):
             self.assertIn(x,p)
     def test_installer_version_and_publication(self):
         workflow=(R/'.github/workflows/build-windows-installer.yml').read_text();program=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text();project=(R/'installers/windows/TabletOSInstaller/TabletOSInstaller.csproj').read_text()
-        self.assertIn('<Version>0.5.13</Version>',project);self.assertIn('Installer 0.5.13',program)
-        self.assertIn('installer-v0.5.13-',workflow);self.assertIn('TabletOS-Installer-v0.5.13-win-$arch.exe',workflow)
+        self.assertIn('<Version>0.5.14</Version>',project);self.assertIn('Installer 0.5.14',program)
+        self.assertIn('installer-v0.5.14-',workflow);self.assertIn('TabletOS-Installer-v0.5.14-win-$arch.exe',workflow)
         self.assertIn('needs: windows',workflow)
     def test_internal_emmc_reported_as_sd(self):
         storage=(R/'installers/windows/TabletOSInstaller/Storage.cs').read_text();program=(R/'installers/windows/TabletOSInstaller/Program.cs').read_text();refind=(R/'installers/windows/TabletOSInstaller/Refind.cs').read_text()
@@ -172,9 +172,9 @@ class ManifestTests(unittest.TestCase):
         self.assertIn('missing final loader prevents success',e);self.assertIn('MountedEspExtent(letter)==expected',s);self.assertIn('EFI COMMIT NOT VERIFIED',r)
     def test_release_catalogue_ui_and_channels(self):
         c=R/'installers/windows/TabletOSInstaller';p=(c/'Program.cs').read_text();g=(c/'Package.cs').read_text();t=(c/'ReleaseCatalogueTests.cs').read_text()
-        for token in ('Performance / Aurora (recommended)','Classic Edition','All published Miix releases','channel.SelectedIndex=0','Latest published Performance / Aurora','Latest published Classic','Shown+=(_,_)=>RefreshReleases()','No automatic channel fallback','Download selected','Selected ZIP:','ReleaseCatalogueTests.SelfTest(Test)'):
+        for token in ('Performance / Aurora (recommended)','Classic Edition','All published Miix releases','channel.SelectedIndex=0','Latest published Performance / Aurora','Latest published Classic','Latest published Forky (experimental)','Forky 0.7+ (experimental)','Shown+=(_,_)=>RefreshReleases()','No automatic channel fallback','Download selected','Selected ZIP:','ReleaseCatalogueTests.SelfTest(Test)'):
             self.assertIn(token,p)
-        for token in ('miix(?:-performance)?-v','channel==2||r.Performance==(channel==0)','OrderByDescending(r=>r.Key)','r.GetProperty("draft").GetBoolean()','a.GetProperty("state").GetString()!="uploaded"','release catalogue rejects drafts','missing performance never silently falls back'):
+        for token in ('miix(?:-performance|-forky)?-v','channel==2||(channel==3?r.Forky:!r.Forky&&r.Performance==(channel==0))','Forky never silently crosses channels','missing Forky build identity rejected','Forky public API and selected manifest read successfully','OrderByDescending(r=>r.Key)','r.GetProperty("draft").GetBoolean()','a.GetProperty("state").GetString()!="uploaded"','release catalogue rejects drafts','missing performance never silently falls back'):
             self.assertIn(token,g+t)
         self.assertIn('if(releases.SelectedItem is not MiixRelease release)',p)
         self.assertIn('Latest versions: unavailable',p)

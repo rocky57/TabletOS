@@ -56,14 +56,14 @@ class BuildVersion(unittest.TestCase):
         self.assertIn('build-info.json',shell);self.assertIn('image-version',shell);self.assertIn('imageVersion', (R/'common/system/build_info.py').read_text())
         self.assertIn('needs.miix-sd.outputs.artifact',w);self.assertIn('steps.identity.outputs.miix_artifact',w);self.assertLess(w.index('test-split-boot.sh'),w.index('name: ${{ steps.identity.outputs.miix_artifact }}'))
         self.assertIn('test-build-version.py',w)
-        # The catalogue supports both Classic and Performance; Forky is deliberately separate.
+        # The catalogue supports Classic, Performance and explicit experimental Forky.
         import re
         match=re.search(r'Regex\.Match\(tag,@"([^"]+)"\)',p)
         self.assertIsNotNone(match)
         pattern=match.group(1)
-        for tag in ('miix-v0.5.3-123-1','miix-performance-v0.6.6-123-1'):
+        for tag in ('miix-v0.5.3-123-1','miix-performance-v0.6.6-123-1','miix-forky-v0.7.0-123-1'):
             self.assertIsNotNone(re.fullmatch(pattern,tag),tag)
-        for tag in ('ota-v0.6.18','miix-forky-v0.7.0-123-1','miix-v0.5.3-123'):
+        for tag in ('ota-v0.6.18','miix-unknown-v0.7.0-123-1','miix-v0.5.3-123'):
             self.assertIsNone(re.fullmatch(pattern,tag),tag)
         self.assertIn('OrderByDescending(r=>r.Key)',p)
         self.assertIn('ThenByDescending(r=>r.Published)',p)
@@ -77,6 +77,8 @@ class BuildVersion(unittest.TestCase):
         self.assertEqual(choose('push','',[metadata,routing,'']),set())
         self.assertEqual(choose('push','',[metadata]),set())
         self.assertEqual(choose('push','',[routing]),set())
+        self.assertEqual(choose('push','',[metadata,routing,'tests/test-windows-installer.py','.github/workflows/build-windows-installer.yml','installers/windows/TabletOSInstaller/Package.cs']),set())
+        self.assertEqual(choose('push','',['tests/test-ota.py']),{'miix','x505f','shell'})
         self.assertIn('miix',choose('push','',[metadata,'devices/lenovo-miix-300-10iby/scripts/build-kernel.sh']))
         self.assertIn('x505f',choose('push','',[metadata,'devices/lenovo-x505f/scripts/build-kernel.sh']))
         self.assertEqual(choose('push','',None),{'miix','x505f','shell'})

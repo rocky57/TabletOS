@@ -30,14 +30,14 @@ sealed class Installer : Form {
     Task cancelDispatch=Task.CompletedTask;
     bool busy,closeRequested;
     public Installer(){
-        Text="TabletOS Installer 0.5.13 - development preview";Width=900;Height=690;MinimumSize=new Size(700,570);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;Font=new Font("Segoe UI",10);
+        Text="TabletOS Installer 0.5.14 - development preview";Width=900;Height=690;MinimumSize=new Size(700,570);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;Font=new Font("Segoe UI",10);
         var root=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(12),ColumnCount=1,RowCount=4};root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.Percent,60));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.Percent,40));Controls.Add(root);
         var head=new Label{AutoSize=true,Text="TabletOS  /  Windows installer",Font=new Font("Segoe UI",18,FontStyle.Bold),Margin=new Padding(0,0,0,8)};root.Controls.Add(head,0,0);root.Controls.Add(tabs,0,1);var statusRow=new TableLayoutPanel{Dock=DockStyle.Fill,AutoSize=true,ColumnCount=2,RowCount=1};statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));state.MaximumSize=new Size(650,0);statusRow.Controls.Add(state,0,0);statusRow.Controls.Add(cancelOperation,1,0);root.Controls.Add(statusRow,0,2);cancelOperation.Click+=(_,_)=>RequestCancel(false);root.Controls.Add(log,0,3);
         var miix=new TabPage("Miix 300-10IBY");tabs.TabPages.Add(miix);var m=PanelFor(miix);
         Add(m,new Label{AutoSize=true,Text="1. Open the same TabletOS ZIP, download JSON or ZIP part used by Virtual Lab, or download it from rocky57/TabletOS."});
         Row(m,source,Btn("Open package / parts...",PickZip));
         Add(m,selectedImage);
-        channel.Items.AddRange(new object[]{"Performance / Aurora (recommended)","Classic Edition","All published Miix releases"});channel.SelectedIndex=0;
+        channel.Items.AddRange(new object[]{"Performance / Aurora (recommended)","Classic Edition","All published Miix releases","Forky 0.7+ (experimental)"});channel.SelectedIndex=0;
         Row(m,channel,Btn("Refresh latest versions",RefreshReleases));Add(m,latestImages);
         Row(m,releases,Btn("Download selected",Download));Add(m,releaseInfo);
         channel.SelectedIndexChanged+=(_,_)=>PopulateReleases();releases.SelectedIndexChanged+=(_,_)=>ShowRelease();
@@ -56,7 +56,7 @@ sealed class Installer : Form {
         Add(a,new Label{AutoSize=true,Text="ARM64 userspace/reference kernels are NOT flashable. Enable USB debugging and accept the device prompt for ADB."});
         Shown+=(_,_)=>RefreshReleases();
         FormClosing+=(_,e)=>{if(busy){e.Cancel=true;RequestCancel(true);}};
-        Append("Installer 0.5.13 | image format 0.4.0 (legacy + current builds) | "+(Environment.Is64BitProcess?"x64":"x86"));Append(Shell.Admin?"Administrator: yes":"Administrator: no. Restart with Run as administrator for disk/EFI operations.");Append("No physical device tests yet. Use a spare SD and back up your EFI first.");
+        Append("Installer 0.5.14 | image format 0.4.0 (legacy + current builds) | "+(Environment.Is64BitProcess?"x64":"x86"));Append(Shell.Admin?"Administrator: yes":"Administrator: no. Restart with Run as administrator for disk/EFI operations.");Append("No physical device tests yet. Use a spare SD and back up your EFI first.");
     }
     static TableLayoutPanel PanelFor(TabPage tab){var panel=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(10),ColumnCount=1,AutoScroll=true,AutoSize=true};panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));tab.Controls.Add(panel);return panel;}
     static Button Btn(string label,Action action){var b=new Button{Text=label,AutoSize=true,Margin=new Padding(3),Padding=new Padding(5,2,5,2)};b.Click+=(_,_)=>{try{action();}catch(Exception e){MessageBox.Show(e.Message,"TabletOS",MessageBoxButtons.OK,MessageBoxIcon.Error);}};return b;}
@@ -118,16 +118,16 @@ sealed class Installer : Form {
         Work("Checking latest TabletOS image versions",async()=>{
             try{
                 using var client=InstallerUpdates.CreateClient();var list=await GitHub.Find(client);OperationCancel.Check();
-                var performance=GitHub.ForChannel(list,0).FirstOrDefault();var classic=GitHub.ForChannel(list,1).FirstOrDefault();
+                var performance=GitHub.ForChannel(list,0).FirstOrDefault();var classic=GitHub.ForChannel(list,1).FirstOrDefault();var forky=GitHub.ForChannel(list,3).FirstOrDefault();
                 string Format(MiixRelease? r)=>r==null?"none published":$"v{r.Key.Version} (run {r.Key.Run}.{r.Key.Attempt}, {r.Published:yyyy-MM-dd} UTC)";
-                Invoke(new Action(()=>{catalogue=list;latestImages.Text="Latest published Performance / Aurora: "+Format(performance)+"\nLatest published Classic: "+Format(classic)+"\nListed assets; manifest and checksums verified on download.";PopulateReleases();}));
-                Append("Latest Performance / Aurora: "+Format(performance)+" | Classic: "+Format(classic));
+                Invoke(new Action(()=>{catalogue=list;latestImages.Text="Latest published Performance / Aurora: "+Format(performance)+"\nLatest published Classic: "+Format(classic)+"\nLatest published Forky (experimental): "+Format(forky)+"\nListed assets; manifest and checksums verified on download.";PopulateReleases();}));
+                Append("Latest Performance / Aurora: "+Format(performance)+" | Classic: "+Format(classic)+" | Forky: "+Format(forky));
             }catch(OperationCanceledException) when(OperationCancel.Token.IsCancellationRequested){Invoke(new Action(()=>latestImages.Text="Latest versions: check cancelled"));throw;}
             catch(Exception e){Invoke(new Action(()=>latestImages.Text="Latest versions: unavailable. Refresh to retry."));Append("Release check failed: "+e.Message);}
         });
     }
     void Download(){
-        if(releases.SelectedItem is not MiixRelease release){MessageBox.Show(this,"Refresh latest versions and choose a published image first. No automatic fallback to Classic.","TabletOS",MessageBoxButtons.OK,MessageBoxIcon.Information);return;}
+        if(releases.SelectedItem is not MiixRelease release){MessageBox.Show(this,"Refresh latest versions and choose a published image first. No automatic channel fallback.","TabletOS",MessageBoxButtons.OK,MessageBoxIcon.Information);return;}
         Work("Checking selected image manifest",async()=>{
             using var client=InstallerUpdates.CreateClient();var index=await GitHub.ReadIndex(client,release);OperationCancel.Check();
             string build=index.Build is ImageBuild b?$"Image v{b.ImageVersion}, build #{b.BuildNumber}.{b.BuildAttempt}, shell {b.ShellVersion}":$"Published tag v{release.Key.Version} (legacy manifest without build metadata)";

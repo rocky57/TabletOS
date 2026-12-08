@@ -17,7 +17,18 @@ def choose(event, target, paths=None):
     # Only skip if the entire change set consists of these exact two paths.
     # Empty/unknown diffs and mixed commits retain the original behavior.
     changed = {path for path in paths if path}
-    if changed and changed <= {'tests/test-build-version.py', 'tests/select-targets.py'}:
+    installer_only = {
+        '.github/workflows/build-windows-installer.yml',
+        'installers/windows/README.md',
+        'installers/windows/TabletOSInstaller/Package.cs',
+        'installers/windows/TabletOSInstaller/Program.cs',
+        'installers/windows/TabletOSInstaller/ReleaseCatalogueTests.cs',
+        'installers/windows/TabletOSInstaller/TabletOSInstaller.csproj',
+        'tests/select-targets.py',
+        'tests/test-build-version.py',
+        'tests/test-windows-installer.py',
+    }
+    if changed and changed <= installer_only:
         return set()
     out = set()
     for path in paths:

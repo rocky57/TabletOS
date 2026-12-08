@@ -164,9 +164,10 @@ record ReleasePart(string Name,long Size,string Sha256);
 record ReleaseIndex(int Schema,string Device,string SystemVersion,long Size,string Sha256,ReleasePart[] Parts,ImageBuild? Build=null);
 record MiixAsset(string Name,long Size,string? Digest);
 record MiixRelease(string Tag,(Version Version,long Run,long Attempt) Key,bool Performance,DateTimeOffset Published,bool Prerelease,long Size,Dictionary<string,MiixAsset> Assets){
-    public string Channel=>Performance?"Performance / Aurora":"Classic";
+    public bool Forky=>Tag.StartsWith("miix-forky-v",StringComparison.Ordinal);
+    public string Channel=>Forky?"Forky (experimental)":Performance?"Performance / Aurora":"Classic";
     public string Summary=>$"v{Key.Version} | {Channel} | {Published:yyyy-MM-dd} UTC | {Size/1073741824.0:F2} GiB"+(Prerelease?" | preview":"");
-    public override string ToString()=>$"v{Key.Version} | run {Key.Run}.{Key.Attempt} | {Published:yyyy-MM-dd} | {Size/1073741824.0:F2} GiB"+(Prerelease?" | preview":"");
+    public override string ToString()=>$"v{Key.Version} | {Channel} | run {Key.Run}.{Key.Attempt} | {Published:yyyy-MM-dd} | {Size/1073741824.0:F2} GiB"+(Prerelease?" | preview":"");
 }
 static class GitHub {
     const string Api="https://api.github.com/repos/rocky57/TabletOS/releases";
@@ -180,7 +181,7 @@ static class GitHub {
     }
     internal static (Version Version,long Run,long Attempt)? MiixReleaseKey(string? tag){
         if(tag==null)return null;
-        var m=Regex.Match(tag,@"^miix(?:-performance)?-v([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})-([0-9]{1,19})-([0-9]{1,19})$");
+        var m=Regex.Match(tag,@"^miix(?:-performance|-forky)?-v([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})-([0-9]{1,19})-([0-9]{1,19})$");
         if(!m.Success||!Version.TryParse(m.Groups[1].Value,out var v)||v==null||v.CompareTo(new Version(0,4,0))<0||!long.TryParse(m.Groups[2].Value,out var run)||run<=0||!long.TryParse(m.Groups[3].Value,out var attempt)||attempt<=0)return null;
         return (v,run,attempt);
     }
@@ -210,8 +211,8 @@ static class GitHub {
         return result;
     }
     internal static List<MiixRelease> ForChannel(IEnumerable<MiixRelease> releases,int channel){
-        Checks.Require(channel is >=0 and <=2,"Unknown Miix channel");
-        return releases.Where(r=>channel==2||r.Performance==(channel==0)).OrderByDescending(r=>r.Key).ThenByDescending(r=>r.Published).ThenByDescending(r=>r.Tag,StringComparer.Ordinal).ToList();
+        Checks.Require(channel is >=0 and <=3,"Unknown Miix channel");
+        return releases.Where(r=>channel==2||(channel==3?r.Forky:!r.Forky&&r.Performance==(channel==0))).OrderByDescending(r=>r.Key).ThenByDescending(r=>r.Published).ThenByDescending(r=>r.Tag,StringComparer.Ordinal).ToList();
     }
     public static async Task<List<MiixRelease>> Find(HttpClient client){
         var all=new List<MiixRelease>();
@@ -230,7 +231,7 @@ static class GitHub {
         foreach(var p in index.Parts){Checks.Require(release.Assets.TryGetValue(p.Name,out var a)&&a.Size==p.Size&&(a.Digest==null||a.Digest==p.Sha256),"Published part differs from index: "+p.Name);}
         if(index.Build is ImageBuild build){
             Checks.Require(build.ImageVersion==release.Key.Version.ToString()&&build.BaseVersion=="0.4.0"&&build.RunId==release.Key.Run&&build.BuildAttempt==release.Key.Attempt&&build.BuildNumber>0&&Regex.IsMatch(build.Commit??"",@"^[a-f0-9]{40}$")&&Version.TryParse(build.ShellVersion,out _),"Release tag/build identity mismatch");
-        }else Checks.Require(!release.Performance,"Performance release is missing build identity");
+        }else Checks.Require(!release.Performance&&!release.Forky,"Performance or Forky release is missing build identity");
     }
     public static async Task<ReleaseIndex> ReadIndex(HttpClient client,MiixRelease release){
         using var idx=await client.GetAsync(Prefix+release.Tag+"/"+IndexName,HttpCompletionOption.ResponseHeadersRead,OperationCancel.Token);idx.EnsureSuccessStatusCode();

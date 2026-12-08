@@ -271,3 +271,14 @@ Do not manually delete the archives until the new build boots. No changes
 to the SD during EFI replacement, no NVRAM writes, and no partition resize.
 Packaged self-tests exercise success and rollback in temporary directories;
 physical FAT32/SD operation still requires testing.
+
+## Windows installer 0.5.14: explicit Forky catalogue
+
+Use the Forky 0.7+ (experimental) channel to select a published Debian Forky
+image. Performance / Aurora remains the default; Classic, Performance and
+Forky never silently fall back to another channel. All published Miix releases
+includes the three channels. The exact selected release index, build identity
+and ZIP part hashes are still mandatory. Forky is a fresh image, not an OTA
+upgrade of Trixie. Use a spare SD. The existing Virtual Lab automatic catalogue
+remains Stable-only; the verified local ZIP works with Virtual Lab. No change
+to raw-disk writes, EFI, kernel or the existing Linux image format.
