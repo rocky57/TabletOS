@@ -1,0 +1,43 @@
+name: TabletOS Miix Camera Kernel (experimental)
+run-name: "Miix camera kernel / ${{ github.sha }}"
+on:
+  push:
+    paths:
+      - 'tools/camera-kernel/**'
+      - '.github/workflows/build-miix-camera-kernel.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tabletos-camera-kernel-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install kernel build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential bc bison flex libssl-dev libelf-dev zstd xz-utils cpio kmod rsync python3 libncurses-dev
+      - name: Obtain exact Debian 13 base configuration
+        run: bash devices/lenovo-miix-300-10iby/performance/debian-config.sh "$RUNNER_TEMP/debian.config"
+      - name: Build isolated AtomISP camera kernel
+        run: bash tools/camera-kernel/build.sh "$RUNNER_TEMP/debian.config" "$RUNNER_TEMP/camera-kernel"
+      - name: Stage installable kernel artifact
+        run: cp tools/camera-kernel/Install-TabletOS-Camera-Kernel.sh "$RUNNER_TEMP/camera-kernel/payload/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: miix-camera-kernel
+          path: ${{ runner.temp }}/camera-kernel/payload/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: miix-camera-kernel-corresponding-source
+          path: ${{ runner.temp }}/camera-kernel/source/
+          if-no-files-found: error
+          retention-days: 14
