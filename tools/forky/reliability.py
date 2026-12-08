@@ -16,9 +16,9 @@ def rootfs_overlay(text):
 
 
 def launcher_overlay(text):
-    text=once(text,"MODERN_UI_REVISION = 'aurora-3.9-landscape-edge'","MODERN_UI_REVISION = 'aurora-4.0-forky-support'")
+    text=once(text,"MODERN_UI_REVISION = 'aurora-3.9-landscape-edge'","MODERN_UI_REVISION = 'aurora-4.1-forky-gesture-height'")
     text=once(text,'    if width>height:return (max(12,width//20),min(56,max(36,height//10)),True)',
-                   '    if width>height:return (min(8,width//20),min(64,max(40,height//9)),True)')
+                   '    if width>height:return (min(8,width//20),min(88,max(64,height*14//100)),True)')
     text=once(text,'        if policy is None or policy==bottom_policy[0]:return\n        margin,height,_landscape=policy;surface,area=bottom[0]',
                    '        if policy is None:return\n        policy=(*policy,rect.width,rect.height)\n        if policy==bottom_policy[0]:return\n        margin,height,_landscape,screen_width,_screen_height=policy;surface,area=bottom[0]')
     text=once(text,'        area.set_size_request(1,height);surface.set_size_request(1,height);surface.resize(1,height)',

@@ -114,8 +114,9 @@ class Forky(unittest.TestCase):
             fn=next(n for n in ast.parse(launcher).body if isinstance(n,ast.FunctionDef) and n.name=='modern_bottom_zone')
             ns={};exec(compile(ast.Module(body=[fn],type_ignores=[]),'<geometry>','exec'),ns)
             zone=ns['modern_bottom_zone']
-            self.assertEqual(zone(1280,800),(8,64,True))
-            self.assertEqual(zone(640,360),(8,40,True))
+            self.assertEqual(zone(1280,800),(8,88,True))
+            self.assertEqual(zone(1024,600),(8,84,True))
+            self.assertEqual(zone(640,360),(8,64,True))
             self.assertEqual(zone(800,1280),(290,22,False))
             self.assertIn('Forky Edition: aktualizacje obrazu',(clone/'common/tablet-shell/tabletos-update').read_text())
             for name in ('build-kernel.sh','kernel-cache.py','kernel.config','debian-config.sh','mode_manager.py','phosh-vt-start.conf'):
