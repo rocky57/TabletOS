@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-VERSION = '0.7.0'
+VERSION = '0.7.1'
 PERF = Path('devices/lenovo-miix-300-10iby/performance')
 FAMILY = ('phosh','phoc','phosh-mobile-settings','phosh-osk-stevia','xdg-desktop-portal-phosh')
 
@@ -80,7 +80,7 @@ printf 'forky\\n' > "$root/usr/share/tabletos/distribution-suite"''')
 
 
 def gui_overlay(text):
-    text = once(text, '$modern_ver == 0.6.6', '$modern_ver == 0.7.0')
+    text = once(text, '$modern_ver == 0.6.6', '$modern_ver == 0.7.1')
     old = "        printf '\\nTABLETOS_GUI_OK\\n'"
     new = '''        # Forky gate: real native packages and live compositor required.
         if [[ $(cat /usr/share/tabletos/distribution-suite) != forky ]] || ! pgrep -u tablet -x phoc >/dev/null; then
@@ -100,9 +100,9 @@ def gui_overlay(text):
 # The image identity changed, but the performance state wire protocol did not.
 def performance_engine_overlay(text):
     text = once(text, "def run():\n", '''def require_forky_image():
-    if (read('/usr/share/tabletos/image-version') != '0.7.0' or
+    if (read('/usr/share/tabletos/image-version') != '0.7.1' or
             read('/usr/share/tabletos/distribution-suite') != 'forky'):
-        raise RuntimeError('Performance Engine requires the TabletOS Forky 0.7.0 image')
+        raise RuntimeError('Performance Engine requires the TabletOS Forky 0.7.1 image')
 
 
 def run():
@@ -120,7 +120,7 @@ def updater_runtime_overlay(text):
             info.get('VERSION_CODENAME', '').strip('"') != 'forky' or
             Path('/usr/share/tabletos/distribution-suite').read_text().strip() != 'forky' or
             not performance_image()):
-        raise RuntimeError('Wymagany TabletOS Forky 0.7.0 (Miix Performance).')'''
+        raise RuntimeError('Wymagany TabletOS Forky 0.7.1 (Miix Performance).')'''
     text = once(text, old, new)
     # Now that check_os permits Forky, never let the old Trixie-only AuroraTube
     # action add a Trixie APT source. Use native packages with the same strict
@@ -168,26 +168,29 @@ def prepare(root):
         p = root/rel
         if p.is_symlink() or not p.is_file(): raise ValueError('Not a regular source: '+str(p))
         changes[p] = func(p.read_text())
-    edit('common/system/build-rootfs.sh', rootfs_overlay)
+    reliability=load('forky_reliability',Path(__file__).with_name('reliability.py'))
+    edit('common/system/build-rootfs.sh', lambda t: reliability.rootfs_overlay(rootfs_overlay(t)))
     edit('common/system/build-rootfs-ci.sh', lambda t: once(once(t,'debian:13-slim','debian:forky-slim'),
         'apt-get update &&', 'apt-get -o APT::Update::Error-Mode=any update &&'))
     for name in ('install-graphics.sh','install-rootfs.sh','install-userspace.sh','install-tablet-experience.sh'):
         def guard(text, name=name):
             text = once(text, '$(cat "$root/usr/share/tabletos/image-version") == 0.6.6',
-                        '$(cat "$root/usr/share/tabletos/image-version") == 0.7.0 && $(cat "$root/usr/share/tabletos/distribution-suite") == forky')
+                        '$(cat "$root/usr/share/tabletos/image-version") == 0.7.1 && $(cat "$root/usr/share/tabletos/distribution-suite") == forky')
             if name == 'install-graphics.sh':
-                text=once(text,'$(cat "$root/usr/share/tabletos/shell-version") == 0.6.6','$(cat "$root/usr/share/tabletos/shell-version") == 0.7.0')
-                text=once(text,"MODERN_VERSION = '0.6.6'", "MODERN_VERSION = '0.7.0'")
+                text=once(text,'$(cat "$root/usr/share/tabletos/shell-version") == 0.6.6','$(cat "$root/usr/share/tabletos/shell-version") == 0.7.1')
+                text=once(text,"MODERN_VERSION = '0.6.6'", "MODERN_VERSION = '0.7.1'")
             return text
         edit(PERF/name, guard)
     edit(PERF/'gui-probe.sh', gui_overlay)
     edit(PERF/'perf_engine.py', performance_engine_overlay)
-    edit('common/tablet-shell/tabletos-launcher', lambda t: once(once(t,"MODERN_VERSION = '0.6.6'", "MODERN_VERSION = '0.7.0'"),
-        "    except OSError: return '0.6.16'", "    except OSError: return '0.7.0'"))
+    edit('common/tablet-shell/tabletos-launcher', lambda t: once(once(t,"MODERN_VERSION = '0.6.6'", "MODERN_VERSION = '0.7.1'"),
+        "    except OSError: return '0.6.16'", "    except OSError: return '0.7.1'"))
+    launcher=root/'common/tablet-shell/tabletos-launcher'
+    changes[launcher]=reliability.launcher_overlay(changes[launcher])
     # The existing performance feature checks remain valid, but no legacy
     # stable OTA package must replace this distinct Forky shell.
     edit('common/tablet-shell/tabletos-update', lambda t: once(once(t,
-        "PERFORMANCE_IMAGE_FILE.read_text().strip() == '0.6.6'", "PERFORMANCE_IMAGE_FILE.read_text().strip() == '0.7.0'"),
+        "PERFORMANCE_IMAGE_FILE.read_text().strip() == '0.6.6'", "PERFORMANCE_IMAGE_FILE.read_text().strip() == '0.7.1'"),
         'def latest(installed):\n', '''def latest(installed):
     # Forky has its own image channel. Stable shell OTA is intentionally disabled.
     if Path('/usr/share/tabletos/distribution-suite').read_text().strip() == 'forky':

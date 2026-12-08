@@ -1,4 +1,4 @@
-# TabletOS Miix 0.7.0 Forky Edition (experimental)
+# TabletOS Miix 0.7.1 Forky Edition (experimental)
 
 This is a NEW image for Lenovo Miix 300-10IBY, not an upgrade of Debian 13.
 The existing Stable image, Aurora 0.6.16 OTA, source backport laboratory,
@@ -7,7 +7,7 @@ Only the isolated image build checkout receives the Forky overlay.
 
 ## Build
 
-- Workflow: **Build TabletOS Miix Forky 0.7.0 (experimental)**.
+- Workflow: **Build TabletOS Miix Forky 0.7.1 (experimental)**.
 - Fresh amd64 rootfs from authenticated `forky` indexes, not `testing` or `sid`.
 - Native Debian Phosh, Phoc, Mobile Settings, Stevia and portal, at least
   0.59.0. No forced dependencies, custom backports or unstable binary imports.
@@ -18,13 +18,17 @@ Only the isolated image build checkout receives the Forky overlay.
   Also retain the native Debian kernel as in the existing image builder.
 - Current Aurora launcher, Mode Manager (including keyboard rotation fix),
   Smart Wake, performance engine and hardware diagnostics. The image/shell
-  identity is 0.7.0; internal performance-state protocol stays 0.6.6.
+  identity is 0.7.1; internal performance-state protocol stays 0.6.6.
 - The rootfs retains existing Intel VA-API, Mesa, firmware and hardware tools.
 - Aurora landscape Home gesture (0.6.18 shared launcher): 90% screen width,
   up to 56 logical pixels high and a 28px upward-drag threshold. Portrait,
   native Phosh home bar, right-edge Back and opt-in behavior are unchanged.
   The transparent Wayland input strip may overlap controls near the bottom;
   disable system gestures if needed.
+- Forky 0.7.1: local first-boot GTK password wizard (at least six digits or eight characters), a narrowly scoped one-time password helper and a normal VT2 login after configuration. The helper is disabled once a password has been set; no default password. Native Phosh tablet chassis policy instead of forcing transforms during PIN entry.
+- RTL8723BS-specific WPA supplicant and non-randomized scan MAC for reliability; the hardware MAC can be visible during scans. WPA/PMF security is unchanged. This is a candidate mitigation, not proof of hardware repair.
+- Global gesture dependencies installed and enabled for a fresh Forky image. The Aurora toggle can disable gestures. The requested landscape strip is nearly full width; the actual geometry is measured. The gesture surfaces remain hidden while locked.
+- Aurora > Zbierz logi, or the Zbierz logi application, creates one local support ZIP in Downloads. The archive has classified journal events, anonymous Wi-Fi settings, package/service state, dock mode and recent display/lock geometry. No automatic upload, raw journal messages, passwords, saved Wi-Fi keys or screenshots. Review before sharing.
 - LocalSend 1.19.0 (official, SHA256-pinned DEB); installed by the shared Trixie/Forky rootfs builder, without a new APT repository or autostart.
 - Stable shell OTA selection is disabled in this new image. A separate Forky
   OTA may be added later. Debian package updates remain distinct from OTA.
@@ -39,9 +43,8 @@ writes occur during CI. Successful QEMU is not a physical hardware test.
 ## Download / install
 
 After both kernel and image jobs succeed, a separate prerelease
-`miix-forky-v0.7.0-<run>-<attempt>` is published without setting Latest.
-The existing Windows installer and Virtual Lab automatic catalogues remain
-Stable-only; they deliberately will not choose this experimental tag.
+`miix-forky-v0.7.1-<run>-<attempt>` is published without setting Latest.
+Windows Installer 0.5.14 has an explicit Experimental catalogue. Virtual Lab automatic selection remains Stable-only; local package selection is supported.
 Download `TabletOS-Miix-download.json` and ALL `TabletOS-Miix.zip.partNNN`
 files from the same Forky release (or successful workflow artifact) into one
 folder. Use the existing installer's local package/index selector, or pass
