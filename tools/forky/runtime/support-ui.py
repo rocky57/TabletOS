@@ -35,6 +35,8 @@ def snapshot():
         ('RTL parameters',['cat','/sys/module/r8723bs/parameters/rtw_ips_mode','/sys/module/r8723bs/parameters/rtw_power_mgnt']),
         ('Orientation lock',['gsettings','get','org.gnome.settings-daemon.peripherals.touchscreen','orientation-lock']),
         ('Screen keyboard',['gsettings','get','org.gnome.desktop.a11y.applications','screen-keyboard-enabled']),
+        ('OSK visible',['busctl','--user','--auto-start=no','--timeout=2s','get-property','sm.puri.OSK0','/sm/puri/OSK0','sm.puri.OSK0','Visible']),
+        ('Browser packages',['dpkg-query','-W','-f','${binary:Package} ${Version}\n','chromium','google-chrome-stable','brave-browser','firefox-esr']),
         ('Lock status',['busctl','--user','--auto-start=no','call','org.gnome.ScreenSaver','/org/gnome/ScreenSaver','org.gnome.ScreenSaver','GetActive']),
         ('Accelerometer',['busctl','--system','--auto-start=no','get-property','net.hadess.SensorProxy','/net/hadess/SensorProxy','net.hadess.SensorProxy','AccelerometerOrientation'])]
     sections=[]
@@ -68,6 +70,27 @@ def snapshot():
         safe['devices']=[{k:d.get(k) for k in ('types','bus','external_keyboard')} for d in data.get('devices',[])[:30]]
         sections.append('=== Mode manager ===\n'+json.dumps(safe,indent=2))
     except (ValueError,TypeError,AttributeError):sections.append('=== Mode manager unavailable ===')
+    # TABLETOS_FORKY_INPUT_073: fixed metadata only, never raw browser logs.
+    runtime=Path(os.environ.get('XDG_RUNTIME_DIR','/nonexistent'))
+    pref=Path(os.environ.get('XDG_CONFIG_HOME',str(Path.home()/'.config')))/'tabletos'/'system-gestures'
+    try:enabled=pref.read_text().strip()=='on'
+    except OSError:enabled=False
+    sections.append('=== Input and gestures ===\nSystem gestures: '+('on' if enabled else 'off'))
+    for kind in ('back','keyboard'):
+        try:
+            value=(runtime/('tabletos-'+kind+'-status')).read_text().strip()
+            if value not in ('ready', 'disabled', 'start-failed', 'swipe', 'locked', 'busy', 'osk-hidden', 'osk-hide-failed', 'osk-unknown', 'local-back', 'no-active', 'focus-changed', 'browser-back', 'browser-back-failed', 'escape', 'escape-failed', 'osk-shown', 'osk-show-failed'):value='unknown'
+        except OSError:value='unavailable'
+        sections.append(kind+' status: '+value)
+    # TABLETOS_FORKY_PORTRAIT_074: only fixed numeric geometry metadata.
+    try:
+        path=Path(os.environ['XDG_RUNTIME_DIR'])/'tabletos-layout.json'
+        if path.stat().st_size>4096:raise ValueError('oversize')
+        raw=json.loads(path.read_text())
+        keys=('window_width','window_height','monitor_width','monitor_height','columns','dock_width','dock_height','dock_icons','grid_icon','dock_icon')
+        safe={k:raw[k] for k in keys if type(raw.get(k)) is int and 0<=raw[k]<=20000}
+        sections.append('=== Aurora layout ===\n'+json.dumps(safe))
+    except (OSError,ValueError,TypeError,AttributeError,KeyError):sections.append('=== Aurora layout unavailable ===')
     for file in ('image-version','shell-version','distribution-suite'):
         try:value=Path('/usr/share/tabletos',file).read_text().strip()
         except OSError:value='unavailable'
@@ -84,7 +107,7 @@ def snapshot():
 
 def history():
     result={};runtime=Path(os.environ.get('XDG_RUNTIME_DIR','/nonexistent'))
-    for name in ('tabletos-display-history.jsonl','tabletos-gesture.json'):
+    for name in ('tabletos-display-history.jsonl','tabletos-gesture.json','tabletos-back-geometry.json'):
         p=runtime/name
         try:
             if p.stat().st_size>100000:raise ValueError('oversize')

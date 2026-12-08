@@ -42,5 +42,31 @@ def launcher_overlay(text):
     text=once(text,marker,"    if home and '--smoke-test' not in sys.argv:\n        modern_forky_trace(window)\n"+marker)
     trace=(Path(__file__).parent/'runtime'/'trace.py').read_text()
     text=once(text,'def create_window():\n    if',trace+'\n\ndef create_window():\n    if')
+    text=browser_input_module().launcher_overlay(text)
+    text=portrait_layout_module().launcher_overlay(text)
     compile(text,'forky-launcher','exec')
     return text
+
+
+# TABLETOS_FORKY_INPUT_073
+# The overlay is called only in the disposable Forky checkout.
+def browser_input_module():
+    import importlib.util
+    p=Path(__file__).with_name('browser-input.py')
+    spec=importlib.util.spec_from_file_location('forky_browser_input',p)
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    return module
+
+
+def web_overlay(text):
+    return browser_input_module().web_overlay(text)
+
+
+# TABLETOS_FORKY_PORTRAIT_074
+# Applied after the input overlay in the disposable Forky checkout only.
+def portrait_layout_module():
+    import importlib.util
+    p=Path(__file__).with_name('portrait-layout.py')
+    spec=importlib.util.spec_from_file_location('forky_portrait_layout',p)
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    return module

@@ -27,6 +27,8 @@ jobs:
         run: |
           python3 tools/forky/test-forky.py
           python3 tools/forky-ota/test-ota.py
+          python3 tools/forky-ota/test-browser-input.py
+          python3 tools/forky-ota/test-portrait-layout.py
       - name: Build and verify actual Forky DEB
         run: |
           export SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)

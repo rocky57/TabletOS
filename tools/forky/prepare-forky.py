@@ -170,6 +170,7 @@ def prepare(root):
         changes[p] = func(p.read_text())
     reliability=load('forky_reliability',Path(__file__).with_name('reliability.py'))
     edit('common/system/build-rootfs.sh', lambda t: reliability.rootfs_overlay(rootfs_overlay(t)))
+    edit('common/system/tabletos-web',reliability.web_overlay)
     edit('common/system/build-rootfs-ci.sh', lambda t: once(once(t,'debian:13-slim','debian:forky-slim'),
         'apt-get update &&', 'apt-get -o APT::Update::Error-Mode=any update &&'))
     for name in ('install-graphics.sh','install-rootfs.sh','install-userspace.sh','install-tablet-experience.sh'):
