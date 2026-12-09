@@ -29,13 +29,21 @@ jobs:
           python3 tools/forky-ota/test-ota.py
           python3 tools/forky-ota/test-browser-input.py
           python3 tools/forky-ota/test-portrait-layout.py
+          python3 tools/forky-ota/test-home-navigation.py
+          python3 tools/forky-ota/test-aurora-menu.py
+          python3 common/kids/make.py
+          git diff --exit-code -- common/kids/index.html
+          python3 -c 'import re,pathlib; s=pathlib.Path("common/kids/index.html").read_text(); pathlib.Path("/tmp/kids.js").write_text(re.search(r"<script>(.*?)</script>",s,re.S)[1])'
+          node --check /tmp/kids.js
+          sh -n common/kids/tabletos-kids
+          bash -n common/kids/build.sh
       - name: Build and verify actual Forky DEB
         run: |
           export SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
           python3 tools/forky-ota/build-ota.py "$RUNNER_TEMP/forky-ota"
           (cd "$RUNNER_TEMP/forky-ota" && sha256sum -c SHA256SUMS)
           mkdir -p "$RUNNER_TEMP/ota-extracted"
-          dpkg-deb -x "$RUNNER_TEMP/forky-ota/"*.deb "$RUNNER_TEMP/ota-extracted"
+          dpkg-deb -x "$RUNNER_TEMP/forky-ota/"TabletOS-Shell_*.deb "$RUNNER_TEMP/ota-extracted"
           base="$RUNNER_TEMP/ota-extracted/usr/bin"
           xvfb-run -a /usr/bin/python3 "$base/tabletos-update-ui" --smoke-test
           xvfb-run -a -s '-screen 0 1280x800x24' /usr/bin/python3 "$base/tabletos-launcher" --smoke-test
@@ -79,5 +87,5 @@ jobs:
             echo 'Identical version already published'; exit 0
           fi
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "TabletOS Forky OTA $version" --notes 'Experimental only: Miix image 0.7.0 or 0.7.1, Debian Forky. Updates shell, diagnostics and selected configuration. No kernel, EFI, partition or password changes. SHA256 integrity checks, not independent signatures. Restart after installation.'
-          gh release upload "$tag" "ota/TabletOS-Shell_${version}_all.deb" ota/SHA256SUMS --repo "$GITHUB_REPOSITORY"
+          gh release upload "$tag" "ota/TabletOS-Shell_${version}_all.deb" ota/tabletos-kids_0.1.0_all.deb ota/SHA256SUMS --repo "$GITHUB_REPOSITORY"
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false

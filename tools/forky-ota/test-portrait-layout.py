@@ -126,6 +126,9 @@ class PortraitLayout(unittest.TestCase):
         self.assertIn('tuple(b.modern_id for b in shown)',text)
         self.assertIn('assert adj.get_upper()<=adj.get_page_size()+2',text)
         self.assertIn('assert metrics[0]>=1150 and metrics[4]==6 and metrics[5]',text)
-        self.assertIn('VERSION=\'0.7.4\'',(ROOT/'tools/forky-ota/build-ota.py').read_text())
+        import re
+        match=re.search(r"^VERSION='(0\.7\.\d+)'$",(ROOT/'tools/forky-ota/build-ota.py').read_text(),re.M)
+        self.assertIsNotNone(match)
+        self.assertGreaterEqual(tuple(map(int,match[1].split('.'))),(0,7,4))
 
 if __name__=='__main__':unittest.main(verbosity=2)

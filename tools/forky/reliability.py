@@ -44,6 +44,8 @@ def launcher_overlay(text):
     text=once(text,'def create_window():\n    if',trace+'\n\ndef create_window():\n    if')
     text=browser_input_module().launcher_overlay(text)
     text=portrait_layout_module().launcher_overlay(text)
+    text=home_navigation_module().launcher_overlay(text)
+    text=aurora_menu_module().launcher_overlay(text)
     compile(text,'forky-launcher','exec')
     return text
 
@@ -68,5 +70,22 @@ def portrait_layout_module():
     import importlib.util
     p=Path(__file__).with_name('portrait-layout.py')
     spec=importlib.util.spec_from_file_location('forky_portrait_layout',p)
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    return module
+
+# TABLETOS_FORKY_HOME_075
+# Preserve visible search categories, not hidden Home category swipes.
+def home_navigation_module():
+    import importlib.util
+    p=Path(__file__).with_name('home-navigation.py')
+    spec=importlib.util.spec_from_file_location('forky_home_navigation',p)
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    return module
+
+# TABLETOS_FORKY_AURORA_MENU_076
+def aurora_menu_module():
+    import importlib.util
+    p=Path(__file__).with_name('aurora-menu.py')
+    spec=importlib.util.spec_from_file_location('forky_aurora_menu',p)
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
     return module

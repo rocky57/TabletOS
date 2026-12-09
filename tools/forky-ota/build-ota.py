@@ -2,6 +2,7 @@
 """Build a real Forky OTA DEB from an isolated image overlay, not Stable OTA."""
 from pathlib import Path
 import importlib.util
+import hashlib
 import os
 import shutil
 import subprocess
@@ -10,7 +11,7 @@ import tempfile
 
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
-VERSION='0.7.4'
+VERSION='0.7.6'
 PERF='devices/lenovo-miix-300-10iby/performance'
 
 def load(name,path):
@@ -44,6 +45,15 @@ def prepare(out):
         pkg=out/f'TabletOS-Shell_{VERSION}_all.deb'
         api['validate_deb'](pkg,VERSION,performance=True)
         print('PASS: real Forky DEB validated by the packaged updater')
+        # Kids is a separate package (never broaden the shell allowlist).
+        kidsdir=stage/'kids-deb';kidsdir.mkdir()
+        subprocess.run(['bash',str(ROOT/'common/kids/build.sh'),str(kidsdir)],check=True)
+        kids=kidsdir/'tabletos-kids_0.1.0_all.deb'
+        api['validate_kids_deb'](kids)
+        dest=out/kids.name;shutil.copy2(kids,dest)
+        with (out/'SHA256SUMS').open('a') as f:
+            f.write(hashlib.sha256(dest.read_bytes()).hexdigest()+'  '+dest.name+'\n')
+        print('PASS: independent Kids DEB validated; legacy OTA allowlist unchanged')
     return pkg
 
 if __name__=='__main__':

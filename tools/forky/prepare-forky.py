@@ -201,6 +201,9 @@ def prepare(root):
     changes[updater]=updater_runtime_overlay(changes[updater])
     ota=load('forky_ota_overlay',Path(__file__).resolve().parent.parent/'forky-ota'/'overlay.py')
     changes[updater]=ota.updater_overlay(changes[updater])
+    menu=reliability.aurora_menu_module()
+    changes[updater]=menu.updater_overlay(changes[updater])
+    edit('common/tablet-shell/tabletos-update-terminal',menu.terminal_overlay)
     edit('common/tablet-shell/tabletos-update-ui',ota.ui_overlay)
     edit('common/tablet-shell/build.sh',ota.build_channel)
     for p in (root/'TABLETOS_VERSION',root/'common/tablet-shell/VERSION'):
