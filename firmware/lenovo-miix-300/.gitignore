@@ -1,0 +1,8 @@
+__pycache__/
+*.bin
+*.exe
+*.fd
+*.rom
+*.efi
+work/
+backup*/
