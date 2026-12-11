@@ -1123,9 +1123,36 @@ def kids_install():
     print('OK. Zamknij i otworz ponownie Aplikacje > Aurora > Mali Odkrywcy. Bez restartu.')
 
 
+# AURORA_TIME_OTA
+def time_settings():
+    dpkg_ready()
+    print(command(['/usr/bin/timedatectl'],True),flush=True)
+    zone=input('Strefa czasowa [Europe/Warsaw]: ').strip() or 'Europe/Warsaw'
+    if zone not in command(['/usr/bin/timedatectl','list-timezones'],True).splitlines():
+        raise ValueError('Nieprawidlowa strefa czasowa')
+    confirm('Ustawic strefe i wlaczyc synchronizacje NTP? RTC bez zmian.')
+    command(['/usr/bin/timedatectl','set-timezone',zone])
+    status=command(['/usr/bin/timedatectl','show','-p','CanNTP','--value'],True).strip()
+    if status!='yes':
+        args=['--no-install-recommends','install','systemd-timesyncd']
+        command(['/usr/bin/apt-get','-o','APT::Update::Error-Mode=any','update'])
+        plan=apt_simulate(args)
+        actual=operations(plan)
+        if any(n.split(':',1)[0]!='systemd-timesyncd' or old is not None for n,old,v in actual):
+            raise RuntimeError('NTP: plan wymaga dodatkowych zmian; przerwano.')
+        print(plan,flush=True)
+        confirm('Zainstalowac tylko systemd-timesyncd?')
+        if apt_simulate(args)!=plan:raise RuntimeError('Plan APT zmienil sie.')
+        command(['/usr/bin/apt-get','--no-remove','-y',*args])
+        command(['/usr/bin/systemctl','enable','--now','systemd-timesyncd.service'])
+    command(['/usr/bin/timedatectl','set-ntp','true'])
+    command(['/usr/bin/timedatectl'])
+
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['check', 'apply', 'debian', 'boot-status', 'audio', 'tube-deps', 'wifi-repair', 'wifi-status', 'gesture-deps', 'brave-install', 'wifi-driver', 'sd-expand', 'sd-expand-auto', 'splash-install', 'vscode-install', 'cache-clean', 'kids-install'])
+    parser.add_argument('action', choices=['check', 'apply', 'debian', 'boot-status', 'audio', 'tube-deps', 'wifi-repair', 'wifi-status', 'gesture-deps', 'brave-install', 'wifi-driver', 'sd-expand', 'sd-expand-auto', 'splash-install', 'vscode-install', 'cache-clean', 'kids-install', 'time-settings'])
     args = parser.parse_args()
     check_os()
     if args.action == 'check':
@@ -1146,6 +1173,7 @@ def main():
         elif args.action == 'wifi-driver': wifi_driver_apply()
         elif args.action == 'sd-expand': sd_expand()
         elif args.action == 'sd-expand-auto': sd_expand(auto=True)
+        elif args.action == 'time-settings': time_settings()
         elif args.action == 'splash-install': splash_install()
         elif args.action == 'vscode-install': vscode_install()
         elif args.action == 'cache-clean':

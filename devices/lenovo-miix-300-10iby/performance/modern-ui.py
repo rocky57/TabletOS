@@ -702,7 +702,7 @@ def modern_start_system_gestures(window, local_navigation):
         surface.set_app_paintable(True);visual=screen.get_rgba_visual()
         if visual is None:raise RuntimeError('Brak przezroczystego RGBA.')
         surface.set_visual(visual);surface.set_name('tabletos-gesture-edge')
-        provider=Gtk.CssProvider();provider.load_from_data(b'#tabletos-gesture-edge, #tabletos-gesture-edge drawingarea {background-color: transparent; background-image: none; border: 0; box-shadow: none;}')
+        provider=Gtk.CssProvider();provider.load_from_data(b'#tabletos-gesture-edge, #tabletos-gesture-edge drawingarea, #tabletos-gesture-drawing {background-color: transparent; background-image: none; border: 0; box-shadow: none;}')
         surface.get_style_context().add_provider(provider,Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         surface.gesture_css=provider
         Layer.init_for_window(surface);Layer.set_layer(surface,Layer.Layer.TOP);Layer.set_exclusive_zone(surface,0)
@@ -715,6 +715,9 @@ def modern_start_system_gestures(window, local_navigation):
             for edge in (Layer.Edge.RIGHT,Layer.Edge.TOP,Layer.Edge.BOTTOM):Layer.set_anchor(surface,edge,True)
             Layer.set_margin(surface,Layer.Edge.TOP,72);Layer.set_margin(surface,Layer.Edge.BOTTOM,70);surface.set_default_size(22,120)
         area=Gtk.DrawingArea();area.set_size_request(1,22) if direction=='menu' else area.set_size_request(22,1)
+        area.set_app_paintable(True)
+        area.set_name('tabletos-gesture-drawing')
+        area.get_style_context().add_provider(provider,Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         area.add_events(Gdk.EventMask.TOUCH_MASK);surface.add(area)
         if direction=='menu':bottom[0]=(surface,area);update_bottom_geometry()
         state={'start':0.,'source':0,'valid':False,'y':0.}

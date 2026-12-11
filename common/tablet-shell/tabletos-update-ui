@@ -73,6 +73,9 @@ def window():
     kids=Gtk.Button(label='Mali Odkrywcy 2.0: instalacja / aktualizacja')
     kids.set_size_request(-1,56); body.pack_start(kids,False,False,0)
     kids.connect('clicked',lambda _:terminal('kids-install'))
+    clock=Gtk.Button(label="Data i godzina / NTP")
+    clock.set_size_request(-1,56); body.pack_start(clock,False,False,0)
+    clock.connect("clicked",lambda _:terminal("time-settings"))
     scroll=Gtk.ScrolledWindow();scroll.add(body);w.add(scroll);w.show_all();return w
 
 if __name__=='__main__':

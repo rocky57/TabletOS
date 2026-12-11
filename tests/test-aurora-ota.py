@@ -70,13 +70,13 @@ class Migration(unittest.TestCase):
 
 # AURORA_0615_REAL_DEB
 def test_packages(folder):
-    package=folder/'performance/TabletOS-Shell_0.6.21_all.deb'
-    ota.validate_deb(package,'0.6.21',True)
+    package=folder/'performance/TabletOS-Shell_0.6.22_all.deb'
+    ota.validate_deb(package,'0.6.22',True)
     kids=folder/'performance/tabletos-kids_2.0.0_all.deb'
     ota.validate_kids_deb(kids)
     import hashlib
     assert ota.checksum((folder/'performance/SHA256SUMS').read_bytes(),kids.name)==hashlib.sha256(kids.read_bytes()).hexdigest()
-    try: ota.validate_deb(package,'0.6.21',False)
+    try: ota.validate_deb(package,'0.6.22',False)
     except ValueError: pass
     else: raise AssertionError('Performance payload accepted as classic')
     with tempfile.TemporaryDirectory() as d:
@@ -126,7 +126,7 @@ def test_packages(folder):
     assert live.read_text()==generator.render_live((ROOT/'common/system/install-localsend.py').read_text())
     import hashlib
     assert ota.checksum((folder/'performance/SHA256SUMS').read_bytes(),live.name)==hashlib.sha256(live.read_bytes()).hexdigest()
-    print('PASS: real Performance 0.6.21 DEB, unchanged exact payload profile; standalone LocalSend installer verified')
+    print('PASS: real Performance 0.6.22 DEB, unchanged exact payload profile; standalone LocalSend installer verified')
 
 
 if __name__ == '__main__':

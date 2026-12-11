@@ -111,7 +111,11 @@ class AuroraMenu(unittest.TestCase):
         self.assertEqual(M.updater_overlay(self.updater),self.updater)
         with self.assertRaises(ValueError):M.launcher_overlay('missing anchors')
         with self.assertRaises(ValueError):M.updater_overlay('def main():\n    pass\n')
-        term=M.terminal_overlay(self.terminal);self.assertIn('|kids-install)',term)
+        term=M.terminal_overlay(self.terminal)
+        import re
+        arms=re.findall(r'(?m)^\s*([a-z0-9|-]+)\)\s+sudo /usr/bin/tabletos-update',term)
+        self.assertEqual(len(arms),1)
+        self.assertEqual(arms[0].split('|').count('kids-install'),1)
         self.assertEqual(M.terminal_overlay(term),term)
         with tempfile.TemporaryDirectory() as td:
             p=Path(td)/'terminal';p.write_text(term);subprocess.run(['sh','-n',str(p)],check=True)
