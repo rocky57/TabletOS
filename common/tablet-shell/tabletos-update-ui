@@ -64,12 +64,15 @@ def window():
     debian.connect('clicked',lambda _:terminal('debian'));boot.connect('clicked',lambda _:terminal('boot-status'))
     for b,action in ((audio,'audio'),(wifi,'wifi-repair'),(wifi_log,'wifi-status'),(tube,'tube-deps'),(gestures,'gesture-deps'),(brave,'brave-install'),(wifi_driver,'wifi-driver'),(expand,'sd-expand'),(cache,'cache-clean')):
         b.connect('clicked',lambda _,a=action:terminal(a))
-    splash=Gtk.Button(label="TabletOS Aurora: ekran startowy")
+    splash=Gtk.Button(label="TabletOS Aurora: ekran startowy / synchronizacja EFI")
     splash.set_size_request(-1,56); body.pack_start(splash,False,False,0)
     splash.connect("clicked",lambda _:terminal("splash-install"))
     vscode=Gtk.Button(label="VS Code: instalacja / tryb awaryjny")
     vscode.set_size_request(-1,56); body.pack_start(vscode,False,False,0)
     vscode.connect("clicked",lambda _:terminal("vscode-install"))
+    kids=Gtk.Button(label='Mali Odkrywcy 2.0: instalacja / aktualizacja')
+    kids.set_size_request(-1,56); body.pack_start(kids,False,False,0)
+    kids.connect('clicked',lambda _:terminal('kids-install'))
     scroll=Gtk.ScrolledWindow();scroll.add(body);w.add(scroll);w.show_all();return w
 
 if __name__=='__main__':

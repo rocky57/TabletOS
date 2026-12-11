@@ -24,6 +24,7 @@ jobs:
           git diff --exit-code -- common/kids/index.html
           python3 -c 'import re,pathlib; s=pathlib.Path("common/kids/index.html").read_text(); pathlib.Path("/tmp/kids.js").write_text(re.search(r"<script>(.*?)</script>",s,re.S)[1])'
           node --check /tmp/kids.js
+          node common/kids/test-v2.js
           sh -n common/kids/tabletos-kids
           bash -n common/kids/build.sh
       - name: Build Debian package
@@ -31,7 +32,7 @@ jobs:
           bash common/kids/build.sh "$RUNNER_TEMP/kids"
           cd "$RUNNER_TEMP/kids"
           sha256sum -c SHA256SUMS
-          dpkg-deb -c tabletos-kids_0.1.0_all.deb
+          dpkg-deb -c tabletos-kids_2.0.0_all.deb
       - uses: actions/upload-artifact@v4
         with:
           name: TabletOS-Kids-DEB

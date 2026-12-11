@@ -46,7 +46,9 @@ class Actions(unittest.TestCase):
 
     def test_stable_and_anchor_guards(self):
         s=L.render_updater(BASE,HELPER);t=L.render_terminal(TERM)
-        self.assertNotIn('kids-install',choices(s))
+        self.assertEqual(choices(s).count('kids-install'),1)
+        self.assertEqual(terminal_choices(t).count('kids-install'),1)
+        self.assertIn("KIDS_TAG='ota-performance-v0.6.21'",s)
         for a in ('localsend-install','splash-install','vscode-install'):
             self.assertEqual(choices(s).count(a),1);self.assertEqual(terminal_choices(t).count(a),1)
         for mod in (L,M):

@@ -11,7 +11,7 @@ import tempfile
 
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
-VERSION='0.7.8'
+VERSION='0.7.9'
 PERF='devices/lenovo-miix-300-10iby/performance'
 
 def load(name,path):
@@ -55,7 +55,7 @@ def prepare(out):
         # Kids is a separate package (never broaden the shell allowlist).
         kidsdir=stage/'kids-deb';kidsdir.mkdir()
         subprocess.run(['bash',str(ROOT/'common/kids/build.sh'),str(kidsdir)],check=True)
-        kids=kidsdir/'tabletos-kids_0.1.0_all.deb'
+        kids=kidsdir/'tabletos-kids_2.0.0_all.deb'
         api['validate_kids_deb'](kids)
         dest=out/kids.name;shutil.copy2(kids,dest)
         with (out/'SHA256SUMS').open('a') as f:

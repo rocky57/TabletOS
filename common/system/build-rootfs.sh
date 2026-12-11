@@ -69,7 +69,7 @@ shell_version=$(cat "$repo/common/tablet-shell/VERSION")
 run dpkg -i "/var/tmp/tabletos-build/TabletOS-Shell_${shell_version}_all.deb"
 # TABLETOS_KIDS_010
 bash "$repo/common/kids/build.sh" "$root/var/tmp/tabletos-build/kids"
-run dpkg -i "/var/tmp/tabletos-build/kids/tabletos-kids_0.1.0_all.deb"
+run dpkg -i "/var/tmp/tabletos-build/kids/tabletos-kids_2.0.0_all.deb"
 run test -x /usr/bin/tabletos-kids
 
 rm -rf "$root/var/tmp/tabletos-build"

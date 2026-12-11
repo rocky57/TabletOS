@@ -93,7 +93,7 @@ class LocalSendOTA(unittest.TestCase):
         self.assertIn("elif args.action == 'localsend-install': localsend_install()",updater)
         self.assertIn("(localsend,'localsend-install')",ui)
         self.assertIn('brave,localsend):',ui)
-        self.assertIn('cache-clean|localsend-install)',terminal)
+        self.assertIn('|localsend-install)',terminal)
         subprocess.run(['sh','-n'],input=terminal,text=True,check=True)
         for arch in ('amd64','arm64'):self.assertIn(L.asset(arch)[2],updater)
         # Rendering twice must stop, rather than duplicate the privileged action.
@@ -102,10 +102,10 @@ class LocalSendOTA(unittest.TestCase):
     def test_ota_version_and_release_gates(self):
         build=(ROOT/'tools/build-aurora-ota.py').read_text()
         flow=(ROOT/'.github/workflows/build-ota.yml').read_text()
-        self.assertIn("PERFORMANCE = '0.6.20'",build)
+        self.assertIn("PERFORMANCE = '0.6.21'",build)
         self.assertIn('localsend.prepare(stage)',build)
         self.assertIn('Install-LocalSend-TabletOS.py',build)
-        self.assertIn('publish performance 0.6.20 ota-performance-v0.6.20',flow)
+        self.assertIn('publish performance 0.6.21 ota-performance-v0.6.21',flow)
         self.assertIn("- 'common/system/install-localsend.py'",flow)
         self.assertLess(flow.index('tests/test-localsend-ota.py\n'),flow.index('gh release create'))
         self.assertIn('--draft --prerelease --latest=false',flow)

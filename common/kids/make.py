@@ -34,6 +34,7 @@ rows=[
 (9,'Pismo na glinie','Dawni ludzie zapisywali wiadomości na glinie.','W Mezopotamii odciskano znaki rylcem na tabliczkach.','Pismo klinowe służyło m.in. do zapisów gospodarczych, prawa i literatury.','Wczesne zapisy ewoluowały od znaków rachunkowych ku systemom logograficznym i sylabicznym.','Na czym zapisywano pismo klinowe?','Gliniane tabliczki|Telefon|Folia',0),
 (9,'Piramidy w Egipcie','Dawni Egipcjanie zbudowali ogromne piramidy.','Wiele piramid powstało jako grobowce władców.','Wielką Piramidę w Gizie zbudowano dla faraona Chufu.','Piramidy świadczą o organizacji pracy i zasobów; szczegóły metod budowy pozostają przedmiotem badań.','Dla kogo zbudowano Wielką Piramidę?','Astronauty|Faraona Chufu|Cesarza Rzymu',1),
 (9,'Kamień z Rosetty','Na dawnym kamieniu zapisano wiadomość na trzy sposoby.','Kamień z Rosetty pomógł odczytać egipskie hieroglify.','Dekret zapisano hieroglifami, pismem demotycznym i po grecku.','Znany język grecki i imiona królewskie pomogły Champollionowi rozpoznać fonetyczne wartości znaków.','Jakie pismo pomógł odczytać?','Kod binarny|Morse’a|Hieroglify',2)]
+rows += json.loads((root/'extra-facts.json').read_text())
 facts=[dict(id=i,cat=r[0],title=r[1],levels=r[2:6],question=r[6],answers=r[7].split('|'),correct=r[8]) for i,r in enumerate(rows)]
-assert len(facts)==30 and all(len(f['levels'])==4 and len(f['answers'])==3 and 0<=f['correct']<=2 for f in facts)
+assert len(facts)==50 and all(len(f['levels'])==4 and len(f['answers'])==3 and 0<=f['correct']<=2 for f in facts)
 html=(root/'template.html').read_text(); (root/'index.html').write_text(html.replace('__DATA__',json.dumps({'categories':categories,'facts':facts},ensure_ascii=False)))

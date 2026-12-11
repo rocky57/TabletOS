@@ -11,7 +11,7 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PERF = pathlib.Path('devices/lenovo-miix-300-10iby/performance')
 BRIDGE = '0.6.7'
-PERFORMANCE = '0.6.20'
+PERFORMANCE = '0.6.21'
 # AURORA_0615_PACKAGE
 # AURORA_0614_PACKAGE
 # AURORA_0613_PACKAGE
@@ -67,6 +67,16 @@ def build(out):
             # Add the action to the existing OTA payload files, not a new DEB path.
             live = localsend.prepare(stage)
             subprocess.run(['bash', str(shell/'build.sh'), str(out/folder), profile], check=True)
+            # Keep Kids separate: existing TabletOS-Shell payload allowlist is unchanged.
+            kids_dir=stage/'kids-deb';kids_dir.mkdir()
+            subprocess.run(['bash',str(ROOT/'common/kids/build.sh'),str(kids_dir)],check=True)
+            kids=kids_dir/'tabletos-kids_2.0.0_all.deb'
+            import runpy
+            api=runpy.run_path(str(shell/'tabletos-update'),run_name='stable_ota_validation')
+            api['validate_kids_deb'](kids)
+            shutil.copyfile(kids,out/folder/kids.name)
+            with (out/folder/'SHA256SUMS').open('a') as f:
+                f.write(hashlib.sha256(kids.read_bytes()).hexdigest()+'  '+kids.name+'\n')
             standalone=out/folder/'Install-LocalSend-TabletOS.py'
             standalone.write_text(live)
             with (out/folder/'SHA256SUMS').open('a') as f:

@@ -118,8 +118,8 @@ class AuroraMenu(unittest.TestCase):
 
     def test_package_contract(self):
         api=self.api
-        self.assertEqual(api['KIDS_TAG'],'ota-forky-v0.7.6')
-        self.assertEqual(api['KIDS_NAME'],'tabletos-kids_0.1.0_all.deb')
+        self.assertEqual(api['KIDS_TAG'],'ota-forky-v0.7.9')
+        self.assertEqual(api['KIDS_NAME'],'tabletos-kids_2.0.0_all.deb')
         self.assertEqual(len(api['KIDS_PATHS']),4)
         self.assertFalse(api['KIDS_PATHS'] & (api['ALLOWED']|api['FORKY_EXTRA']))
         self.assertIn("elif args.action == 'wifi-driver'",self.updater)
@@ -143,7 +143,7 @@ class AuroraMenu(unittest.TestCase):
                 'validate_kids_deb':lambda p:self.fail('Must not validate corrupt data'),'command':lambda a:self.fail('Must not install')}
             f=functions(self.updater,{'kids_install'},ns)['kids_install']
             with self.assertRaisesRegex(ValueError,'SHA256'):f()
-            self.assertEqual(len(calls),2);self.assertTrue(all('ota-forky-v0.7.6/' in c for c in calls))
+            self.assertEqual(len(calls),2);self.assertTrue(all('ota-forky-v0.7.9/' in c for c in calls))
             self.assertEqual(list(Path(td).iterdir()),[])
 
     @unittest.skipUnless(Path('/usr/bin/dpkg-deb').is_file(),'Linux dpkg-deb test; runs in CI')
@@ -153,7 +153,7 @@ class AuroraMenu(unittest.TestCase):
             root=Path(td);stage=root/'pkg';control=stage/'DEBIAN';control.mkdir(parents=True)
             for path in api['KIDS_PATHS']:
                 p=stage/path;p.parent.mkdir(parents=True,exist_ok=True);p.write_text('fixture\n');p.chmod(0o755 if path=='usr/bin/tabletos-kids' else 0o644)
-            def build(package='tabletos-kids',version='0.1.0',depends='chromium',extra=False,script=False):
+            def build(package='tabletos-kids',version='2.0.0',depends='chromium',extra=False,script=False):
                 (control/'control').write_text(f'Package: {package}\nVersion: {version}\nArchitecture: all\nDepends: {depends}\nMaintainer: Test <test@example.org>\nDescription: test\n')
                 p=stage/'usr/bin/unexpected';s=control/'postinst'
                 for f,flag in ((p,extra),(s,script)):

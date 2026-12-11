@@ -3,8 +3,8 @@
 Kids remains an independent DEB, preserving the existing shell OTA allowlist.
 """
 MARK = '# TABLETOS_FORKY_AURORA_MENU_076'
-KIDS_TAG = 'ota-forky-v0.7.6'
-KIDS_NAME = 'tabletos-kids_0.1.0_all.deb'
+KIDS_TAG = 'ota-forky-v0.7.9'
+KIDS_NAME = 'tabletos-kids_2.0.0_all.deb'
 
 
 def once(text, old, new):
@@ -46,8 +46,8 @@ def modern_kids_ready():
 
 
 def modern_aurora_entries(kids_ready):
-    kids = ('kids', 'Mali Odkrywcy', 'Edukacja i quizy offline', 'applications-education') if kids_ready else (
-        'kids-install', 'Mali Odkrywcy', 'Pobierz i zainstaluj aplikacje edukacyjna (jednorazowo)', 'system-software-install')
+    kids = ('kids', 'Mali Odkrywcy', 'Gry, odkrycia i quizy offline', 'applications-education') if kids_ready else (
+        'kids-install', 'Mali Odkrywcy', 'Pobierz i zainstaluj aplikacje edukacyjna 2.0', 'system-software-install')
     return (kids,
             ('tube', 'AuroraTube', 'Ogladaj filmy', 'video-x-generic'),
             ('performance', 'Centrum wydajnosci', 'Procesor, pamiec i sterowniki', 'utilities-system-monitor'),
@@ -135,9 +135,9 @@ def launcher_overlay(text):
 
 
 INSTALLER = '''# TABLETOS_FORKY_AURORA_MENU_076
-KIDS_TAG='ota-forky-v0.7.6'
-KIDS_VERSION='0.1.0'
-KIDS_NAME='tabletos-kids_0.1.0_all.deb'
+KIDS_TAG='ota-forky-v0.7.9'
+KIDS_VERSION='2.0.0'
+KIDS_NAME='tabletos-kids_2.0.0_all.deb'
 KIDS_MAX=4*1024*1024
 KIDS_PATHS={'usr/share/tabletos-kids/index.html','usr/bin/tabletos-kids',
             'usr/share/applications/tabletos-kids.desktop','usr/share/icons/hicolor/scalable/apps/tabletos-kids.svg'}
@@ -163,9 +163,9 @@ def kids_installed_version():
 def kids_install():
     if not performance_image():raise RuntimeError('Wymagany TabletOS Experimental / Forky.')
     current=kids_installed_version()
-    if current and Path('/usr/bin/tabletos-kids').is_file() and Path('/usr/share/tabletos-kids/index.html').is_file():
-        print('Mali Odkrywcy sa juz zainstalowani. Otworz ponownie menu Aurora.');return
-    if current and current!=KIDS_VERSION:raise RuntimeError('Inna wersja Kids; nie nadpisujemy.')
+    if current==KIDS_VERSION and Path('/usr/bin/tabletos-kids').is_file() and Path('/usr/share/tabletos-kids/index.html').is_file():
+        print('Mali Odkrywcy 2.0 sa juz zainstalowani. Otworz aplikacje.');return
+    if current not in (None,'0.1.0',KIDS_VERSION):raise RuntimeError('Inna wersja Kids; nie nadpisujemy ani nie cofamy.')
     dpkg_ready()
     print('Pobieranie Mali Odkrywcy '+KIDS_VERSION+' z wydania '+KIDS_TAG,flush=True)
     with tempfile.TemporaryDirectory(prefix='tabletos-kids-',dir=STAGING_DIR) as tmp:
@@ -176,7 +176,7 @@ def kids_install():
         if not size or digest!=expected:raise ValueError('Niezgodny SHA256 pakietu Kids')
         validate_kids_deb(package)
         package.chmod(0o644);Path(tmp).chmod(0o755)
-        args=['--no-install-recommends']+(['--reinstall'] if current else [])+['install',str(package)]
+        args=['--no-install-recommends']+(['--reinstall'] if current==KIDS_VERSION else [])+['install',str(package)]
         allowed={'tabletos-kids':KIDS_VERSION,'tabletos-kids:all':KIDS_VERSION}
         plan=apt_simulate(args);verify_plan(plan,allowed,allow_new=True)
         print(plan,flush=True)
@@ -196,6 +196,13 @@ def updater_overlay(text):
         if 'def validate_kids_deb(' not in text:raise ValueError('Partial Kids installer')
         compile(text,'forky-kids-updater','exec');return text
     if "PERFORMANCE_TAG = 'ota-forky-v'" not in text:raise ValueError('Not a Forky updater')
+    # The common updater now has the exact same independent Kids installer.
+    # Only re-target the release and identity guard; do not append another action.
+    if '# TABLETOS_KIDS_V2_STABLE' in text:
+        text=once(text,'# TABLETOS_KIDS_V2_STABLE',MARK)
+        text=once(text,"KIDS_TAG='ota-performance-v0.6.21'","KIDS_TAG='ota-forky-v0.7.9'")
+        text=once(text,'Wymagany TabletOS Miix Performance / Trixie.','Wymagany TabletOS Experimental / Forky.')
+        compile(text,'forky-kids-updater','exec');return text
     text=once(text,'def main():\n',INSTALLER+'def main():\n')
     text=append_action(text,'kids-install')
     text=once(text,"        if args.action == 'wifi-driver': wifi_driver_apply()", "        if args.action == 'kids-install': kids_install()\n        elif args.action == 'wifi-driver': wifi_driver_apply()")

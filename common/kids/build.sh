@@ -10,14 +10,14 @@ install -Dm644 "$here/tabletos-kids.svg" "$stage/usr/share/icons/hicolor/scalabl
 mkdir -p "$stage/DEBIAN"; chmod 755 "$stage"
 cat > "$stage/DEBIAN/control" <<'CONTROL'
 Package: tabletos-kids
-Version: 0.1.0
+Version: 2.0.0
 Architecture: all
 Maintainer: TabletOS Project <tabletos@localhost>
 Depends: chromium
 Recommends: espeak-ng
 Section: education
 Priority: optional
-Description: Mali Odkrywcy - offline educational touch application
+Description: Mali Odkrywcy - offline educational games, quizzes and parent-approved packs
 CONTROL
-dpkg-deb --root-owner-group --build "$stage" "$out/tabletos-kids_0.1.0_all.deb"
-(cd "$out"; sha256sum tabletos-kids_0.1.0_all.deb > SHA256SUMS)
+dpkg-deb --root-owner-group --build "$stage" "$out/tabletos-kids_2.0.0_all.deb"
+(cd "$out"; sha256sum tabletos-kids_2.0.0_all.deb > SHA256SUMS)

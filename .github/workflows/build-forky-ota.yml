@@ -7,7 +7,10 @@ on:
       - 'tools/forky/**'
       - 'tools/localsend-ota.py'
       - 'common/tablet-shell/**'
+      - 'common/kids/**'
       - 'tests/test-ota-actions.py'
+      - 'tests/test-splash-boot.py'
+      - 'tests/test-kids-v2-ota.py'
       - '.github/workflows/build-forky-ota.yml'
   workflow_dispatch:
 permissions:
@@ -30,6 +33,8 @@ jobs:
       - name: Test channel, bootstrap overlay and existing image contracts
         run: |
           python3 tests/test-ota-actions.py
+          python3 tests/test-splash-boot.py
+          python3 tests/test-kids-v2-ota.py
           python3 tools/forky/test-forky.py
           python3 tools/forky-ota/test-ota.py
           python3 tools/forky-ota/test-browser-input.py
@@ -40,6 +45,7 @@ jobs:
           git diff --exit-code -- common/kids/index.html
           python3 -c 'import re,pathlib; s=pathlib.Path("common/kids/index.html").read_text(); pathlib.Path("/tmp/kids.js").write_text(re.search(r"<script>(.*?)</script>",s,re.S)[1])'
           node --check /tmp/kids.js
+          node common/kids/test-v2.js
           sh -n common/kids/tabletos-kids
           bash -n common/kids/build.sh
       - name: Build and verify actual Forky DEB
@@ -92,5 +98,5 @@ jobs:
             echo 'Identical version already published'; exit 0
           fi
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "TabletOS Forky OTA $version" --notes 'Experimental only: Miix image 0.7.0 or 0.7.1, Debian Forky. Updates shell, diagnostics and selected configuration. No kernel, EFI, partition or password changes. SHA256 integrity checks, not independent signatures. Restart after installation.'
-          gh release upload "$tag" "ota/TabletOS-Shell_${version}_all.deb" ota/tabletos-kids_0.1.0_all.deb ota/SHA256SUMS --repo "$GITHUB_REPOSITORY"
+          gh release upload "$tag" "ota/TabletOS-Shell_${version}_all.deb" ota/tabletos-kids_2.0.0_all.deb ota/SHA256SUMS --repo "$GITHUB_REPOSITORY"
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
