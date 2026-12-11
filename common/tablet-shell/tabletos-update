@@ -287,6 +287,44 @@ def dpkg_ready():
         raise RuntimeError('Za malo wolnego miejsca na rootfs (min. 512 MiB).')
 
 
+# AURORA_SPLASH_OTA_V1
+def splash_install():
+    # Explicit, separate operation: existing OTA validators reject new paths/hooks.
+    if not Path('/usr/sbin/update-initramfs').is_file():
+        raise RuntimeError('Brak initramfs-tools; nie zmieniono rozruchu.')
+    confirm('Zainstalowac Plymouth i motyw Aurora? Bez zmian EFI, GRUB i kernela. Wymaga wolnego miejsca w /boot.')
+    if os.statvfs('/boot').f_bavail * os.statvfs('/boot').f_frsize < 128*1024*1024:
+        raise RuntimeError('Za malo miejsca w /boot (128 MiB).')
+    args=['--no-install-recommends','install','plymouth','plymouth-themes']
+    plan=apt_simulate(args)
+    # Reject removals and upgrades of installed packages; only new dependencies.
+    for line in plan.splitlines():
+        if line.startswith(('Remv ','Purg ')) or (line.startswith('Inst ') and '[' in line.split(' (',1)[0]):
+            raise RuntimeError('Plymouth: plan zmienia istniejace pakiety.')
+    print(plan,flush=True)
+    confirm('Zatwierdz powyzszy plan APT?')
+    if apt_simulate(args)!=plan: raise RuntimeError('Plan APT zmienil sie.')
+    command(['/usr/bin/apt-get','--no-remove','-y',*args])
+    theme=Path('/usr/share/plymouth/themes/tabletos-aurora')
+    theme.mkdir(parents=True,exist_ok=True)
+    (theme/'tabletos-aurora.plymouth').write_text('[Plymouth Theme]\nName=TabletOS Aurora\nDescription=TabletOS boot\nModuleName=script\n[script]\nImageDir=/usr/share/plymouth/themes/tabletos-aurora\nScriptFile=/usr/share/plymouth/themes/tabletos-aurora/tabletos-aurora.script\n')
+    (theme/'tabletos-aurora.script').write_text('''Window.SetBackgroundTopColor(0.02,0.06,0.13);
+Window.SetBackgroundBottomColor(0.01,0.02,0.05);
+logo = Image.Text("TabletOS AURORA",0.65,0.85,1);
+label = Sprite(logo);
+label.SetPosition(Window.GetWidth()/2-logo.GetWidth()/2,Window.GetHeight()/2-logo.GetHeight()/2,10);
+fun progress(duration, fraction) {
+  status = Image.Text("Starting system ... " + Math.Int(fraction*100) + "%",0.7,0.8,0.9);
+  indicator.SetImage(status);
+  indicator.SetPosition(Window.GetWidth()/2-status.GetWidth()/2,Window.GetHeight()/2+45,10);
+}
+indicator = Sprite();
+Plymouth.SetBootProgressFunction(progress);
+''')
+    command(['/usr/sbin/plymouth-set-default-theme','-R','tabletos-aurora'])
+    print('Motyw gotowy. Plymouth wymaga parametru splash w aktywnym wpisie bootloadera. EFI nie zmieniono.',flush=True)
+
+
 def apply_update():
     installed = local_version(); item = latest(installed)
     if not item:
@@ -787,7 +825,7 @@ def wifi_status():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['check', 'apply', 'debian', 'boot-status', 'audio', 'tube-deps', 'wifi-repair', 'wifi-status', 'gesture-deps', 'brave-install', 'wifi-driver', 'sd-expand', 'sd-expand-auto', 'cache-clean'])
+    parser.add_argument('action', choices=['check', 'apply', 'debian', 'boot-status', 'audio', 'tube-deps', 'wifi-repair', 'wifi-status', 'gesture-deps', 'brave-install', 'wifi-driver', 'sd-expand', 'sd-expand-auto', 'splash-install', 'cache-clean'])
     args = parser.parse_args()
     check_os()
     if args.action == 'check':
@@ -807,6 +845,7 @@ def main():
         if args.action == 'wifi-driver': wifi_driver_apply()
         elif args.action == 'sd-expand': sd_expand()
         elif args.action == 'sd-expand-auto': sd_expand(auto=True)
+        elif args.action == 'splash-install': splash_install()
         elif args.action == 'cache-clean':
             if not clean_apt_cache():raise RuntimeError('Nie wyczyszczono cache APT.')
         elif args.action == 'brave-install': brave_install()
