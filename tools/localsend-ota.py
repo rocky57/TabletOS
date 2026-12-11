@@ -133,6 +133,32 @@ def once(source,old,new):
     return source.replace(old,new,1)
 
 
+def append_action(source, action):
+    """Append one literal argparse action without depending on other overlays."""
+    import ast
+    import re
+    matches=list(re.finditer(r"(?m)^([ \t]*parser\.add_argument\('action', choices=)(\[[^\n]*\])(\))$",source))
+    if len(matches)!=1:raise ValueError('Unexpected argparse action declaration')
+    match=matches[0]; choices=ast.literal_eval(match.group(2))
+    if not isinstance(choices,list) or not all(isinstance(x,str) for x in choices) or len(choices)!=len(set(choices)) or 'cache-clean' not in choices:
+        raise ValueError('Unexpected action choices')
+    if action in choices:raise ValueError('Duplicate action: '+action)
+    pos=match.end(2)-1
+    return source[:pos]+', '+repr(action)+source[pos:]
+
+
+def append_terminal_action(source, action):
+    """Extend the existing privileged action branch, never another case arm."""
+    import re
+    matches=list(re.finditer(r'(?m)^([ \t]*)([a-z0-9|-]+)\)([ \t]+sudo /usr/bin/tabletos-update "\$1"; result=\$\?;;)$',source))
+    if len(matches)!=1:raise ValueError('Unexpected terminal sudo action branch')
+    match=matches[0];choices=match.group(2).split('|')
+    if 'cache-clean' not in choices or len(choices)!=len(set(choices)) or action in choices:
+        raise ValueError('Unexpected terminal action list')
+    pos=match.end(2)
+    return source[:pos]+'|'+action+source[pos:]
+
+
 def shared_code(helper):
     anchor='\ndef install(root, arch):\n'
     if helper.count(anchor)!=1:
@@ -157,7 +183,7 @@ def render_updater(source,helper):
     # Nested scope protects the existing OTA VERSION, ENV and network helpers.
     block=MARK+'\ndef localsend_install():\n'+textwrap.indent(shared_code(helper),'    ')+'\n    live_install(confirm)\n\n\n'
     s=once(source,'def main():\n',block+'def main():\n')
-    s=once(s,"'cache-clean'])","'cache-clean', 'localsend-install'])")
+    s=append_action(s,'localsend-install')
     s=once(s,"        elif args.action == 'cache-clean':", "        elif args.action == 'localsend-install': localsend_install()\n        elif args.action == 'cache-clean':")
     compile(s,'tabletos-update','exec')
     return s
@@ -172,7 +198,7 @@ def render_ui(source):
 
 
 def render_terminal(source):
-    return once(source,'|sd-expand|cache-clean)', '|sd-expand|cache-clean|localsend-install)')
+    return append_terminal_action(source,'localsend-install')
 
 
 def prepare(stage):

@@ -67,6 +67,9 @@ def window():
     splash=Gtk.Button(label="TabletOS Aurora: ekran startowy")
     splash.set_size_request(-1,56); body.pack_start(splash,False,False,0)
     splash.connect("clicked",lambda _:terminal("splash-install"))
+    vscode=Gtk.Button(label="VS Code: instalacja / tryb awaryjny")
+    vscode.set_size_request(-1,56); body.pack_start(vscode,False,False,0)
+    vscode.connect("clicked",lambda _:terminal("vscode-install"))
     scroll=Gtk.ScrolledWindow();scroll.add(body);w.add(scroll);w.show_all();return w
 
 if __name__=='__main__':

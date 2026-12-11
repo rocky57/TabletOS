@@ -13,6 +13,32 @@ def once(text, old, new):
     return text.replace(old, new, 1)
 
 
+def append_action(source, action):
+    """Append one literal argparse action without depending on other overlays."""
+    import ast
+    import re
+    matches=list(re.finditer(r"(?m)^([ \t]*parser\.add_argument\('action', choices=)(\[[^\n]*\])(\))$",source))
+    if len(matches)!=1:raise ValueError('Unexpected argparse action declaration')
+    match=matches[0]; choices=ast.literal_eval(match.group(2))
+    if not isinstance(choices,list) or not all(isinstance(x,str) for x in choices) or len(choices)!=len(set(choices)) or 'cache-clean' not in choices:
+        raise ValueError('Unexpected action choices')
+    if action in choices:raise ValueError('Duplicate action: '+action)
+    pos=match.end(2)-1
+    return source[:pos]+', '+repr(action)+source[pos:]
+
+
+def append_terminal_action(source, action):
+    """Extend the existing privileged action branch, never another case arm."""
+    import re
+    matches=list(re.finditer(r'(?m)^([ \t]*)([a-z0-9|-]+)\)([ \t]+sudo /usr/bin/tabletos-update "\$1"; result=\$\?;;)$',source))
+    if len(matches)!=1:raise ValueError('Unexpected terminal sudo action branch')
+    match=matches[0];choices=match.group(2).split('|')
+    if 'cache-clean' not in choices or len(choices)!=len(set(choices)) or action in choices:
+        raise ValueError('Unexpected terminal action list')
+    pos=match.end(2)
+    return source[:pos]+'|'+action+source[pos:]
+
+
 MENU = '''# TABLETOS_FORKY_AURORA_MENU_076
 
 def modern_kids_ready():
@@ -171,11 +197,11 @@ def updater_overlay(text):
         compile(text,'forky-kids-updater','exec');return text
     if "PERFORMANCE_TAG = 'ota-forky-v'" not in text:raise ValueError('Not a Forky updater')
     text=once(text,'def main():\n',INSTALLER+'def main():\n')
-    text=once(text,"'sd-expand-auto', 'cache-clean'])","'sd-expand-auto', 'cache-clean', 'kids-install'])")
+    text=append_action(text,'kids-install')
     text=once(text,"        if args.action == 'wifi-driver': wifi_driver_apply()", "        if args.action == 'kids-install': kids_install()\n        elif args.action == 'wifi-driver': wifi_driver_apply()")
     compile(text,'forky-kids-updater','exec');return text
 
 
 def terminal_overlay(text):
-    if '|kids-install)' in text:return text
-    return once(text,'|sd-expand|cache-clean)', '|sd-expand|cache-clean|kids-install)')
+    if '|kids-install)' in text or '|kids-install|' in text:return text
+    return append_terminal_action(text,'kids-install')

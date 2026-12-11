@@ -823,9 +823,144 @@ def wifi_status():
     print('Przed udostepnieniem sprawdz SSID, MAC i nazwy hostow. Hasla nie sa pobierane.')
 
 
+# TABLETOS_VSCODE_OTA_V1
+VSCODE_ORIGIN='packages.microsoft.com'
+VSCODE_FINGERPRINT='BC528686B50D79E339D3721CEB3E94ADBE1229CF'
+VSCODE_KEY=Path('/usr/share/keyrings/tabletos-vscode.asc')
+VSCODE_SOURCE=Path('/etc/apt/sources.list.d/tabletos-vscode.sources')
+VSCODE_PIN=Path('/etc/apt/preferences.d/tabletos-vscode')
+VSCODE_DESKTOP=Path('/usr/local/share/applications/tabletos-vscode-safe.desktop')
+VSCODE_PIN_DATA=(f'Package: code\nPin: origin "{VSCODE_ORIGIN}"\nPin-Priority: 700\n\nPackage: *\nPin: origin "{VSCODE_ORIGIN}"\nPin-Priority: -1\n').encode()
+VSCODE_DESKTOP_DATA=b'''[Desktop Entry]
+Type=Application
+Name=Visual Studio Code (TabletOS Safe)
+Comment=VS Code without GPU acceleration, using XWayland
+Exec=/usr/bin/code --disable-gpu --ozone-platform=x11 %F
+Icon=visual-studio-code
+Terminal=false
+Categories=Development;IDE;
+StartupNotify=true
+'''
+
+
+def vscode_installed():
+    p=subprocess.run(['/usr/bin/dpkg-query','-W','-f=${db:Status-Status} ${Version}','code'],env=SAFE_ENV,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
+    fields=p.stdout.split()
+    return fields[1] if p.returncode==0 and len(fields)==2 and fields[0]=='installed' else None
+
+
+def vscode_plan(plan):
+    actual=operations(plan)
+    for name,old,target in actual:
+        base=name.split(':',1)[0]
+        if protected(name) or (old is not None and base!='code'):
+            raise RuntimeError('VS Code: niedozwolona zmiana APT: '+name)
+    return actual
+
+
+def vscode_candidate(policy):
+    # Require the actual candidate to come ONLY from the official VS Code repo.
+    # A configured competing source with the same version is rejected.
+    match=re.search(r'(?m)^\s*Candidate:\s*(\S+)\s*$',policy)
+    if not match or match[1]=='(none)':raise RuntimeError('VS Code: brak kandydata APT.')
+    candidate=match[1]
+    if not re.fullmatch(r'[A-Za-z0-9.+:~_-]+',candidate):raise RuntimeError('VS Code: nieprawidlowa wersja APT.')
+    active=False; sources=[]
+    for line in policy.splitlines():
+        head=re.match(r'^\s*(?:\*\*\*\s+)?(\S+)\s+\d+\s*$',line)
+        if head:
+            active=head[1]==candidate
+        elif active:
+            source=re.match(r'^\s+\d+\s+(\S+)',line)
+            if source and source[1]!='/var/lib/dpkg/status':sources.append(source[1])
+    if not sources or any(u.rstrip('/')!='https://packages.microsoft.com/repos/code' for u in sources):
+        raise RuntimeError('VS Code: kandydat nie pochodzi wylacznie z oficjalnego repo Microsoft.')
+    return candidate
+
+
+def vscode_existing_source():
+    # Preserve the source installed by the official .deb. Avoid duplicate
+    # Signed-By entries; administrators can repair disabled/custom sources.
+    files=[Path('/etc/apt/sources.list'),*Path('/etc/apt/sources.list.d').glob('*.list'),*Path('/etc/apt/sources.list.d').glob('*.sources')]
+    for path in files:
+        if not path.is_file():continue
+        lines=[l for l in path.read_text().splitlines() if not l.lstrip().startswith('#')]
+        if any('packages.microsoft.com/repos/code' in l for l in lines):return True
+    return False
+
+
+def vscode_prepare_source(arch):
+    if vscode_existing_source():
+        print('VS Code: zachowuje istniejace repozytorium Microsoft.',flush=True);return
+    source=(f'Types: deb\nURIs: https://{VSCODE_ORIGIN}/repos/code\nSuites: stable\nComponents: main\nArchitectures: {arch}\nSigned-By: {VSCODE_KEY} {VSCODE_FINGERPRINT}\n').encode()
+    # Refuse to overwrite any existing unrelated file. APT itself verifies
+    # release signatures against the pinned fingerprint in Signed-By.
+    have_key=brave_check_file(VSCODE_KEY)
+    have_source=brave_check_file(VSCODE_SOURCE,source)
+    have_pin=brave_check_file(VSCODE_PIN,VSCODE_PIN_DATA)
+    confirm('Dodac oficjalne repozytorium VS Code i ograniczyc je do pakietu code? HTTPS, podpis APT, bez zmian zrodel Debiana.')
+    key=None
+    if not have_key:
+        url=f'https://{VSCODE_ORIGIN}/keys/microsoft.asc'
+        with urllib.request.urlopen(url,timeout=30) as response:
+            final=urllib.parse.urlsplit(response.geturl())
+            if final.scheme!='https' or final.hostname!=VSCODE_ORIGIN:raise RuntimeError('VS Code: nieoczekiwane przekierowanie klucza.')
+            key=response.read(65537)
+        if not 128<=len(key)<=65536 or not key.startswith(b'-----BEGIN PGP PUBLIC KEY BLOCK-----'):
+            raise RuntimeError('VS Code: nieprawidlowy klucz APT.')
+    if key is not None:brave_new_file(VSCODE_KEY,key)
+    if not have_pin:brave_new_file(VSCODE_PIN,VSCODE_PIN_DATA)
+    if not have_source:brave_new_file(VSCODE_SOURCE,source)
+
+
+def vscode_safe_launcher():
+    # Install only after explicit user action; no changes to vendor desktop,
+    # GPU settings, existing VS Code preferences or Electron sandbox.
+    VSCODE_DESKTOP.parent.mkdir(parents=True,exist_ok=True)
+    if not brave_check_file(VSCODE_DESKTOP,VSCODE_DESKTOP_DATA):
+        brave_new_file(VSCODE_DESKTOP,VSCODE_DESKTOP_DATA)
+    print('Otworz Visual Studio Code (TabletOS Safe) w menu aplikacji. Zwykly VS Code pozostaje dostepny.',flush=True)
+
+
+def vscode_install():
+    if not performance_image():raise RuntimeError('Wymagany Miix Performance / Forky.')
+    dpkg_ready()
+    arch=command(['/usr/bin/dpkg','--print-architecture'],True).strip()
+    if arch not in ('amd64','arm64','armhf'):raise RuntimeError('VS Code: nieobslugiwana architektura '+arch)
+    current=vscode_installed()
+    if current and os.access('/usr/bin/code',os.X_OK):
+        print('VS Code '+current+' jest juz zainstalowany. Nie aktualizuje ani nie reinstaluje.',flush=True)
+        confirm('Dodac osobny profil uruchamiania awaryjnego VS Code (XWayland, bez GPU)?')
+        vscode_safe_launcher();return
+    space=os.statvfs('/')
+    if space.f_bavail*space.f_frsize<1024**3:raise RuntimeError('VS Code: wymagane co najmniej 1 GiB wolnego miejsca.')
+    vscode_prepare_source(arch)
+    command(['/usr/bin/apt-get','-o','APT::Update::Error-Mode=any','update'])
+    candidate=vscode_candidate(command(['/usr/bin/apt-cache','policy','code'],True))
+    args=['--no-install-recommends']+(['--reinstall'] if current else [])+['install','code='+candidate]
+    plan=apt_simulate(args);actual=vscode_plan(plan)
+    if not any(n.split(':',1)[0]=='code' and v==candidate for n,_,v in actual):
+        raise RuntimeError('VS Code: brak oczekiwanej instalacji w planie APT.')
+    print(plan,flush=True)
+    confirm('Zainstalowac powyzszy pakiet i nowe zaleznosci? Bez usuwania pakietow i bez aktualizacji systemu. Dodany zostanie tez osobny profil Safe.')
+    if vscode_candidate(command(['/usr/bin/apt-cache','policy','code'],True))!=candidate or vscode_plan(apt_simulate(args))!=actual:
+        raise RuntimeError('VS Code: zmienil sie plan APT.')
+    # Microsoft package can prompt to configure a source; it is already
+    # configured above. Do not let the package add a duplicate source.
+    env=dict(SAFE_ENV,DEBIAN_FRONTEND='noninteractive')
+    subprocess.run(['/usr/bin/debconf-set-selections'],input='code code/add-microsoft-repo boolean false\n',text=True,check=True,env=env)
+    subprocess.run(['/usr/bin/apt-get','--no-remove','-y',*args],check=True,env=env)
+    if vscode_installed()!=candidate or not os.access('/usr/bin/code',os.X_OK):
+        raise RuntimeError('VS Code: nie potwierdzono poprawnej instalacji.')
+    command(['/usr/bin/apt-get','check'])
+    clean_apt_cache()
+    vscode_safe_launcher()
+    print('PASS: VS Code '+candidate+'; bez restartu i bez zmian kernela.',flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['check', 'apply', 'debian', 'boot-status', 'audio', 'tube-deps', 'wifi-repair', 'wifi-status', 'gesture-deps', 'brave-install', 'wifi-driver', 'sd-expand', 'sd-expand-auto', 'splash-install', 'cache-clean'])
+    parser.add_argument('action', choices=['check', 'apply', 'debian', 'boot-status', 'audio', 'tube-deps', 'wifi-repair', 'wifi-status', 'gesture-deps', 'brave-install', 'wifi-driver', 'sd-expand', 'sd-expand-auto', 'splash-install', 'vscode-install', 'cache-clean'])
     args = parser.parse_args()
     check_os()
     if args.action == 'check':
@@ -846,6 +981,7 @@ def main():
         elif args.action == 'sd-expand': sd_expand()
         elif args.action == 'sd-expand-auto': sd_expand(auto=True)
         elif args.action == 'splash-install': splash_install()
+        elif args.action == 'vscode-install': vscode_install()
         elif args.action == 'cache-clean':
             if not clean_apt_cache():raise RuntimeError('Nie wyczyszczono cache APT.')
         elif args.action == 'brave-install': brave_install()

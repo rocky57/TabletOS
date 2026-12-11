@@ -70,9 +70,9 @@ class Migration(unittest.TestCase):
 
 # AURORA_0615_REAL_DEB
 def test_packages(folder):
-    package=folder/'performance/TabletOS-Shell_0.6.19_all.deb'
-    ota.validate_deb(package,'0.6.19',True)
-    try: ota.validate_deb(package,'0.6.19',False)
+    package=folder/'performance/TabletOS-Shell_0.6.20_all.deb'
+    ota.validate_deb(package,'0.6.20',True)
+    try: ota.validate_deb(package,'0.6.20',False)
     except ValueError: pass
     else: raise AssertionError('Performance payload accepted as classic')
     with tempfile.TemporaryDirectory() as d:
@@ -98,6 +98,9 @@ def test_packages(folder):
         assert 'AURORA_0617_LOCALSEND' in (dest/'usr/bin/tabletos-update').read_text()
         assert 'localsend-install' in (dest/'usr/bin/tabletos-update-ui').read_text()
         assert 'localsend-install' in (dest/'usr/bin/tabletos-update-terminal').read_text()
+        for name in ('tabletos-update','tabletos-update-ui','tabletos-update-terminal'):
+            for action in ('splash-install','vscode-install'):
+                assert action in (dest/'usr/bin'/name).read_text(),(name,action)
         for name in ('tabletos-update','tabletos-update-ui'):
             p=dest/'usr/bin'/name;compile(p.read_text(),str(p),'exec')
         assert 'AURORA_0615_WIFI_READBACK' in (dest/'usr/bin/tabletos-hardware-report').read_text()
@@ -119,7 +122,7 @@ def test_packages(folder):
     assert live.read_text()==generator.render_live((ROOT/'common/system/install-localsend.py').read_text())
     import hashlib
     assert ota.checksum((folder/'performance/SHA256SUMS').read_bytes(),live.name)==hashlib.sha256(live.read_bytes()).hexdigest()
-    print('PASS: real Performance 0.6.19 DEB, unchanged exact payload profile; standalone LocalSend installer verified')
+    print('PASS: real Performance 0.6.20 DEB, unchanged exact payload profile; standalone LocalSend installer verified')
 
 
 if __name__ == '__main__':

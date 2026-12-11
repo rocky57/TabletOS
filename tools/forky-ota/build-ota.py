@@ -11,7 +11,7 @@ import tempfile
 
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
-VERSION='0.7.7'
+VERSION='0.7.8'
 PERF='devices/lenovo-miix-300-10iby/performance'
 
 def load(name,path):
@@ -28,6 +28,8 @@ def prepare(out):
             shutil.copytree(ROOT/p,stage/p,ignore=shutil.ignore_patterns('__pycache__','artifacts','.git'))
         for p in ('TABLETOS_VERSION','TABLETOS_BASE_VERSION'):shutil.copy2(ROOT/p,stage/p)
         F=load('forky_image',stage/'tools/forky/prepare-forky.py');F.prepare(stage)
+        # Compose LocalSend after the native Forky and Kids overlays.
+        load('localsend_ota',ROOT/'tools/localsend-ota.py').prepare(stage)
         shell=stage/'common/tablet-shell'
         (shell/'VERSION').write_text(VERSION+'\n')
         launcher=shell/'tabletos-launcher';text=launcher.read_text()
@@ -44,6 +46,11 @@ def prepare(out):
         api=runpy.run_path(str(shell/'tabletos-update'),run_name='forky_ota_validation')
         pkg=out/f'TabletOS-Shell_{VERSION}_all.deb'
         api['validate_deb'](pkg,VERSION,performance=True)
+        for name in ('tabletos-update','tabletos-update-terminal'):
+            for action in ('kids-install','localsend-install','splash-install','vscode-install'):
+                assert action in (shell/name).read_text(),(name,action)
+        for action in ('localsend-install','splash-install','vscode-install'):
+            assert action in (shell/'tabletos-update-ui').read_text(),action
         print('PASS: real Forky DEB validated by the packaged updater')
         # Kids is a separate package (never broaden the shell allowlist).
         kidsdir=stage/'kids-deb';kidsdir.mkdir()
