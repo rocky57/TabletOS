@@ -1150,9 +1150,96 @@ def time_settings():
 
 
 
+# AURORA_THUNAR_TOUCH_V1
+THUNAR_TOUCH_SUFFIX='+tabletos1'
+
+
+def thunar_touch_suite():
+    info=dict(line.split('=',1) for line in Path('/etc/os-release').read_text().splitlines() if '=' in line)
+    suite=info.get('VERSION_CODENAME','').strip('"')
+    if info.get('ID','').strip('"')!='debian' or suite not in ('trixie','forky'):
+        raise RuntimeError('Thunar Touch: niewspierany system.')
+    if command(['/usr/bin/dpkg','--print-architecture'],True).strip()!='amd64':
+        raise RuntimeError('Thunar Touch: wymagane amd64.')
+    return suite
+
+
+def thunar_touch_installed(package):
+    if package not in ('thunar','thunar-data'):raise ValueError('Nieprawidlowy pakiet')
+    p=subprocess.run(['/usr/bin/dpkg-query','-W','-f=${db:Status-Status} ${Version}',package],env=SAFE_ENV,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
+    fields=p.stdout.split()
+    if p.returncode!=0 or len(fields)!=2 or fields[0]!='installed':raise RuntimeError('Brak zainstalowanego '+package)
+    return fields[1]
+
+
+def thunar_touch_version(base):
+    if not re.fullmatch(r'[0-9][A-Za-z0-9.+~:-]{0,100}',base) or 'tabletos' in base:
+        raise ValueError('Nieprawidlowa wersja zrodlowa Thunar')
+    return base+THUNAR_TOUCH_SUFFIX
+
+
+def thunar_touch_compatible(current,data,base):
+    # Never downgrade a newer Debian security update or cross a suite/version.
+    return data==base and (current==base or current==thunar_touch_version(base) or re.fullmatch(re.escape(base)+r'\+b[0-9]+',current) is not None)
+
+
+def thunar_touch_plan(plan,target):
+    actual=verify_plan(plan,{'thunar':target,'thunar:amd64':target})
+    if len(actual)!=1 or actual[0][1] is None:raise RuntimeError('Wymagana pojedyncza zmiana zainstalowanego Thunar.')
+    return actual
+
+
+def thunar_touch_install():
+    suite=thunar_touch_suite();dpkg_ready()
+    current=thunar_touch_installed('thunar');data=thunar_touch_installed('thunar-data')
+    tag='thunar-touch-v1-'+suite
+    raw=fetch(asset_url(tag,'SHA256SUMS'),65536)
+    def metadata(name):
+        b=fetch(asset_url(tag,name),4096)
+        if hashlib.sha256(b).hexdigest()!=checksum(raw,name):raise ValueError('SHA256 metadanych Thunar')
+        return b.decode('ascii').strip()
+    if metadata('suite.txt')!=suite:raise ValueError('Niezgodny kanal Thunar')
+    base=metadata('source-version.txt');target=thunar_touch_version(base)
+    if not thunar_touch_compatible(current,data,base):
+        raise RuntimeError('Niezgodne wersje: Thunar '+current+', data '+data+', build '+base+'. Nie zmieniono pakietow.')
+    if current==target:print('Thunar Touch jest juz zainstalowany.');return
+    with tempfile.TemporaryDirectory(prefix='tabletos-thunar-',dir=STAGING_DIR) as tmp:
+        package=Path(tmp)/'thunar-touch.deb'
+        size,digest=fetch(asset_url(tag,package.name),MAX_DEB,package)
+        if not size or digest!=checksum(raw,package.name):raise ValueError('Niezgodna suma SHA256 Thunar')
+        for field,value in (('Package','thunar'),('Version',target),('Architecture','amd64')):
+            if command([DPKG_DEB,'-f',str(package),field],True).strip()!=value:raise ValueError('Niezgodne pole Thunar: '+field)
+        package.chmod(0o644);Path(tmp).chmod(0o755)
+        args=['--no-install-recommends','install',str(package)]
+        plan=apt_simulate(args);actual=thunar_touch_plan(plan,target)
+        print(plan,flush=True)
+        confirm('Zainstalowac zmodyfikowany Thunar z wydania TabletOS? SHA256 sprawdzony; pakiet nie ma niezaleznego podpisu. Zakoncz kopiowanie plikow. Tylko Thunar zostanie zmieniony.')
+        if thunar_touch_plan(apt_simulate(args),target)!=actual:raise RuntimeError('Plan APT zmienil sie.')
+        command(['/usr/bin/apt-get','--no-remove','-y',*args])
+        if thunar_touch_installed('thunar')!=target:raise RuntimeError('Nie potwierdzono wersji Thunar')
+    print('OK: Thunar Touch '+target+'. Uruchom ponownie tablet. Long press uzywa czasu GTK (domyslnie 500 ms).')
+
+
+def thunar_touch_rollback():
+    thunar_touch_suite();dpkg_ready()
+    current=thunar_touch_installed('thunar')
+    if not current.endswith(THUNAR_TOUCH_SUFFIX):print('Thunar nie ma poprawki TabletOS.');return
+    base=current[:-len(THUNAR_TOUCH_SUFFIX)]
+    if thunar_touch_version(base)!=current:raise ValueError('Nieprawidlowa wersja Thunar')
+    if thunar_touch_installed('thunar-data')!=base:raise RuntimeError('Rozne wersje danych Thunar; uzyj standardowych aktualizacji Debiana.')
+    command(['/usr/bin/apt-get','-o','APT::Update::Error-Mode=any','update'])
+    args=['--allow-downgrades','--no-install-recommends','install','thunar='+base]
+    plan=apt_simulate(args);actual=thunar_touch_plan(plan,base)
+    print(plan,flush=True);confirm('Przywrocic oryginalny pakiet Debian Thunar? Inne pakiety bez zmian.')
+    if thunar_touch_plan(apt_simulate(args),base)!=actual:raise RuntimeError('Plan APT zmienil sie.')
+    command(['/usr/bin/apt-get','--no-remove','-y',*args])
+    if thunar_touch_installed('thunar')!=base:raise RuntimeError('Nie potwierdzono wycofania.')
+    print('OK. Uruchom ponownie tablet.')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['check', 'apply', 'debian', 'boot-status', 'audio', 'tube-deps', 'wifi-repair', 'wifi-status', 'gesture-deps', 'brave-install', 'wifi-driver', 'sd-expand', 'sd-expand-auto', 'splash-install', 'vscode-install', 'cache-clean', 'kids-install', 'time-settings'])
+    parser.add_argument('action', choices=['check', 'apply', 'debian', 'boot-status', 'audio', 'tube-deps', 'wifi-repair', 'wifi-status', 'gesture-deps', 'brave-install', 'wifi-driver', 'sd-expand', 'sd-expand-auto', 'splash-install', 'vscode-install', 'cache-clean', 'kids-install', 'time-settings', 'thunar-touch-install', 'thunar-touch-rollback'])
     args = parser.parse_args()
     check_os()
     if args.action == 'check':
@@ -1173,6 +1260,8 @@ def main():
         elif args.action == 'wifi-driver': wifi_driver_apply()
         elif args.action == 'sd-expand': sd_expand()
         elif args.action == 'sd-expand-auto': sd_expand(auto=True)
+        elif args.action == 'thunar-touch-install': thunar_touch_install()
+        elif args.action == 'thunar-touch-rollback': thunar_touch_rollback()
         elif args.action == 'time-settings': time_settings()
         elif args.action == 'splash-install': splash_install()
         elif args.action == 'vscode-install': vscode_install()

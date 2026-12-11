@@ -10,31 +10,96 @@ from gi.repository import Gtk, GLib
 from pathlib import Path
 
 
-# AURORA_THUNAR_SHARE_V1
+# AURORA_THUNAR_SHARE_V2
+def localsend_paths(arguments):
+    import os
+    from urllib.parse import urlsplit, unquote
+    paths=[]
+    for arg in arguments:
+        if arg.startswith('file:'):
+            u=urlsplit(arg)
+            if u.scheme!='file' or u.netloc not in ('','localhost') or u.query or u.fragment:
+                raise ValueError('LocalSend: tylko lokalne pliki i foldery.')
+            arg=unquote(u.path,errors='strict')
+        if not arg or '\x00' in arg or not os.path.isabs(arg):
+            raise ValueError('LocalSend: oczekiwano pelnej lokalnej sciezki.')
+        p=Path(arg)
+        if not (p.is_file() or p.is_dir()) or not os.access(p,os.R_OK):
+            raise ValueError('LocalSend: wybrany plik/folder nie istnieje lub jest niedostepny.')
+        value=str(p)
+        if value not in paths:paths.append(value)
+    if not paths:raise ValueError('Zaznacz plik lub folder do wyslania.')
+    return paths
+
+
+def localsend_binary():
+    import os,shutil
+    for p in (Path('/opt/localsend_app/localsend_app'),Path('/usr/bin/localsend'),Path('/usr/bin/localsend_app')):
+        if p.is_file() and os.access(p,os.X_OK):return p
+    for name in ('localsend','localsend_app'):
+        exe=shutil.which(name)
+        if exe:return Path(exe)
+    raise RuntimeError('Najpierw zainstaluj LocalSend z Centrum aktualizacji.')
+
+
+def share_localsend(arguments):
+    import os,tempfile
+    if os.geteuid()==0:raise RuntimeError('LocalSend uruchamiaj jako zwykly uzytkownik.')
+    paths=localsend_paths(arguments);exe=localsend_binary()
+    logdir=Path(os.environ.get('XDG_STATE_HOME',str(Path.home()/'.local/state')))/'tabletos'
+    logdir.mkdir(parents=True,exist_ok=True,mode=0o700)
+    fd,log=tempfile.mkstemp(prefix='localsend-share-',suffix='.log',dir=logdir)
+    with os.fdopen(fd,'wb') as out:
+        p=subprocess.Popen([str(exe),*paths],cwd=str(exe.parent),stdin=subprocess.DEVNULL,stdout=out,stderr=subprocess.STDOUT,start_new_session=True)
+        try: rc=p.wait(timeout=2)
+        except subprocess.TimeoutExpired:return
+        if rc:raise RuntimeError('LocalSend nie wystartowal (kod '+str(rc)+'). Log: '+log)
+
+
 def configure_thunar_share():
-    import os, tempfile, shutil, xml.etree.ElementTree as ET
+    import os,tempfile,shutil,xml.etree.ElementTree as ET
     if os.geteuid()==0:raise RuntimeError('Uruchom jako zwykly uzytkownik.')
-    executable=Path('/opt/localsend_app/localsend_app')
-    if not os.access(executable,os.X_OK):raise RuntimeError('Najpierw zainstaluj LocalSend.')
+    localsend_binary()
     config=Path(os.environ.get('XDG_CONFIG_HOME',str(Path.home()/'.config')))/'Thunar'/'uca.xml'
     config.parent.mkdir(parents=True,exist_ok=True)
     if config.is_symlink():raise RuntimeError('Nie obslugujemy dowiazan uca.xml.')
-    root=ET.parse(config).getroot() if config.exists() else ET.Element('actions')
+    if config.exists() and config.stat().st_size>4*1024*1024:raise ValueError('Za duzy plik uca.xml.')
+    parser=ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+    root=ET.parse(config,parser=parser).getroot() if config.exists() else ET.Element('actions')
     if root.tag!='actions':raise ValueError('Nieznany format konfiguracji Thunar.')
     uid='tabletos-localsend-share-v1'
-    for a in root.findall('action'):
-        if a.findtext('unique-id')==uid:return 'LocalSend jest juz w menu Thunar.'
-    a=ET.SubElement(root,'action')
-    for key,value in [('icon','org.localsend.localsend_app'),('name','Wyslij przez LocalSend'),('unique-id',uid),('command','/opt/localsend_app/localsend_app %F'),('description','Wybierz odbiorce w LocalSend'),('patterns','*')]:ET.SubElement(a,key).text=value
+    before=ET.tostring(root,encoding='utf-8')
+    old=[a for a in root.findall('action') if a.findtext('unique-id')==uid]
+    if old:
+        idx=list(root).index(old[0])
+        for a in old:root.remove(a)
+    else:idx=len(root)
+    a=ET.Element('action');root.insert(idx,a)
+    for key,value in [('icon','document-send'),('name','Wyslij przez LocalSend'),('submenu',''),('unique-id',uid),('command','/usr/bin/tabletos-update-ui --share-localsend %F'),('description','Wybierz odbiorce w LocalSend'),('range',''),('patterns','*')]:ET.SubElement(a,key).text=value
     for key in ('directories','audio-files','image-files','other-files','text-files','video-files'):ET.SubElement(a,key)
-    if config.exists():
-        fd,backup=tempfile.mkstemp(prefix='uca.xml.tabletos-backup-',dir=config.parent);os.close(fd);shutil.copyfile(config,backup)
-    fd,tmp=tempfile.mkstemp(prefix='.uca-',dir=config.parent)
-    try:
-        with os.fdopen(fd,'wb') as f:ET.ElementTree(root).write(f,encoding='utf-8',xml_declaration=True)
-        os.replace(tmp,config)
-    finally:Path(tmp).unlink(missing_ok=True)
-    return 'Dodano LocalSend. Zamknij i ponownie otworz Thunar; jesli potrzeba, wyloguj sie.'
+    after=ET.tostring(root,encoding='utf-8')
+    if before!=after:
+        if config.exists():
+            fd,backup=tempfile.mkstemp(prefix='uca.xml.tabletos-backup-',dir=config.parent);os.close(fd);shutil.copyfile(config,backup)
+        fd,tmp=tempfile.mkstemp(prefix='.uca-',dir=config.parent)
+        try:
+            with os.fdopen(fd,'wb') as f:ET.ElementTree(root).write(f,encoding='utf-8',xml_declaration=True);f.flush();os.fsync(f.fileno())
+            os.replace(tmp,config)
+        finally:Path(tmp).unlink(missing_ok=True)
+    # Also expose the standard Thunar Send To route; keep user actions intact.
+    sendto=Path(os.environ.get('XDG_DATA_HOME',str(Path.home()/'.local/share')))/'Thunar'/'sendto'/'tabletos-localsend.desktop'
+    sendto.parent.mkdir(parents=True,exist_ok=True)
+    content='[Desktop Entry]\nType=Application\nName=LocalSend\nIcon=document-send\nExec=/usr/bin/tabletos-update-ui --share-localsend %F\nTerminal=false\n'
+    if sendto.is_symlink():raise RuntimeError('Nie obslugujemy dowiazan Send To.')
+    if not sendto.exists() or sendto.read_text()!=content:
+        if sendto.exists():
+            fd,backup=tempfile.mkstemp(prefix='tabletos-localsend.backup-',dir=sendto.parent);os.close(fd);shutil.copyfile(sendto,backup)
+        fd,tmp=tempfile.mkstemp(prefix='.tabletos-sendto-',dir=sendto.parent)
+        try:
+            with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(content);f.flush();os.fsync(f.fileno())
+            os.replace(tmp,sendto)
+        finally:Path(tmp).unlink(missing_ok=True)
+    return 'Menu LocalSend gotowe. Zakoncz operacje plikowe i wyloguj/zaloguj sie lub uruchom ponownie tablet.'
 
 
 def window():
@@ -103,15 +168,28 @@ def window():
     clock=Gtk.Button(label="Data i godzina / NTP")
     clock.set_size_request(-1,56); body.pack_start(clock,False,False,0)
     clock.connect("clicked",lambda _:terminal("time-settings"))
-    share=Gtk.Button(label='Thunar: Wyslij przez LocalSend')
+    share=Gtk.Button(label='Thunar: napraw menu LocalSend')
     share.set_size_request(-1,56);body.pack_start(share,False,False,0)
     def share_setup(_):
         try:status.set_text(configure_thunar_share())
         except (OSError,ValueError,RuntimeError) as err:status.set_text(str(err))
     share.connect('clicked',share_setup)
+    touch=Gtk.Button(label='Thunar: zainstaluj Long Press')
+    rollback=Gtk.Button(label='Thunar: przywroc oryginalny pakiet')
+    for item in (touch,rollback):
+        item.set_size_request(-1,56);body.pack_start(item,False,False,0)
+    touch.connect('clicked',lambda _:terminal('thunar-touch-install'))
+    rollback.connect('clicked',lambda _:terminal('thunar-touch-rollback'))
     scroll=Gtk.ScrolledWindow();scroll.add(body);w.add(scroll);w.show_all();return w
 
 if __name__=='__main__':
+    if len(sys.argv)>1 and sys.argv[1]=='--share-localsend':
+        try:share_localsend(sys.argv[2:])
+        except (OSError,ValueError,RuntimeError) as err:
+            print('LocalSend: '+str(err),file=sys.stderr)
+            dialog=Gtk.MessageDialog(message_type=Gtk.MessageType.ERROR,buttons=Gtk.ButtonsType.CLOSE,text=str(err))
+            dialog.run();dialog.destroy();sys.exit(1)
+        sys.exit(0)
     w=window()
     if '--smoke-test' in sys.argv: GLib.timeout_add(200,lambda:(Gtk.main_quit(),False)[1])
     Gtk.main()

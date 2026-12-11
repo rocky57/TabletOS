@@ -5,7 +5,7 @@ case "${1:-}" in
   # AURORA_0611_GESTURE_TERMINAL
   # AURORA_0614_BRAVE_TERMINAL
   # AURORA_0615_MAINTENANCE_TERMINAL
-  apply|debian|audio|tube-deps|wifi-repair|wifi-status|gesture-deps|brave-install|wifi-driver|splash-install|vscode-install|sd-expand|cache-clean|kids-install|time-settings) sudo /usr/bin/tabletos-update "$1"; result=$?;;
+  apply|debian|audio|tube-deps|wifi-repair|wifi-status|gesture-deps|brave-install|wifi-driver|splash-install|vscode-install|sd-expand|cache-clean|kids-install|time-settings|thunar-touch-install|thunar-touch-rollback) sudo /usr/bin/tabletos-update "$1"; result=$?;;
   boot-status) /usr/bin/tabletos-update boot-status; result=$?;;
   *) exit 2;;
 esac

@@ -9,6 +9,7 @@ on:
       - 'common/tablet-shell/**'
       - 'common/kids/**'
       - 'tests/test-ota-actions.py'
+      - 'tests/test-thunar-touch.py'
       - 'tests/test-splash-boot.py'
       - 'tests/test-kids-v2-ota.py'
       - '.github/workflows/build-forky-ota.yml'
@@ -33,6 +34,7 @@ jobs:
       - name: Test channel, bootstrap overlay and existing image contracts
         run: |
           python3 tests/test-ota-actions.py
+          python3 tests/test-thunar-touch.py
           python3 tests/test-splash-boot.py
           python3 tests/test-kids-v2-ota.py
           python3 tools/forky/test-forky.py

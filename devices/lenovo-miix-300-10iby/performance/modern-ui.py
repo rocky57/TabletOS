@@ -600,7 +600,7 @@ def modern_focus_home(window):
 # Use logical monitor dimensions; preserve the portrait target exactly.
 def modern_bottom_zone(width,height):
     if width<=0 or height<=0:return None
-    if width>height:return (max(12,width//20),min(56,max(36,height//10)),True)
+    if width>height:return (max(12,width//20),22,True)
     return (max(0,(width-220)//2),22,False)
 
 

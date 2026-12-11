@@ -88,8 +88,8 @@ WEBPY
         self.assertTrue(swipe('back',-40,12,True));self.assertFalse(swipe('back',-39,0,True))
         self.assertFalse(swipe('back',40,0,True));self.assertFalse(swipe('back',-45,50,True))
         self.assertTrue(swipe('menu',0,-28,True));self.assertFalse(swipe('menu',0,-27,True))
-        zone=fn(text,'modern_bottom_zone',{});self.assertEqual(zone(1280,800),(8,88,True))
-        self.assertEqual(zone(640,360),(8,64,True))
+        zone=fn(text,'modern_bottom_zone',{});self.assertEqual(zone(1280,800),(8,22,True))
+        self.assertEqual(zone(640,360),(8,22,True))
         ns={'os':types.SimpleNamespace(environ={'WAYLAND_DISPLAY':'wayland-0'}),'MODERN_FORKY_WAYLAND_FLAGS':B.FLAGS}
         browser=fn(text,'modern_browser_command',ns)
         which=lambda n:'/usr/bin/'+n if n=='chromium' else None

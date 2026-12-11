@@ -38,7 +38,7 @@ class Actions(unittest.TestCase):
         for src,term in ((L.render_updater(M.updater_overlay(base),HELPER),L.render_terminal(M.terminal_overlay(TERM))), (M.updater_overlay(L.render_updater(base,HELPER)),M.terminal_overlay(L.render_terminal(TERM)))):
             compile(src,'composed-forky','exec')
             actions=choices(src);terminal=terminal_choices(term)
-            for a in ('kids-install','localsend-install','splash-install','vscode-install','cache-clean'):
+            for a in ('kids-install','localsend-install','splash-install','vscode-install','cache-clean','thunar-touch-install','thunar-touch-rollback'):
                 self.assertEqual(actions.count(a),1);self.assertEqual(terminal.count(a),1)
             self.assertEqual(M.terminal_overlay(term),term)
         ui=L.render_ui(O.ui_overlay(UI))

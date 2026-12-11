@@ -1,0 +1,75 @@
+name: Build TabletOS Thunar Touch
+on:
+  push:
+    paths:
+      - 'tools/thunar-touch/**'
+      - '.github/workflows/build-thunar-touch.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tabletos-thunar-touch-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [trixie, forky]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test source transformation
+        run: python3 tools/thunar-touch/test-patch.py
+      - name: Build patched native Debian Thunar
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          set -Eeuo pipefail
+          mkdir -p "$RUNNER_TEMP/thunar-touch"
+          docker run --rm --platform linux/amd64 \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/tools/thunar-touch,target=/input,readonly" \
+            --mount "type=bind,source=$RUNNER_TEMP/thunar-touch,target=/out" \
+            "debian:$SUITE-slim" bash /input/build.sh "$SUITE"
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/thunar-touch"
+          (cd "$RUNNER_TEMP/thunar-touch"; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TabletOS-Thunar-Touch-${{ matrix.suite }}
+          path: ${{ runner.temp }}/thunar-touch/
+          if-no-files-found: error
+  publish:
+    needs: build
+    if: github.ref_name == github.event.repository.default_branch
+    strategy:
+      matrix:
+        suite: [trixie, forky]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: TabletOS-Thunar-Touch-${{ matrix.suite }}
+          path: ota
+      - name: Publish separate immutable userspace release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUITE: ${{ matrix.suite }}
+        run: |
+          set -Eeuo pipefail
+          tag="thunar-touch-v1-$SUITE"
+          (cd ota; sha256sum -c SHA256SUMS)
+          test "$(cat ota/suite.txt)" = "$SUITE"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            mkdir previous
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir previous
+            cmp ota/SHA256SUMS previous/SHA256SUMS || { echo 'Immutable release; do not replace assets'; exit 1; }
+            exit 0
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "TabletOS Thunar Touch ($SUITE)" --notes 'Native GTK3 touch-only menu gesture. Built from authenticated Debian source. Install only on matching Debian Thunar/data versions; no kernel or EFI changes. Source and patch: tools/thunar-touch.'
+          gh release upload "$tag" ota/thunar-touch.deb ota/source-version.txt ota/suite.txt ota/thunar-touch-source.tar.xz ota/SHA256SUMS --repo "$GITHUB_REPOSITORY"
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
