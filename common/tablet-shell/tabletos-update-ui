@@ -10,6 +10,33 @@ from gi.repository import Gtk, GLib
 from pathlib import Path
 
 
+# AURORA_THUNAR_SHARE_V1
+def configure_thunar_share():
+    import os, tempfile, shutil, xml.etree.ElementTree as ET
+    if os.geteuid()==0:raise RuntimeError('Uruchom jako zwykly uzytkownik.')
+    executable=Path('/opt/localsend_app/localsend_app')
+    if not os.access(executable,os.X_OK):raise RuntimeError('Najpierw zainstaluj LocalSend.')
+    config=Path(os.environ.get('XDG_CONFIG_HOME',str(Path.home()/'.config')))/'Thunar'/'uca.xml'
+    config.parent.mkdir(parents=True,exist_ok=True)
+    if config.is_symlink():raise RuntimeError('Nie obslugujemy dowiazan uca.xml.')
+    root=ET.parse(config).getroot() if config.exists() else ET.Element('actions')
+    if root.tag!='actions':raise ValueError('Nieznany format konfiguracji Thunar.')
+    uid='tabletos-localsend-share-v1'
+    for a in root.findall('action'):
+        if a.findtext('unique-id')==uid:return 'LocalSend jest juz w menu Thunar.'
+    a=ET.SubElement(root,'action')
+    for key,value in [('icon','org.localsend.localsend_app'),('name','Wyslij przez LocalSend'),('unique-id',uid),('command','/opt/localsend_app/localsend_app %F'),('description','Wybierz odbiorce w LocalSend'),('patterns','*')]:ET.SubElement(a,key).text=value
+    for key in ('directories','audio-files','image-files','other-files','text-files','video-files'):ET.SubElement(a,key)
+    if config.exists():
+        fd,backup=tempfile.mkstemp(prefix='uca.xml.tabletos-backup-',dir=config.parent);os.close(fd);shutil.copyfile(config,backup)
+    fd,tmp=tempfile.mkstemp(prefix='.uca-',dir=config.parent)
+    try:
+        with os.fdopen(fd,'wb') as f:ET.ElementTree(root).write(f,encoding='utf-8',xml_declaration=True)
+        os.replace(tmp,config)
+    finally:Path(tmp).unlink(missing_ok=True)
+    return 'Dodano LocalSend. Zamknij i ponownie otworz Thunar; jesli potrzeba, wyloguj sie.'
+
+
 def window():
     w = Gtk.Window(title='TabletOS — Aktualizacje'); w.set_default_size(700, 440)
     w.connect('destroy', Gtk.main_quit)
@@ -76,6 +103,12 @@ def window():
     clock=Gtk.Button(label="Data i godzina / NTP")
     clock.set_size_request(-1,56); body.pack_start(clock,False,False,0)
     clock.connect("clicked",lambda _:terminal("time-settings"))
+    share=Gtk.Button(label='Thunar: Wyslij przez LocalSend')
+    share.set_size_request(-1,56);body.pack_start(share,False,False,0)
+    def share_setup(_):
+        try:status.set_text(configure_thunar_share())
+        except (OSError,ValueError,RuntimeError) as err:status.set_text(str(err))
+    share.connect('clicked',share_setup)
     scroll=Gtk.ScrolledWindow();scroll.add(body);w.add(scroll);w.show_all();return w
 
 if __name__=='__main__':

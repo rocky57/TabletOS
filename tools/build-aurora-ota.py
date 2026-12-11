@@ -11,7 +11,7 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PERF = pathlib.Path('devices/lenovo-miix-300-10iby/performance')
 BRIDGE = '0.6.7'
-PERFORMANCE = '0.6.22'
+PERFORMANCE = '0.6.23'
 # AURORA_0615_PACKAGE
 # AURORA_0614_PACKAGE
 # AURORA_0613_PACKAGE
