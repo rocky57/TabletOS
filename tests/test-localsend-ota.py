@@ -102,10 +102,13 @@ class LocalSendOTA(unittest.TestCase):
     def test_ota_version_and_release_gates(self):
         build=(ROOT/'tools/build-aurora-ota.py').read_text()
         flow=(ROOT/'.github/workflows/build-ota.yml').read_text()
-        self.assertIn("PERFORMANCE = '0.6.27'",build)
+        import ast,re
+        versions=[n.value.value for n in ast.parse(build).body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='PERFORMANCE' for t in n.targets) and isinstance(n.value,ast.Constant)]
+        self.assertEqual(len(versions),1)
+        v=versions[0];self.assertRegex(v,r'^0\.6\.[0-9]+$');self.assertGreaterEqual(tuple(map(int,v.split('.'))),(0,6,27))
         self.assertIn('localsend.prepare(stage)',build)
         self.assertIn('Install-LocalSend-TabletOS.py',build)
-        self.assertIn('publish performance 0.6.27 ota-performance-v0.6.27',flow)
+        self.assertIn(f'publish performance {v} ota-performance-v{v}',flow)
         self.assertIn("- 'common/system/install-localsend.py'",flow)
         self.assertLess(flow.index('tests/test-localsend-ota.py\n'),flow.index('gh release create'))
         self.assertIn('--draft --prerelease --latest=false',flow)

@@ -189,6 +189,255 @@ def media_write_bundle(folder):
 # END TABLETOS_MEDIA_DIAGNOSTICS_V1
 
 
+# BEGIN TABLETOS_LOCALSEND_DIAGNOSTICS_V1
+# Shared, unprivileged probe. Only explicit active diagnostics launch LocalSend.
+LS_PORT=53317
+
+
+def ls_run(args, timeout=6):
+    import os, subprocess
+    try:
+        p=subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=timeout,
+                         env={**os.environ,'LC_ALL':'C'},check=False)
+        return {'rc':p.returncode},p.stdout[-65536:].decode('utf-8','replace')
+    except subprocess.TimeoutExpired:return {'rc':None,'error':'timeout'},''
+    except OSError as e:return {'rc':None,'error':type(e).__name__},''
+
+
+def ls_error_evidence(raw):
+    # Never export arbitrary stdout, addresses, device names, preferences or
+    # transfer metadata. Keep only fixed diagnostic tags and known library IDs.
+    import re
+    rules=(('missing_library',r'cannot open shared object|error while loading shared libraries|=>\s*not found'),
+           ('undefined_symbol',r'undefined symbol|symbol lookup error'),
+           ('glib_gtk',r'GLib-.*(?:ERROR|CRITICAL)|Gtk-.*(?:ERROR|CRITICAL)|Gdk-.*(?:ERROR|CRITICAL)'),
+           ('display',r'cannot open display|failed to open display|unable to open display|no display'),
+           ('egl_gl',r'egl(?:Initialize|CreateContext|MakeCurrent).*fail|EGL_BAD_|failed to (?:create|initialize).*EGL|failed to (?:create|initialize).*OpenGL|GLXBad|libEGL warning'),
+           ('flutter',r'flutter.*(?:error|failed|exception|assert)|(?:fl_engine|fl_view|FlutterEngine).*failed'),
+           ('plugin',r'MissingPluginException|PlatformException|plugin.*(?:error|failed|not found)'),
+           ('dbus',r'D-Bus|DBus|org\.freedesktop\.DBus\.Error'),
+           ('tray',r'AppIndicator|StatusNotifier|system tray'),
+           ('secret_service',r'Secret Service|libsecret|keyring'),
+           ('address_in_use',r'address already in use|EADDRINUSE'),
+           ('permission',r'permission denied|EACCES|operation not permitted'),
+           ('socket',r'SocketException|failed to (?:bind|listen)|network is unreachable|multicast.*(?:error|failed)'),
+           ('segfault',r'segmentation fault|segfault|SIGSEGV'),
+           ('abort',r'SIGABRT|assertion.*failed|Aborted'),
+           ('dart_exception',r'Unhandled exception|Dart.*(?:exception|error)'),
+           ('oom',r'out of memory|bad_alloc|Cannot allocate memory'))
+    tags=[key for key,pattern in rules if re.search(pattern,raw,re.I)]
+    libs=sorted(set(re.findall(r'(?<![A-Za-z0-9_])lib[A-Za-z0-9_+.-]{1,80}\.so(?:\.[0-9]+){0,4}',raw)))[:24]
+    symbols=sorted(set(re.findall(r'undefined symbol:\s*([A-Za-z_][A-Za-z0-9_]{0,100})',raw)))[:12]
+    # Only conventional, non-user-supplied exception class names.
+    exceptions=sorted(set(re.findall(r'\b(?:MissingPluginException|PlatformException|SocketException|FileSystemException|FormatException|StateError|ArgumentError|LateInitializationError)\b',raw)))
+    return {'tags':tags,'libraries':libs,'undefined_symbols':symbols,'exception_types':exceptions}
+
+
+def ls_port_summary(raw):
+    import re
+    counts={'tcp':0,'udp':0,'tcp_localsend':0,'udp_localsend':0}
+    for line in raw.splitlines():
+        fields=line.split()
+        if len(fields)<6:continue
+        proto=fields[0].lower()
+        if proto not in ('tcp','udp') or not re.search(r':'+str(LS_PORT)+r'$',fields[4]):continue
+        counts[proto]+=1
+        if re.search(r'"localsend(?:_app)?"',line):counts[proto+'_localsend']+=1
+    return counts
+
+
+def ls_ports():
+    meta,raw=ls_run(['ss','-H','-lntu','-p'])
+    return {'port':LS_PORT,'execution':meta,**(ls_port_summary(raw) if meta['rc']==0 else {}),
+            'note':'Default port only; no owner inference from a bare listening socket.'}
+
+
+def ls_network():
+    import json
+    meta,raw=ls_run(['ip','-j','address','show','up'])
+    info={'execution':meta,'active_ipv4_interfaces':None,'multicast_ipv4_interfaces':None}
+    if meta['rc']==0:
+        try:
+            entries=json.loads(raw);active=[i for i in entries if 'LOOPBACK' not in i.get('flags',[]) and any(a.get('family')=='inet' and a.get('scope')=='global' for a in i.get('addr_info',[]))]
+            info.update(active_ipv4_interfaces=len(active),multicast_ipv4_interfaces=sum('MULTICAST' in i.get('flags',[]) for i in active))
+        except (ValueError,TypeError,AttributeError):info['parse_failed']=True
+    services={}
+    for name in ('ufw.service','firewalld.service','nftables.service'):
+        m,text=ls_run(['systemctl','is-active',name],timeout=3)
+        state=text.strip()
+        services[name]=state if state in ('active','inactive','failed','activating','deactivating','unknown') else 'unknown'
+    info['firewall_service_state']=services
+    info['note']='No firewall rule read, peer scan, IP addresses or external network test. Active service does not prove a port is blocked.'
+    return info
+
+
+def ls_binary():
+    from pathlib import Path
+    import os
+    for p in (Path('/opt/localsend_app/localsend_app'),Path('/usr/bin/localsend'),Path('/usr/bin/localsend_app')):
+        if p.is_file() and os.access(p,os.X_OK):return p
+    return None
+
+
+def ls_running(binary,proc=None):
+    import os
+    from pathlib import Path
+    proc=Path('/proc') if proc is None else Path(proc)
+    expected=binary.resolve() if binary else None
+    count=0
+    try:
+        for p in proc.iterdir():
+            if not p.name.isdigit():continue
+            try:
+                if p.stat().st_uid!=os.getuid():continue
+                exe=(p/'exe').resolve(strict=True)
+                if exe==expected or exe.name in ('localsend_app','localsend'):count+=1
+            except OSError:continue
+    except OSError:return None
+    return count
+
+
+def ls_dependencies(binary):
+    from pathlib import Path
+    if binary is None:return []
+    root=binary.resolve().parent
+    paths=[binary]
+    # Flutter's engine/plugins normally reside under /opt/localsend_app/lib.
+    # Avoid following arbitrary paths outside the installation tree.
+    if root==Path('/opt/localsend_app'):
+        try:paths+=sorted(p for p in (root/'lib').glob('*.so*') if p.is_file() and p.resolve().is_relative_to(root))[:24]
+        except OSError:pass
+    out=[];seen=set()
+    for p in paths:
+        try:
+            real=p.resolve(strict=True)
+            if real in seen:continue
+            seen.add(real)
+            with real.open('rb') as f:elf=f.read(4)==b'\x7fELF'
+            if not elf:
+                out.append({'file':p.name,'status':'not_elf'});continue
+            m,raw=ls_run(['ldd',str(real)],timeout=4)
+            import re
+            missing=sorted(set(re.findall(r'(?m)^\s*(lib[A-Za-z0-9_.+-]+)\s*=>\s*not found',raw)))
+            out.append({'file':p.name,'execution':m,'missing':missing,'status':'missing' if missing else ('resolved' if m['rc']==0 else 'unknown')})
+        except OSError:out.append({'file':p.name,'status':'unreadable'})
+    return out
+
+
+def ls_launch(binary,mode,seconds=8):
+    import os,signal,subprocess,tempfile,time,select
+    env={**os.environ,'LC_ALL':'C'}
+    # Do not silently override an existing profile/environment, except for the
+    # named diagnostic variant in this child only.
+    if mode=='x11':
+        if not env.get('DISPLAY'):return {'mode':mode,'status':'skipped_no_x11_display'}
+        env['GDK_BACKEND']='x11'
+    elif mode=='software_gl':env['LIBGL_ALWAYS_SOFTWARE']='1'
+    elif mode not in ('normal','temporary_xdg'):raise ValueError('unknown LocalSend test mode')
+    if ls_running(binary)!=0:return {'mode':mode,'status':'skipped_existing_or_unknown_process'}
+    if not (env.get('WAYLAND_DISPLAY') or env.get('DISPLAY')):return {'mode':mode,'status':'skipped_no_graphical_session'}
+    with tempfile.TemporaryDirectory(prefix='tabletos-ls-probe-') as td:
+        if mode=='temporary_xdg':
+            from pathlib import Path
+            for key,folder in (('XDG_CONFIG_HOME','config'),('XDG_DATA_HOME','data'),('XDG_CACHE_HOME','cache'),('XDG_STATE_HOME','state')):
+                p=Path(td)/folder;p.mkdir(mode=0o700);env[key]=str(p)
+        start=time.monotonic();tail=b'';ports=None;proc=None;rc=None
+        try:
+            proc=subprocess.Popen([str(binary)],cwd=str(binary.resolve().parent),env=env,stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
+            fd=proc.stdout.fileno();os.set_blocking(fd,False)
+            deadline=start+seconds;end=False
+            def read_once(wait):
+                nonlocal tail,end
+                if end:return
+                if select.select([fd],[],[],wait)[0]:
+                    try:chunk=os.read(fd,8192)
+                    except BlockingIOError:return
+                    if not chunk:end=True
+                    else:tail=(tail+chunk)[-65536:]
+            while time.monotonic()<deadline and proc.poll() is None:
+                read_once(.15)
+                if end:time.sleep(.1)
+                if ports is None and time.monotonic()-start>=2:ports=ls_ports()
+            rc=proc.poll();alive=rc is None
+            for _ in range(8):
+                read_once(0)
+                if end:break
+            elapsed=round(time.monotonic()-start,2)
+            result={'mode':mode,'status':'alive_at_observation_end' if alive else 'exited_early',
+                    'returncode_before_cleanup':rc,'seconds':elapsed,'ports_during_run':ports,
+                    'diagnostics':ls_error_evidence(tail.decode('utf-8','replace'))}
+            if rc is not None and rc<0:
+                try:result['signal']=signal.Signals(-rc).name
+                except ValueError:pass
+            return result
+        except OSError as e:return {'mode':mode,'status':'launch_error','error':type(e).__name__}
+        finally:
+            if proc is not None:
+                # Only the process group created by this invocation, never an
+                # already-running LocalSend instance or unrelated processes.
+                if proc.poll() is None:
+                    try:os.killpg(proc.pid,signal.SIGTERM)
+                    except ProcessLookupError:pass
+                    try:proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        try:os.killpg(proc.pid,signal.SIGKILL)
+                        except ProcessLookupError:pass
+                        proc.wait(timeout=2)
+                if proc.stdout:proc.stdout.close()
+
+
+def ls_collect(active=False):
+    import os,platform,re
+    if os.geteuid()==0:raise RuntimeError('LocalSend diagnostics: run as the graphical user, not sudo.')
+    meta,raw=ls_run(['dpkg-query','-W','-f=${Status}\t${Version}\t${Architecture}','localsend'])
+    fields=raw.strip().split('\t');installed=meta['rc']==0 and len(fields)==3 and fields[0]=='install ok installed'
+    report={'schema':1,'architecture':platform.machine(),'package':{'installed':installed,'execution':meta},'session':{},'launches':[]}
+    if installed:report['package'].update(version=fields[1][:80],architecture=fields[2][:20])
+    for key in ('XDG_SESSION_TYPE','GDK_BACKEND','LIBGL_ALWAYS_SOFTWARE','GALLIUM_DRIVER','MESA_LOADER_DRIVER_OVERRIDE'):
+        value=os.environ.get(key,'');report['session'][key]=value if re.fullmatch(r'[A-Za-z0-9_,.-]{0,40}',value) else 'set'
+    for key in ('WAYLAND_DISPLAY','DISPLAY','DBUS_SESSION_BUS_ADDRESS'):report['session'][key+'_present']=bool(os.environ.get(key))
+    binary=ls_binary();report['binary']=str(binary) if binary else None
+    report['existing_processes']=ls_running(binary)
+    report['dependencies']=ls_dependencies(binary)
+    if installed:
+        m,text=ls_run(['dpkg','-V','localsend'],timeout=12)
+        report['package']['verify']={'execution':m,'reported_lines':len(text.splitlines())}
+    report['network']=ls_network();report['ports_before']=ls_ports()
+    if active and binary and report['existing_processes']==0:
+        for mode in ('normal','x11','software_gl','temporary_xdg'):
+            result=ls_launch(binary,mode);report['launches'].append(result)
+            if result['status'] in ('alive_at_observation_end','skipped_existing_or_unknown_process','skipped_no_graphical_session'):break
+    elif active:report['active_skip']='missing_binary_or_existing_or_unknown_process'
+    meta,raw=ls_run(['journalctl','--user','-b','--no-pager','-o','cat','-n','60','_COMM=localsend_app'],timeout=6)
+    report['journal']={'execution':meta,'diagnostics':ls_error_evidence(raw)}
+    if binary:
+        m,text=ls_run(['coredumpctl','--no-pager','-1','info',str(binary.resolve())],timeout=6)
+        sig=re.search(r'(?m)^\s*Signal:\s*(\d+)\s*\(([A-Z0-9]+)\)',text)
+        # Stack symbols only, never raw coredumps or addresses.
+        frames=re.findall(r'(?m)^\s*#\d+\s+(?:0x[0-9a-fA-F]+\s+)?([A-Za-z_][A-Za-z0-9_:.<>~]{0,100})\s+\(',text)
+        report['last_coredump']={'execution':m,'signal':sig[2] if sig else None,'stack_symbols':frames[:16],
+                                 'note':'May belong to an earlier run; no core contents exported.'}
+    report['limits']='Process survival is not proof of a visible window or successful transfer. Active tests briefly start the application and may create normal application state; no changes to system graphics, firewall or existing configuration are made by this probe. Temporary XDG only redirects standard XDG paths. No raw application output, IP addresses, device names, credentials or user documents exported.'
+    return report
+
+
+def ls_write_bundle(folder,active=True):
+    import datetime,json,os,tempfile,zipfile
+    from pathlib import Path
+    folder=Path(folder);folder.mkdir(parents=True,exist_ok=True)
+    path=folder/('TabletOS-LocalSend-'+datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')+'.zip')
+    report=ls_collect(active=active)
+    fd,tmp=tempfile.mkstemp(prefix='.tabletos-ls-',suffix='.zip',dir=folder);os.close(fd)
+    try:
+        with zipfile.ZipFile(tmp,'w',zipfile.ZIP_DEFLATED) as z:
+            z.writestr('localsend.json',json.dumps(report,indent=2,ensure_ascii=False)+'\n')
+            z.writestr('README.txt','LocalSend startup and local network diagnostics. Review before sharing. No raw log messages; tags, library names, undefined symbols and exit signals only. Default port 53317 TCP/UDP. No actual file-transfer test.\n')
+        os.replace(tmp,path);return path
+    finally:Path(tmp).unlink(missing_ok=True)
+# END TABLETOS_LOCALSEND_DIAGNOSTICS_V1
+
+
 def snapshot():
     checks=[
         ('Kernel',['uname','-r']),
@@ -309,11 +558,14 @@ def make_bundle(folder):
         report=snapshot()
         try:multimedia=media_collect()
         except (OSError,ValueError,RuntimeError):multimedia={"schema":1,"status":"probe_failed"}
+        try:localsend_report=ls_collect(active=False)
+        except Exception as err:localsend_report={'schema':1,'status':'probe_failed','error':type(err).__name__}
         rc,events=command(['/usr/bin/sudo','-n','/usr/local/sbin/tabletos-support-root'],timeout=80)
         with zipfile.ZipFile(tmp,'w',zipfile.ZIP_DEFLATED) as z:
             z.writestr('README.txt','Local TabletOS support archive. Review before sharing.\nJournal events are classified, not raw messages. No WiFi names/keys, screenshots, passwords or user documents requested. Missing sections are marked. Root collector status: '+str(rc)+'\n')
             z.writestr('system.txt',report)
             z.writestr('multimedia.json',json.dumps(multimedia,indent=2,ensure_ascii=False)+'\n')
+            z.writestr('localsend.json',json.dumps(localsend_report,indent=2,ensure_ascii=False)+'\n')
             z.writestr('Widevine-test.html',MEDIA_EME_HTML)
             z.writestr('journal-events.jsonl',events if rc==0 else 'System journal unavailable (collector rc='+str(rc)+').\n')
             for name,data in history().items():z.writestr(name,data)
