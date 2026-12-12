@@ -77,6 +77,27 @@ def slim_pressure(raw):
     return result
 
 
+def slim_browser_identity(proc=Path('/proc')):
+    # Determine actual browser from executable path, not Wayland app-id or scope.
+    result={}
+    for p in proc.iterdir():
+        if not p.name.isdigit():continue
+        try:
+            exe=os.readlink(p/'exe');low=exe.lower();name=Path(low).name
+            if 'brave' in low and name.startswith(('brave','chrome')):key='brave'
+            elif 'google/chrome' in low and name.startswith('chrome'):key='chrome'
+            elif 'chromium' in low and name.startswith(('chromium','chrome')):key='chromium'
+            elif name.startswith('firefox'):key='firefox'
+            else:continue
+            status=(p/'status').read_text();row=result.setdefault(key,{'count':0,'rss_kib_sum':0,'swap_kib_sum':0})
+            row['count']+=1
+            for src,dst in [('VmRSS','rss_kib_sum'),('VmSwap','swap_kib_sum')]:
+                m=re.search(r'^'+src+r':\s+(\d+)\s+kB',status,re.M)
+                if m:row[dst]+=int(m[1])
+        except (OSError,ValueError):continue
+    return result
+
+
 def slim_stability():
     out={'schema':1,'profile':'forky-slim-v1','kernel':os.uname().release,'process_metrics_note':'RSS sums can double-count shared pages; CPU is lifetime average, not instantaneous.'}
     try:out['meminfo_kib']=slim_meminfo(Path('/proc/meminfo').read_text())
@@ -91,8 +112,10 @@ def slim_stability():
     for user,name in [(False,'phosh.service'),(False,'NetworkManager.service'),(False,'tabletos-performance.service'),(True,'pipewire.service'),(True,'pipewire-pulse.service'),(True,'wireplumber.service')]:
         rc,p=slim_run(['systemctl',*(['--user'] if user else []),'show',name,'-p','ActiveState','-p','SubState','-p','Result','-p','NRestarts','-p','ExecMainStatus']);out['units'][name]={'rc':rc,**{k:v for k,v in (x.split('=',1) for x in p.splitlines() if '=' in x) if k in ('ActiveState','SubState','Result','NRestarts','ExecMainStatus') and re.fullmatch(r'[A-Za-z0-9_-]{0,40}',v)}}
     rc,p=slim_run(['wpctl','get-volume','@DEFAULT_AUDIO_SINK@']);m=re.fullmatch(r'Volume:\s*([0-9.]+)(\s+\[MUTED\])?',p.strip());out['default_audio_sink']={'rc':rc,'volume':float(m[1]) if m else None,'muted':bool(m[2]) if m else None}
+    out['icons']=icon_probe(rounds=1)
+    out['browser_identity']=slim_browser_identity()
     out['packages']={}
-    for name in ('brave-browser','kdeconnect','qt6-wayland','tabletos-shell','tabletos-kids','phosh','phoc','phosh-osk-stevia','pipewire','wireplumber','libgl1-mesa-dri','i965-va-driver','mpv','yt-dlp','quickjs','chromium','firefox-esr','localsend'):
+    for name in ('brave-browser','kdeconnect','qt6-wayland','bubblewrap','glycin-loaders','libgdk-pixbuf-2.0-0','rtkit','wireless-regdb','tabletos-shell','tabletos-kids','phosh','phoc','phosh-osk-stevia','pipewire','wireplumber','libgl1-mesa-dri','i965-va-driver','mpv','yt-dlp','quickjs','chromium','firefox-esr','localsend'):
         rc,p=slim_run(['dpkg-query','-W','-f=${db:Status-Status} ${Version}',name]);m=re.fullmatch(r'installed ([A-Za-z0-9.+:~_-]{1,100})',p.strip());out['packages'][name]=m[1] if rc==0 and m else None
     # Report classified recent browser startup errors, never raw URLs or logs.
     logdir=Path(os.environ.get('XDG_STATE_HOME',str(Path.home()/'.local/state')))/'tabletos'/'web'

@@ -5,7 +5,7 @@ import ast
 import os
 import sys
 
-SHELL_VERSION='0.7.19'
+SHELL_VERSION='0.7.20'
 KIDS_VERSION='2.0.1'
 PERF=Path('devices/lenovo-miix-300-10iby/performance')
 HERE=Path(__file__).resolve().parent
@@ -138,7 +138,8 @@ def ui(s):
 
 def support(s):
     # Embed the module in the existing OTA payload; do not extend the allowlist.
-    code=(HERE/'runtime/slim-diagnostics.py').read_text()
+    icon=(HERE/'runtime/icon-probe.py').read_text().split('# TABLETOS_ICON_PROBE_LIBRARY_END',1)[0]
+    code=icon+'\n'+(HERE/'runtime/slim-diagnostics.py').read_text()
     s=once(s,'def snapshot():',code+'\n\ndef snapshot():')
     s=once(s,"        try:localsend_report=ls_collect(active=False)\n        except Exception as err:localsend_report={'schema':1,'status':'probe_failed','error':type(err).__name__}","        try:kde_report=slim_kde()\n        except Exception as err:kde_report={'status':'probe_failed','error':type(err).__name__}\n        try:stability=slim_stability()\n        except Exception as err:stability={'status':'probe_failed','error':type(err).__name__}")
     s=once(s,"            z.writestr('localsend.json',json.dumps(localsend_report,indent=2,ensure_ascii=False)+'\\n')","            z.writestr('kdeconnect.json',json.dumps(kde_report,indent=2,ensure_ascii=False)+'\\n')\n            z.writestr('stability.json',json.dumps(stability,indent=2,ensure_ascii=False)+'\\n')")
@@ -148,8 +149,8 @@ def support(s):
 
 
 EVENTS='''EVENTS.update({
-    'stability':tuple((x,x.replace(' ','-')) for x in ('out of memory','oom-kill','segfault','gpu hang','gpu reset','watchdog','failed','timed out','main process exited','core dumped','i/o error','kernel panic','hung task','blocked for more than')),
-    'kde':tuple((x,x.replace(' ','-')) for x in ('tls','ssl','socket','address already in use','bind','discovery','timeout','failed','certificate','pair','udp','tcp','unreachable','refused','connection reset')),
+    'stability':tuple((x,x.replace(' ','-')) for x in ('out of memory','oom-kill','segfault','gpu hang','gpu reset','watchdog','failed','timed out','main process exited','core dumped','i/o error','kernel panic','hung task','blocked for more than','atomic commit failed','could not load a pixbuf','glycin','loader process exited','image-missing.svg','bwrap','status=6/abrt','power key pressed','powering off','failed to schedule restart job')),
+    'kde':tuple((x,x.replace(' ','-')) for x in ('tls','ssl','socket','address already in use','bind','discovery','timeout','failed','certificate','pair','udp','tcp','unreachable','refused','connection reset','mdns','invalid sftp packet','tabletos_kde_refresh')),
     'audio':tuple((x,x.replace(' ','-')) for x in ('pipewire','wireplumber','alsa','xrun','underrun','failed','timeout','profile','sink','suspend','resume','permission denied')),
 })
 
@@ -181,7 +182,7 @@ def shell(root,version=SHELL_VERSION):
 
 def rootfs(s):
     s=once(s,'# Use the packaged mobile session instead of inventing a compositor.','bash "$repo/tools/forky/runtime/install-brave.sh" "$root"\n# Use the packaged mobile session instead of inventing a compositor.')
-    s=once(s,'fonts-liberation chromium firefox-esr mpv','fonts-liberation brave-browser kdeconnect qt6-wayland yt-dlp quickjs mpv procps pulseaudio-utils')
+    s=once(s,'fonts-liberation chromium firefox-esr mpv','fonts-liberation brave-browser kdeconnect qt6-wayland yt-dlp quickjs mpv procps pulseaudio-utils bubblewrap glycin-loaders libglycin-2-0 libgdk-pixbuf-2.0-0 libgdk-pixbuf2.0-bin gir1.2-gdkpixbuf-2.0 librsvg2-common shared-mime-info rtkit wireless-regdb at-spi2-core thunar-volman')
     s=once(s,'tabletos-kids_2.0.0_all.deb','tabletos-kids_'+KIDS_VERSION+'_all.deb')
     s=once(s,'/usr/bin/phosh-session /usr/bin/chromium','/usr/bin/phosh-session /usr/bin/brave-browser /usr/bin/kdeconnect-cli')
     # TABLETOS_SLIM_CHROOT_EXEC_CHECK
@@ -195,11 +196,27 @@ def rootfs(s):
     return s
 
 
+def icon_gate(s):
+    marker="        printf '\nTABLETOS_GUI_OK\n'"
+    # Source contains literal backslash-n in the printf format.
+    marker=r"        printf '\nTABLETOS_GUI_OK\n'"
+    gate='''        # Real target kernel + user namespace + GdkPixbuf/Glycin path.
+        if ! timeout 75s runuser -u tablet -- env HOME=/home/tablet XDG_CONFIG_HOME=/home/tablet/.config "XDG_RUNTIME_DIR=$runtime" "DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus" /usr/local/lib/tabletos/icon-probe; then
+          echo TABLETOS_ICON_GATE_FAILED
+          echo TABLETOS_GUI_FAILED
+          exit 1
+        fi
+        echo TABLETOS_ICON_GATE_OK
+'''
+    return once(s,marker,gate+marker)
+
+
 def image(root):
     root=Path(root).resolve();shell(root);kids(root)
     edit(root,'common/system/build-rootfs.sh',rootfs)
     edit(root,PERF/'install-graphics.sh',lambda s:once(once(s,'$(cat "$root/usr/share/tabletos/shell-version") == 0.7.1','$(cat "$root/usr/share/tabletos/shell-version") == '+SHELL_VERSION),"MODERN_VERSION = '0.7.1'","MODERN_VERSION = '"+SHELL_VERSION+"'"))
     edit(root,PERF/'gui-probe.sh',lambda s:once(s,'$modern_ver == 0.7.1','$modern_ver == '+SHELL_VERSION))
+    edit(root,PERF/'gui-probe.sh',icon_gate)
     # Existing 0.7.1 ABI, kernel, native gestures and boot layout are unchanged.
     print('PASS: prepared Forky Slim fresh image profile, shell '+SHELL_VERSION)
 

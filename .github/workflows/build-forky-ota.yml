@@ -51,6 +51,7 @@ jobs:
           python3 tests/test-kids-v2-ota.py
           python3 tools/forky/test-forky.py
           python3 tools/forky/test-slim-profile.py --repository
+          python3 tools/forky/test-stability.py --repository
           python3 tools/forky-ota/test-ota.py
           python3 tools/forky-ota/test-browser-input.py
           python3 tools/forky-ota/test-portrait-layout.py

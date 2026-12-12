@@ -136,6 +136,7 @@ jobs:
         run: |
           python3 tools/forky/test-forky.py
           python3 tools/forky/test-slim-profile.py --repository
+          python3 tools/forky/test-stability.py --repository
           python3 tools/forky/prepare-forky.py "$GITHUB_WORKSPACE"
           python3 tools/forky/slim-profile.py "$GITHUB_WORKSPACE"
           bash -n common/system/build-rootfs.sh
@@ -166,8 +167,9 @@ jobs:
           bash common/system/build-rootfs-ci.sh amd64 "$RUNNER_TEMP/rootfs-miix" 2>&1 | tee "$RUNNER_TEMP/forky-rootfs.log"
           test "$(cat "$RUNNER_TEMP/rootfs-miix/usr/share/tabletos/distribution-suite")" = forky
           test "$(cat "$RUNNER_TEMP/rootfs-miix/usr/share/tabletos/image-version")" = 0.7.1
-          test "$(cat "$RUNNER_TEMP/rootfs-miix/usr/share/tabletos/shell-version")" = 0.7.19
+          test "$(cat "$RUNNER_TEMP/rootfs-miix/usr/share/tabletos/shell-version")" = 0.7.20
           test "$(cat "$RUNNER_TEMP/rootfs-miix/usr/share/tabletos/build-profile")" = forky-slim-v1
+          test "$(cat "$RUNNER_TEMP/rootfs-miix/usr/share/tabletos/stability-profile")" = forky-stability-0.7.20
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -288,11 +290,11 @@ jobs:
           read -r TAG BUILD ATTEMPT < <(python3 - "$RUNNER_TEMP/release/TabletOS-Miix-download.json" <<'PYIDENTITY'
           import json,os,sys
           b=json.load(open(sys.argv[1]))['build']
-          assert b['imageVersion']=='0.7.1' and b['shellVersion']=='0.7.19' and b['commit']==os.environ['GITHUB_SHA'] and b['runId']==int(os.environ['GITHUB_RUN_ID'])
+          assert b['imageVersion']=='0.7.1' and b['shellVersion']=='0.7.20' and b['commit']==os.environ['GITHUB_SHA'] and b['runId']==int(os.environ['GITHUB_RUN_ID'])
           print(f"miix-forky-v0.7.1-{b['runId']}-{b['buildAttempt']}",b['buildNumber'],b['buildAttempt'])
           PYIDENTITY
           )
           tar -C "$RUNNER_TEMP/source" -cf "$RUNNER_TEMP/release/miix-kernel-corresponding-source.tar" .
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "TabletOS Miix Forky Slim v0.7.1 / build #${BUILD}.${ATTEMPT}" --notes 'Experimental fresh Debian Forky Slim image. Brave, KDE Connect, native Phosh, bounded persistent journal, expanded support ZIP; no Chromium, Firefox or LocalSend in the clean image. Shell 0.7.19. Native Debian Phosh/Phoc/Stevia packages, existing Miix kernel, verified IA32 and x64 boot, split boot, rEFInd, and mandatory QEMU GUI framebuffer. Physical hardware not yet validated. Not a Stable OTA or in-place distribution upgrade. Download the index and all ZIP parts together; use a spare SD. Kernel corresponding source and actual package versions included.'
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "TabletOS Miix Forky Slim v0.7.1 / build #${BUILD}.${ATTEMPT}" --notes 'Experimental fresh Debian Forky Slim image. Brave, KDE Connect, native Phosh, bounded persistent journal, expanded support ZIP; no Chromium, Firefox or LocalSend in the clean image. Shell 0.7.20. Native Debian Phosh/Phoc/Stevia packages, existing Miix kernel, verified IA32 and x64 boot, split boot, rEFInd, and mandatory QEMU GUI framebuffer. Physical hardware not yet validated. Not a Stable OTA or in-place distribution upgrade. Download the index and all ZIP parts together; use a spare SD. Kernel corresponding source and actual package versions included.'
           gh release upload "$TAG" "$RUNNER_TEMP/release/"* --repo "$GITHUB_REPOSITORY"
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false

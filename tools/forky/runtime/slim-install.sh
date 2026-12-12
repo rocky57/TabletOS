@@ -54,5 +54,8 @@ MaxRetentionSec=7day
 MaxFileSec=1day
 CONF
 printf 'forky-slim-v1\n' > "$root/usr/share/tabletos/build-profile"
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+python3 "$here/stability-config.py" --root "$root"
+run apt-get check
 # Do not alter the firewall, password, bootloader or kernel.
 printf 'PASS: fresh Forky Slim package inventory, KDE Connect session autostart, bounded journal\n'
