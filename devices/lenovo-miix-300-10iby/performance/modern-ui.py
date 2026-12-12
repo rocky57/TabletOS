@@ -739,6 +739,194 @@ def modern_system_gesture_available():
     except (ImportError,ValueError,RuntimeError,GLib.Error):return False
 
 
+# BEGIN TABLETOS_NATIVE_GESTURES_V1
+# Reuse the Aurora edge engine without constructing the Aurora Home window.
+NATIVE_GESTURE_IDS=('chromium','chromium-browser','Chromium','org.chromium.Chromium',
+                    'google-chrome','google-chrome-stable','Google-chrome','Google-chrome-stable',
+                    'com.google.Chrome','firefox','firefox-esr','org.mozilla.firefox',
+                    'brave-browser','brave-browser-stable','com.brave.Browser',
+                    'Thunar','thunar','org.xfce.Thunar','org.gnome.Nautilus')
+NATIVE_GESTURE_RESULTS=('ready','disabled','unsupported','start-failed','stopped','locked',
+                        'busy','no-active','osk-unknown','osk-hidden','osk-hide-failed',
+                        'osk-shown','osk-show-failed','overview-shortcut','overview-failed',
+                        'shortcut-unavailable','back-shortcut','back-failed','escape','escape-failed',
+                        'focus-changed','unknown')
+
+
+def native_gesture_config():
+    import os
+    from pathlib import Path
+    return Path(os.environ.get('XDG_CONFIG_HOME') or str(Path.home()/'.config'))
+
+
+def native_gesture_enabled(config):
+    # The reset-profile action removes old Aurora preferences. A separate
+    # opt-out is deliberate and remains respected by future cumulative OTAs.
+    return not (config/'tabletos'/'native-gestures-disabled').exists()
+
+
+def native_gesture_allowed(config,performance):
+    return bool(performance and native_gesture_enabled(config) and not native_home_allowed(config,performance))
+
+
+def native_gesture_runtime():
+    import os,stat
+    from pathlib import Path
+    raw=os.environ.get('XDG_RUNTIME_DIR')
+    if not raw:return None
+    p=Path(raw)
+    try:
+        s=p.lstat()
+        if p.is_absolute() and p.resolve()==p and stat.S_ISDIR(s.st_mode) and s.st_uid==os.getuid() and not s.st_mode&0o022:return p
+    except OSError:pass
+    return None
+
+
+def native_gesture_status(kind,value):
+    import json,os,tempfile
+    if kind not in ('service','menu','back','keyboard') or value not in NATIVE_GESTURE_RESULTS:return
+    runtime=native_gesture_runtime()
+    if runtime is None:return
+    dest=runtime/('tabletos-native-gesture-'+kind+'.json')
+    try:
+        fd,tmp=tempfile.mkstemp(prefix='.native-gesture-',dir=runtime)
+        try:
+            with os.fdopen(fd,'w') as f:json.dump({'status':value},f);f.write('\n')
+            os.replace(tmp,dest)
+        finally:
+            if os.path.exists(tmp):os.unlink(tmp)
+    except OSError:pass
+
+
+def native_gesture_zone(width,height):
+    # Same logical geometry as the successful Forky 0.7.12+ edge policy.
+    if width<=0 or height<=0:return None
+    if width>height:return (min(8,width//20),22,True)
+    return (max(0,(width-220)//2),22,False)
+
+
+def native_gesture_swipe(direction,dx,dy,landscape=False):
+    if direction=='menu':
+        return dy<=(-28 if landscape else -55) and abs(dy)>=(1.15 if landscape else 1.5)*abs(dx)
+    return direction=='back' and dx<=(-40 if landscape else -45) and abs(dx)>=(1.25 if landscape else 1.4)*abs(dy)
+
+
+def native_gesture_overview_key(run):
+    import ast
+    # Respect the current user's configured shortcuts, never silently change
+    # GSettings. Only emit known Phosh bindings, not arbitrary key strings.
+    for setting,key in (('toggle-overview','s'),('toggle-application-view','a')):
+        ok,out=run(['/usr/bin/gsettings','get','org.gnome.shell.keybindings',setting],1.2)
+        if not ok:continue
+        try:bindings=ast.literal_eval(out.removeprefix('@as ').strip())
+        except (ValueError,SyntaxError):continue
+        if isinstance(bindings,list) and any(isinstance(v,str) and v.casefold()=='<super>'+key for v in bindings):return key
+    return None
+
+
+def native_gesture_perform(direction,allowed,run,osk,hide_osk):
+    # Every input action is fixed and is guarded against locked/unknown state.
+    if not allowed():return 'locked'
+    if direction=='keyboard':
+        if not allowed():return 'locked'
+        ok,_=run(['/usr/bin/busctl','--user','--auto-start=no','--timeout=2s','call','sm.puri.OSK0','/sm/puri/OSK0','sm.puri.OSK0','SetVisible','b','true'],2.3)
+        return 'osk-shown' if ok else 'osk-show-failed'
+    if direction not in ('menu','back'):return 'unknown'
+    visible=osk()
+    if visible is True:
+        if not allowed():return 'locked'
+        if not hide_osk():return 'osk-hide-failed'
+        if direction=='back':return 'osk-hidden'
+    elif visible is not False and direction=='back':return 'osk-unknown'
+    active=['/usr/bin/wlrctl','toplevel','find','state:active']
+    if not run(active,1.8)[0]:return 'no-active'
+    if direction=='menu':
+        key=native_gesture_overview_key(run)
+        if not key:return 'shortcut-unavailable'
+        if not allowed():return 'locked'
+        # A Phosh shortcut toggles the overview. Don't issue it with no active
+        # foreign toplevel (the home screen may already be visible).
+        if not run(active,1.8)[0]:return 'no-active'
+        if not allowed():return 'locked'
+        ok,_=run(['/usr/bin/wtype','-M','logo','-k',key,'-m','logo'],1.8)
+        return 'overview-shortcut' if ok else 'overview-failed'
+    matched=active+['app_id:'+i for i in NATIVE_GESTURE_IDS]
+    back=run(matched,1.8)[0]
+    if not allowed():return 'locked'
+    if osk() is not False:return 'osk-unknown'
+    if not run(active,1.8)[0] or run(matched,1.8)[0]!=back:return 'focus-changed'
+    if not allowed():return 'locked'
+    if back:
+        # wtype -M presses, -m releases; the previous code reversed them.
+        ok,_=run(['/usr/bin/wtype','-M','alt','-k','Left','-m','alt'],1.8)
+        return 'back-shortcut' if ok else 'back-failed'
+    ok,_=run(['/usr/bin/wtype','-k','Escape'],1.8)
+    return 'escape' if ok else 'escape-failed'
+
+
+def native_gesture_action(direction,dead,unlocked,busy):
+    import threading
+    if direction not in ('menu','back','keyboard'):return
+    if dead[0] or not unlocked[0]:native_gesture_status(direction,'locked');return
+    if busy[0]:native_gesture_status(direction,'busy');return
+    busy[0]=True
+    def allowed():
+        return not dead[0] and unlocked[0] and native_gesture_allowed(native_gesture_config(),True) and modern_session_unlocked()
+    def worker():
+        try:
+            result=native_gesture_perform(direction,allowed,modern_short_command,modern_osk_visible,modern_hide_osk)
+            native_gesture_status(direction,result)
+        except Exception:native_gesture_status(direction,'unknown')
+        finally:
+            def done():busy[0]=False;return False
+            GLib.idle_add(done)
+    threading.Thread(target=worker,daemon=True).start()
+
+
+def native_gesture_service():
+    import fcntl,os,signal,stat
+    from pathlib import Path
+    if os.geteuid()==0:return 1
+    perf=Path('/usr/lib/tabletos/performance/mode_manager.py').is_file()
+    config=native_gesture_config()
+    if not native_gesture_allowed(config,perf):return 0
+    runtime=native_gesture_runtime()
+    if runtime is None:return 1
+    # A second launch from the settings UI or session autostart is harmless.
+    lockfd=os.open(runtime/'tabletos-native-gestures.lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
+    try:
+        s=os.fstat(lockfd)
+        if not stat.S_ISREG(s.st_mode) or s.st_uid!=os.getuid():return 1
+        try:fcntl.flock(lockfd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:return 0
+        if not modern_system_gesture_available() or Gdk.Screen.get_default() is None:
+            native_gesture_status('service','unsupported');return 1
+        # Only the existing layer surfaces are created. No home GTK window,
+        # widgets, catalog monitor, performance gauges or background browser.
+        class ScreenOnly:
+            def get_screen(self):return Gdk.Screen.get_default()
+        try:stop=modern_start_system_gestures(ScreenOnly(),lambda *_:None,native=True)
+        except Exception as err:
+            native_gesture_status('service','start-failed');print('Native gestures:',type(err).__name__,file=sys.stderr);return 1
+        native_gesture_status('service','ready')
+        def quit_service():
+            Gtk.main_quit();return False
+        def check_pref():
+            if not native_gesture_allowed(config,perf):return quit_service()
+            return True
+        timer=GLib.timeout_add_seconds(2,check_pref)
+        signals=[GLib.unix_signal_add(GLib.PRIORITY_DEFAULT,sig,quit_service) for sig in (signal.SIGTERM,signal.SIGINT)]
+        try:Gtk.main()
+        finally:
+            stop()
+            for source in [timer]+signals:
+                if GLib.MainContext.default().find_source_by_id(source):GLib.source_remove(source)
+            native_gesture_status('service','stopped')
+        return 0
+    finally:os.close(lockfd)
+# END TABLETOS_NATIVE_GESTURES_V1
+
+
 def modern_focus_home(window):
     # Never close external applications or launch duplicate home windows.
     for dialog in Gtk.Window.list_toplevels():
@@ -762,7 +950,7 @@ def modern_system_swipe(direction,dx,dy,landscape=False):
     return direction=='back' and dx<=-55 and abs(dx)>=1.5*abs(dy)
 
 
-def modern_start_system_gestures(window, local_navigation):
+def modern_start_system_gestures(window, local_navigation, native=False):
     """Opt-in single-output Wayland layer surfaces, no root or /dev/input access.
 
     Phosh owns its native bar; our bottom target is immediately above it.
@@ -782,11 +970,17 @@ def modern_start_system_gestures(window, local_navigation):
         monitor=display.get_monitor(0)
         if monitor is None:return
         rect=monitor.get_geometry();policy=modern_bottom_zone(rect.width,rect.height)
+        if native:policy=native_gesture_zone(rect.width,rect.height)
         if policy is None or policy==bottom_policy[0]:return
         margin,height,_landscape=policy;surface,area=bottom[0]
         Layer.set_margin(surface,Layer.Edge.LEFT,margin);Layer.set_margin(surface,Layer.Edge.RIGHT,margin)
         area.set_size_request(1,height);surface.set_size_request(1,height);surface.resize(1,height)
         bottom_policy[0]=policy
+        if native:
+            # Native mode uses the proven wide landscape strip on both suites.
+            target=max(1,rect.width-2*margin)
+            area.set_size_request(target,height);surface.set_size_request(target,height)
+            surface.set_default_size(target,height);surface.resize(target,height)
     def show_if_safe():
         visible=not dead[0] and unlocked[0] and display.get_n_monitors()==1
         if visible:update_bottom_geometry()
@@ -811,6 +1005,8 @@ def modern_start_system_gestures(window, local_navigation):
         bus.call('org.gnome.ScreenSaver','/org/gnome/ScreenSaver','org.gnome.ScreenSaver','GetActive',None,GLib.VariantType.new('(b)'),Gio.DBusCallFlags.NO_AUTO_START,600,None,done)
         return True
     def action(direction):
+        if native:
+            native_gesture_action(direction,dead,unlocked,busy);return
         if dead[0] or not unlocked[0] or busy[0]:return
         busy[0]=True
         def worker():
@@ -871,6 +1067,9 @@ def modern_start_system_gestures(window, local_navigation):
         area.set_name('tabletos-gesture-drawing')
         area.get_style_context().add_provider(provider,Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         area.add_events(Gdk.EventMask.TOUCH_MASK);surface.add(area)
+        if native and direction=='back':
+            Layer.set_margin(surface,Layer.Edge.TOP,56);Layer.set_margin(surface,Layer.Edge.BOTTOM,96)
+            surface.set_default_size(44,120);area.set_size_request(44,1)
         if direction=='menu':bottom[0]=(surface,area);update_bottom_geometry()
         state={'start':0.,'source':0,'valid':False,'y':0.}
         def draw(w,cr):
@@ -897,6 +1096,7 @@ def modern_start_system_gestures(window, local_navigation):
         def begin(_g,x,y):state['valid']=False;state['y']=y;state['x']=x
         def update(g,dx,dy):
             good=modern_system_swipe(direction,dx,dy,bool(bottom_policy[0] and bottom_policy[0][2]))
+            if native:good=native_gesture_swipe(direction,dx,dy,bool(bottom_policy[0] and bottom_policy[0][2]))
             if good:state['valid']=True;g.set_state(Gtk.EventSequenceState.CLAIMED)
         def end(g,dx,dy):
             update(g,dx,dy)
@@ -906,6 +1106,17 @@ def modern_start_system_gestures(window, local_navigation):
         def destroy(*_):
             if state['source']:GLib.source_remove(state['source']);state['source']=0
         surface.connect('destroy',destroy);surface.gesture_drag=drag
+        # Forky already installs its original long press. Trixie gets the
+        # same center-hold action in native mode, without altering Aurora.
+        if native and direction=='menu' and not hasattr(surface,'gesture_hold'):
+            hold=Gtk.GestureLongPress.new(area);hold.set_touch_only(True);hold.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+            def native_hold(g,x,y):
+                width=area.get_allocated_width()
+                if state['valid'] or not unlocked[0] or dead[0] or abs(x-width/2)>min(110,width/4):return
+                state['valid']=False
+                drag.set_state(Gtk.EventSequenceState.DENIED)
+                g.set_state(Gtk.EventSequenceState.CLAIMED);action('keyboard')
+            hold.connect('pressed',native_hold);surface.gesture_hold=hold
         surfaces.append(surface)
     def stop():
         if dead[0]:return

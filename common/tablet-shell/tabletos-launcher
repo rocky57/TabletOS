@@ -210,7 +210,16 @@ def native_home_allowed(config,performance):
 
 
 if __name__ == '__main__':
-    if '--home' in sys.argv and not native_home_allowed(PREF.parent.parent,Path('/usr/lib/tabletos/performance/mode_manager.py').is_file()):sys.exit(0)
+    if '--native-gestures' in sys.argv:
+        sys.exit(native_gesture_service() if 'native_gesture_service' in globals() else 1)
+    if '--home' in sys.argv:
+        performance=Path('/usr/lib/tabletos/performance/mode_manager.py').is_file()
+        if not native_home_allowed(PREF.parent.parent,performance):
+            if performance and 'native_gesture_service' in globals() and native_gesture_allowed(native_gesture_config(),performance):
+                # Reuse the already installed XDG autostart entry, but replace
+                # --home so the VM gate and process list distinguish the agent.
+                os.execv(sys.executable,[sys.executable,str(Path(__file__).resolve()),'--native-gestures'])
+            sys.exit(0)
     if '--aurora-tube' in sys.argv:
         if 'modern_tube_dialog' in globals():
             modern_tube_dialog(None)

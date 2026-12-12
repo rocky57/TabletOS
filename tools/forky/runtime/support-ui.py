@@ -438,6 +438,52 @@ def ls_write_bundle(folder,active=True):
 # END TABLETOS_LOCALSEND_DIAGNOSTICS_V1
 
 
+# BEGIN TABLETOS_NATIVE_GESTURE_REPORT_V1
+NATIVE_REPORT_RESULTS=('ready','disabled','unsupported','start-failed','stopped','locked',
+                       'busy','no-active','osk-unknown','osk-hidden','osk-hide-failed',
+                       'osk-shown','osk-show-failed','overview-shortcut','overview-failed',
+                       'shortcut-unavailable','back-shortcut','back-failed','escape','escape-failed',
+                       'focus-changed','unknown')
+
+
+def native_gesture_snapshot():
+    import fcntl,json,os,stat
+    from pathlib import Path
+    config=Path(os.environ.get('XDG_CONFIG_HOME') or str(Path.home()/'.config'))
+    report={'schema':1,'enabled':not (config/'tabletos/native-gestures-disabled').exists(),
+            'aurora_autostart':(config/'tabletos/aurora-autostart').is_file() and not (config/'tabletos/no-autostart').exists(),
+            'service_running':None,'outcomes':{}}
+    raw=os.environ.get('XDG_RUNTIME_DIR')
+    if not raw:return report
+    runtime=Path(raw)
+    try:
+        s=runtime.lstat()
+        if not runtime.is_absolute() or runtime.resolve()!=runtime or not stat.S_ISDIR(s.st_mode) or s.st_uid!=os.getuid() or s.st_mode&0o022:return report
+        try:
+            fd=os.open(runtime/'tabletos-native-gestures.lock',os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+            try:
+                st=os.fstat(fd)
+                if stat.S_ISREG(st.st_mode) and st.st_uid==os.getuid():
+                    try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB);report['service_running']=False
+                    except BlockingIOError:report['service_running']=True
+            finally:os.close(fd)
+        except FileNotFoundError:report['service_running']=False
+        except OSError:pass
+        for kind in ('service','menu','back','keyboard'):
+            try:
+                fd=os.open(runtime/('tabletos-native-gesture-'+kind+'.json'),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+                with os.fdopen(fd,'rb') as f:
+                    st=os.fstat(f.fileno())
+                    if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or st.st_size>1024:continue
+                    data=json.loads(f.read(1025))
+                value=data.get('status') if isinstance(data,dict) else None
+                if value in NATIVE_REPORT_RESULTS:report['outcomes'][kind]=value
+            except (OSError,ValueError,TypeError):pass
+    except OSError:pass
+    return report
+# END TABLETOS_NATIVE_GESTURE_REPORT_V1
+
+
 def snapshot():
     checks=[
         ('Kernel',['uname','-r']),
@@ -566,6 +612,7 @@ def make_bundle(folder):
             z.writestr('system.txt',report)
             z.writestr('multimedia.json',json.dumps(multimedia,indent=2,ensure_ascii=False)+'\n')
             z.writestr('localsend.json',json.dumps(localsend_report,indent=2,ensure_ascii=False)+'\n')
+            z.writestr('native-gestures.json',json.dumps(native_gesture_snapshot(),indent=2,ensure_ascii=False)+'\n')
             z.writestr('Widevine-test.html',MEDIA_EME_HTML)
             z.writestr('journal-events.jsonl',events if rc==0 else 'System journal unavailable (collector rc='+str(rc)+').\n')
             for name,data in history().items():z.writestr(name,data)

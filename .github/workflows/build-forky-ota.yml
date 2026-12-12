@@ -13,6 +13,7 @@ on:
       - 'tests/test-live-catalog.py'
       - 'tests/test-clean-baseline.py'
       - 'tests/test-localsend-diagnostics.py'
+      - 'tests/test-native-gestures.py'
       - 'tests/test-thunar-touch.py'
       - 'tests/test-splash-boot.py'
       - 'tests/test-kids-v2-ota.py'
@@ -42,6 +43,7 @@ jobs:
           python3 tests/test-live-catalog.py
           python3 tests/test-clean-baseline.py
           python3 tests/test-localsend-diagnostics.py
+          python3 tests/test-native-gestures.py
           python3 tests/test-thunar-touch.py
           python3 tests/test-splash-boot.py
           python3 tests/test-kids-v2-ota.py

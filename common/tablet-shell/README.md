@@ -24,3 +24,7 @@ The package now also installs an update center, public GitHub release updater an
 
 ### LocalSend diagnostics (0.6.28 / 0.7.16)
 Use Updates > LocalSend: startup and network diagnostics, or `tabletos-update-ui --localsend-report` as the graphical user. Close LocalSend before active tests. The Forky support archive includes a passive localsend.json snapshot. The probe does not reconfigure firewall, graphics or packages; no raw app logs, transfers or IP addresses are exported.
+
+
+### Native Phosh gestures (0.6.29 / 0.7.17)
+Native Home remains the default. The existing XDG autostart launches a lightweight, single-instance gesture agent instead of the Aurora window on eligible Miix images. Bottom swipe invokes a configured Phosh overview shortcut; right swipe hides OSK or sends Alt+Left to supported browsers/file managers, Escape otherwise. Center long press requests OSK. No raw input capture, no root, no input on locked/unknown screen, no new DEB paths. Disable from Updates > Gesty Aurora w natywnym Phosh. If dependencies are missing, install the existing gesture packages via Updates. The Forky support archive includes fixed-enum native-gestures.json. Physical gesture validation required.
