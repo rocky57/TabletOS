@@ -31,6 +31,33 @@ class Slim(unittest.TestCase):
             S['kids'](r);self.assertIn('Depends: brave-browser',(p/'build.sh').read_text());self.assertIn('exec brave-browser',(p/'tabletos-kids').read_text())
     def test_runtime_shell_syntax(self):
         for p in (HERE/'runtime').glob('*.sh'):subprocess.run(['bash','-n',str(p)],check=True)
+    def test_rootfs_chroot_checks(self):
+        # Portable proof that the final overlay validates the in-image path.
+        fixture = """# Use the packaged mobile session instead of inventing a compositor.
+fonts-liberation chromium firefox-esr mpv
+run dpkg -i /var/tmp/tabletos-build/kids/tabletos-kids_2.0.0_all.deb
+for executable in /usr/bin/phosh-session /usr/bin/chromium; do
+  [[ -x "$root$executable" ]] || { echo "Missing $executable"; exit 1; }
+done
+x-scheme-handler/http=chromium.desktop
+x-scheme-handler/https=chromium.desktop
+text/html=chromium.desktop
+python3 "$repo/common/system/install-localsend.py" "$root" "$arch"
+"""
+        output=S['rootfs'](fixture)
+        self.assertIn('run test -x "$executable"',output)
+        self.assertNotIn('[[ -x "$root$executable" ]]',output)
+        self.assertIn('/usr/bin/brave-browser /usr/bin/kdeconnect-cli',output)
+        # The command sent to chroot has a target-absolute path, not host prefix.
+        line=next(l for l in output.splitlines() if 'run test -x "$executable"' in l)
+        script='set -eu\nroot=/nonexistent-rootfs\nexecutable=/usr/bin/brave-browser\nrun(){ [[ "$1" == test && "$2" == -x && "$3" == /usr/bin/brave-browser ]]; }\n'+line+'\n'
+        subprocess.run(['bash','-c',script],check=True)
+        install=(HERE/'runtime/slim-install.sh').read_text()
+        for item in ('run test -x /usr/bin/brave-browser','run test -x "$executable"','run test -f /usr/share/applications/brave-browser.desktop','run test -x "$p" && run test -f "$p"'):
+            self.assertIn(item,install)
+        for item in ('[[ -x $root/usr/bin/brave-browser','[[ -x $root$p'):
+            self.assertNotIn(item,install)
+
     def test_prepared_profile_composition(self):
         if not REPO:self.skipTest('Full repository not available in payload-only mode')
         root=HERE.parents[1]
@@ -49,6 +76,8 @@ class Slim(unittest.TestCase):
             self.assertNotIn('fonts-liberation chromium firefox-esr',fs)
             self.assertNotIn('python3 "$repo/common/system/install-localsend.py"',fs)
             self.assertIn('runtime/slim-install.sh',fs)
+            self.assertIn('run test -x "$executable"',fs)
+            self.assertNotIn('[[ -x "$root$executable" ]]',fs)
             self.assertIn('Depends: brave-browser',(r/'common/kids/build.sh').read_text())
             for name in ('common/system/build-rootfs.sh','common/system/tabletos-web','common/tablet-shell/build.sh','common/kids/build.sh','common/kids/tabletos-kids','devices/lenovo-miix-300-10iby/performance/install-graphics.sh','devices/lenovo-miix-300-10iby/performance/gui-probe.sh'):
                 subprocess.run(['bash','-n',str(r/name)],check=True)

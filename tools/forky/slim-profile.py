@@ -184,6 +184,11 @@ def rootfs(s):
     s=once(s,'fonts-liberation chromium firefox-esr mpv','fonts-liberation brave-browser kdeconnect qt6-wayland yt-dlp quickjs mpv procps pulseaudio-utils')
     s=once(s,'tabletos-kids_2.0.0_all.deb','tabletos-kids_'+KIDS_VERSION+'_all.deb')
     s=once(s,'/usr/bin/phosh-session /usr/bin/chromium','/usr/bin/phosh-session /usr/bin/brave-browser /usr/bin/kdeconnect-cli')
+    # TABLETOS_SLIM_CHROOT_EXEC_CHECK
+    # Absolute symlinks in the target (e.g. /etc/alternatives/brave-browser)
+    # must resolve in that target, not in the host or Docker build container.
+    s=once(s,'  [[ -x "$root$executable" ]] || { echo "Missing $executable"; exit 1; }',
+           '  run test -x "$executable" || { echo "Missing $executable inside target rootfs"; run ls -ld "$executable" || true; exit 1; }')
     if s.count('=chromium.desktop')!=3:raise ValueError('Unexpected default web associations')
     s=s.replace('=chromium.desktop','=brave-browser.desktop')
     s=once(s,'python3 "$repo/common/system/install-localsend.py" "$root" "$arch"','bash "$repo/tools/forky/runtime/slim-install.sh" "$root"')
