@@ -1407,28 +1407,50 @@ def modern_tube_version_ok(version):
     return bool(match and tuple(map(int,match.groups())) >= (2025,11,12))
 
 
+# BEGIN TABLETOS_AURORATUBE_AV_V1
+TUBE_DECODERS = ('copy','software','auto')
+TUBE_AUDIO = ('auto','pipewire','pulse','alsa')
+
+
 def modern_tube_format(quality):
-    # Bay Trail handles H.264 better than VP9/AV1. Separate video + audio
-    # is common on YouTube. Keep every fallback bounded to avoid 4K playback.
+    # Prefer H.264 + AAC; every fallback contains an audio stream. Never
+    # request a video-only format or an unbounded high-resolution stream.
     if quality not in (480,720):raise ValueError('Unsupported quality')
-    return (f'bv[height<={quality}][vcodec^=avc1]+ba[acodec^=mp4a]/'
-            f'b[height<={quality}][vcodec^=avc1]/'
-            'bv[height<=480][vcodec^=avc1]+ba/'
-            'b[height<=480]/bv[height<=480]+ba')
+    avc=f'[height<={quality}][vcodec^=avc1]'
+    low='[height<=480]'
+    return (f'bv{avc}+ba[acodec^=mp4a]/b{avc}[acodec^=mp4a]/'
+            f'bv{avc}+ba/b{avc}[acodec!=none]/'
+            f'bv{low}+ba/b{low}[acodec!=none]')
 
 
-def modern_tube_player_args(mpv,tool,qjs,video,quality=720):
+def modern_tube_av_args(quality,decoder='copy',audio='auto'):
+    if quality not in (480,720) or decoder not in TUBE_DECODERS or audio not in TUBE_AUDIO:
+        raise ValueError('Unsupported playback mode')
+    if decoder=='software':quality=min(480,quality)
+    hwdec={'copy':'vaapi-copy','software':'no','auto':'auto-safe'}[decoder]
+    # Use the simple OpenGL VO on the old Intel GPU. The copy path keeps
+    # hardware decode but avoids direct VA-API surface interop with the VO.
+    opts=['--vo=gpu','--gpu-api=opengl','--hwdec='+hwdec,'--hwdec-codecs=h264',
+          '--aid=auto','--mute=no','--volume=70','--audio-channels=stereo',
+          '--audio-fallback-to-null=no']
+    if audio!='auto':opts.append('--ao='+audio)
+    return quality,opts
+
+
+def modern_tube_player_args(mpv,tool,qjs,video,quality=720,decoder='copy',audio='auto'):
     import re
     if not re.fullmatch(r'[A-Za-z0-9_-]{11}',video):raise ValueError('Invalid YouTube video ID')
     if not all((mpv,tool,qjs)):raise ValueError('Missing playback dependencies')
-    # Fixed Debian paths only. Never pass user configuration or browser cookies.
     if any(c in str(p) for p in (tool,qjs) for c in (',','\n','\r','=')):
         raise ValueError('Unsupported executable path')
-    return [mpv,'--no-config','--no-input-terminal','--msg-level=all=warn',
-            '--hwdec=auto-safe','--force-window=yes','--ytdl=yes',
+    quality,opts=modern_tube_av_args(quality,decoder,audio)
+    return [mpv,'--no-config','--no-input-terminal',
+            '--msg-level=all=warn,cplayer=info,ao=info,vd=info,vo=info',*opts,
+            '--force-window=yes','--ytdl=yes',
             '--script-opts=ytdl_hook-ytdl_path='+str(tool),
             '--ytdl-raw-options=ignore-config=,js-runtimes=quickjs:'+str(qjs)+',remote-components=ejs:github,socket-timeout=12,retries=1',
             '--ytdl-format='+modern_tube_format(quality),'--','https://www.youtube.com/watch?v='+video]
+# END TABLETOS_AURORATUBE_AV_V1
 
 
 def modern_tube_error(text):
@@ -1468,7 +1490,14 @@ def modern_tube_dialog(window):
     go=Gtk.Button(label='Szukaj');row=modern_box(False,6);row.pack_start(query,True,True,0);row.pack_end(go,False,False,0);box.pack_start(row,False,False,0)
     quality=Gtk.ComboBoxText();quality.append('720','Auto / max 720p');quality.append('480','Max 480p');quality.set_active_id('720')
     box.pack_start(quality,False,False,0)
-    status=Gtk.Label(label='MPV: H.264, do 720p. EJS z projektu yt-dlp jest pobierany przy odtwarzaniu, gdy potrzeba.',xalign=0,wrap=True);status.set_max_width_chars(50);box.pack_start(status,False,False,0)
+    # Per-playback controls, no global audio or graphics changes.
+    decoder=Gtk.ComboBoxText()
+    for key,label in (('copy','VA-API Copy (zalecany Miix)'),('software','Programowy (maks. 480p)'),('auto','Auto GPU (diagnostyka)')):decoder.append(key,label)
+    decoder.set_active_id('copy');box.pack_start(decoder,False,False,0)
+    audio=Gtk.ComboBoxText()
+    for key,label in (('auto','Dzwiek: domyslne wyjscie'),('pipewire','Dzwiek: PipeWire'),('pulse','Dzwiek: PulseAudio'),('alsa','Dzwiek: ALSA')):audio.append(key,label)
+    audio.set_active_id('auto');box.pack_start(audio,False,False,0)
+    status=Gtk.Label(label='MPV: VA-API Copy, H.264 do 720p. Zielony obraz? Wybierz tryb programowy. Brak dzwieku? Sprawdz wyjscie w Phosh lub zmien backend audio. EJS pobierany w razie potrzeby.',xalign=0,wrap=True);status.set_max_width_chars(50);box.pack_start(status,False,False,0)
     buttons=modern_box(False,6)
     install=Gtk.Button(label='Napraw silnik');buttons.pack_start(install,True,True,0)
     browser=Gtk.Button(label='YouTube w WWW');buttons.pack_start(browser,True,True,0)
@@ -1503,15 +1532,17 @@ def modern_tube_dialog(window):
         mpv,tool,qjs=(shutil.which(n) for n in ('mpv','yt-dlp','qjs'))
         if not all((mpv,tool,qjs)):
             message('Brak MPV, yt-dlp lub QuickJS. Wybierz Napraw silnik.');return
-        chosen=int(quality.get_active_id() or '720');playing[0]=True
-        message('Uruchamianie MPV, maks. '+str(chosen)+'p...')
+        chosen=int(quality.get_active_id() or '720');mode=decoder.get_active_id() or 'copy';ao=audio.get_active_id() or 'auto'
+        if mode=='software':chosen=min(480,chosen)
+        playing[0]=True
+        message('Uruchamianie MPV, maks. '+str(chosen)+'p / '+mode+' / audio '+ao+'...')
         def worker():
             detail='';hint='Odtwarzanie zakonczone.'
             try:
                 version=subprocess.run([tool,'--version'],capture_output=True,text=True,timeout=12,check=True).stdout.strip()
                 if not modern_tube_version_ok(version):
                     raise RuntimeError('Nieaktualny yt-dlp '+version+'; wybierz Napraw silnik.')
-                args=modern_tube_player_args(mpv,tool,qjs,video,chosen)
+                args=modern_tube_player_args(mpv,tool,qjs,video,chosen,mode,ao)
                 with subprocess.Popen(args,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT) as proc:
                     tail=b''
                     while True:
@@ -1519,9 +1550,13 @@ def modern_tube_dialog(window):
                         if not chunk:break
                         tail=(tail+chunk)[-8192:]
                     rc=proc.wait()
+                # Keep the bounded, URL-redacted log even after a normal exit:
+                # silent audio or green video may not produce a nonzero exit.
+                detail='yt-dlp '+version+'; MPV exit '+str(rc)+'; '+mode+'; audio '+ao+'\n'+tail.decode('utf-8','replace')
                 if rc:
-                    hint='MPV nie odtworzyl filmu (kod '+str(rc)+'). Sprobuj 480p, Napraw silnik lub YouTube w WWW.'
-                    detail='yt-dlp '+version+'; MPV exit '+str(rc)+'\n'+tail.decode('utf-8','replace')
+                    hint='MPV kod '+str(rc)+'. Sprobuj innego trybu wideo/audio lub Napraw silnik.'
+                else:
+                    hint='Odtwarzanie zakonczone. W razie problemow wybierz inny tryb i Kopiuj log.'
             except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as exc:
                 hint='Nie mozna uruchomic odtwarzania. Wybierz Napraw silnik lub YouTube w WWW.';detail=str(exc)
             def done():

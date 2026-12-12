@@ -28,3 +28,7 @@ Use Updates > LocalSend: startup and network diagnostics, or `tabletos-update-ui
 
 ### Native Phosh gestures (0.6.29 / 0.7.17)
 Native Home remains the default. The existing XDG autostart launches a lightweight, single-instance gesture agent instead of the Aurora window on eligible Miix images. Bottom swipe invokes a configured Phosh overview shortcut; right swipe hides OSK or sends Alt+Left to supported browsers/file managers, Escape otherwise. Center long press requests OSK. No raw input capture, no root, no input on locked/unknown screen, no new DEB paths. Disable from Updates > Gesty Aurora w natywnym Phosh. If dependencies are missing, install the existing gesture packages via Updates. The Forky support archive includes fixed-enum native-gestures.json. Physical gesture validation required.
+
+
+### AuroraTube AV compatibility (0.6.30 / 0.7.18)
+Default VA-API copy decode with OpenGL rendering. Software decode is limited to 480p; original Auto GPU mode is available for comparison. Audio output selection is local to MPV (auto, PipeWire, PulseAudio, ALSA). Log retained after normal exit, not only errors. No global audio/graphics settings, kernel changes or new package paths.
