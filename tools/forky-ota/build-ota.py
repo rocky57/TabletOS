@@ -11,7 +11,7 @@ import tempfile
 
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
-VERSION='0.7.18'
+VERSION='0.7.19'
 PERF='devices/lenovo-miix-300-10iby/performance'
 
 def load(name,path):
@@ -24,22 +24,15 @@ def prepare(out):
     if any(out.iterdir()):raise ValueError('Output directory must be empty')
     with tempfile.TemporaryDirectory(prefix='forky-ota-') as tmp:
         stage=Path(tmp)
-        for p in ('common/system','common/tablet-shell',PERF,'devices/lenovo-miix-300-10iby/boot','tools/forky','tools/forky-ota'):
+        for p in ('common/system','common/tablet-shell','common/kids',PERF,'devices/lenovo-miix-300-10iby/boot','tools/forky','tools/forky-ota'):
             shutil.copytree(ROOT/p,stage/p,ignore=shutil.ignore_patterns('__pycache__','artifacts','.git'))
         for p in ('TABLETOS_VERSION','TABLETOS_BASE_VERSION'):shutil.copy2(ROOT/p,stage/p)
         F=load('forky_image',stage/'tools/forky/prepare-forky.py');F.prepare(stage)
-        # Compose LocalSend after the native Forky and Kids overlays.
-        load('localsend_ota',ROOT/'tools/localsend-ota.py').prepare(stage)
-        shell=stage/'common/tablet-shell'
-        (shell/'VERSION').write_text(VERSION+'\n')
-        launcher=shell/'tabletos-launcher';text=launcher.read_text()
-        text=O.once(text,"MODERN_VERSION = '0.7.1'",f"MODERN_VERSION = '{VERSION}'")
-        text=O.once(text,"    except OSError: return '0.7.1'",f"    except OSError: return '{VERSION}'")
-        # Do not recreate first-boot state or enable gestures over user preferences.
-        compile(text,str(launcher),'exec');launcher.write_text(text)
-        build=shell/'build.sh';src=build.read_text()
-        src=O.once(src,'DEB="TabletOS-Shell_${VERSION}_all.deb"','python3 "$ROOT/../../tools/forky-ota/overlay.py" package "$STAGE" "$ROOT/../../tools/forky/runtime"\nDEB="TabletOS-Shell_${VERSION}_all.deb"')
-        build.write_text(src)
+        # Identical shell composition to the fresh Slim image. Existing installs
+        # are not purged and keep their original apt packages and user data.
+        S=load('forky_slim',stage/'tools/forky/slim-profile.py')
+        S.shell(stage,VERSION);S.kids(stage)
+        shell=stage/'common/tablet-shell';build=shell/'build.sh'
         subprocess.run(['bash',str(build),str(out),'performance'],check=True)
         # Validate using the exact updater that will consume the DEB.
         import runpy
@@ -47,15 +40,15 @@ def prepare(out):
         pkg=out/f'TabletOS-Shell_{VERSION}_all.deb'
         api['validate_deb'](pkg,VERSION,performance=True)
         for name in ('tabletos-update','tabletos-update-terminal'):
-            for action in ('kids-install','localsend-install','splash-install','vscode-install'):
+            for action in ('kids-install','splash-install','vscode-install'):
                 assert action in (shell/name).read_text(),(name,action)
-        for action in ('localsend-install','splash-install','vscode-install'):
+        for action in ('kids-install','splash-install','vscode-install'):
             assert action in (shell/'tabletos-update-ui').read_text(),action
         print('PASS: real Forky DEB validated by the packaged updater')
         # Kids is a separate package (never broaden the shell allowlist).
         kidsdir=stage/'kids-deb';kidsdir.mkdir()
-        subprocess.run(['bash',str(ROOT/'common/kids/build.sh'),str(kidsdir)],check=True)
-        kids=kidsdir/'tabletos-kids_2.0.0_all.deb'
+        subprocess.run(['bash',str(stage/'common/kids/build.sh'),str(kidsdir)],check=True)
+        kids=kidsdir/'tabletos-kids_2.0.1_all.deb'
         api['validate_kids_deb'](kids)
         dest=out/kids.name;shutil.copy2(kids,dest)
         with (out/'SHA256SUMS').open('a') as f:

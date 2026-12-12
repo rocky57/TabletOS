@@ -63,3 +63,10 @@ hardware rendering (DRI/Crocus and VA-API H.264). Compare cold boot and idle
 RAM with Stable using the existing Performance and Health Check panels.
 Debian Testing can temporarily lose packages or lag security updates.
 This preview is not a supported Stable distribution upgrade.
+
+
+## Forky Slim full image
+
+Image ABI 0.7.1, initial shell 0.7.19. Use the Windows installer Forky channel and a newly written microSD. Keep the existing EFI/boot safety checks. Brave is the only preinstalled browser. KDE Connect replaces LocalSend; pair normally, no firewall bypass, no Plasma desktop. Kids 2.0.1 uses a separate offline Brave profile. Existing OTA installations are not automatically purged; for the clean profile write the full image.
+
+Zbierz logi exports the normal support ZIP plus stability.json, kdeconnect.json and classified kernel/session/audio/KDE events from this and the previous retained boot. Persistent journal is capped at 64 MiB with a seven-day retention target. No credentials, device IDs or raw browser logs are intentionally included. User review before sharing is still recommended. Terminal: /usr/local/bin/tabletos-support --collect. KDE Connect: open the app and pair; if discovery fails, refresh and collect the ZIP.

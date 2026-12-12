@@ -50,6 +50,7 @@ jobs:
           python3 tests/test-splash-boot.py
           python3 tests/test-kids-v2-ota.py
           python3 tools/forky/test-forky.py
+          python3 tools/forky/test-slim-profile.py --repository
           python3 tools/forky-ota/test-ota.py
           python3 tools/forky-ota/test-browser-input.py
           python3 tools/forky-ota/test-portrait-layout.py
@@ -112,5 +113,5 @@ jobs:
             echo 'Identical version already published'; exit 0
           fi
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "TabletOS Forky OTA $version" --notes 'Experimental only: Miix image 0.7.0 or 0.7.1, Debian Forky. Updates shell, diagnostics and selected configuration. No kernel, EFI, partition or password changes. SHA256 integrity checks, not independent signatures. Restart after installation.'
-          gh release upload "$tag" "ota/TabletOS-Shell_${version}_all.deb" ota/tabletos-kids_2.0.0_all.deb ota/SHA256SUMS --repo "$GITHUB_REPOSITORY"
+          gh release upload "$tag" "ota/TabletOS-Shell_${version}_all.deb" ota/tabletos-kids_2.0.1_all.deb ota/SHA256SUMS --repo "$GITHUB_REPOSITORY"
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
