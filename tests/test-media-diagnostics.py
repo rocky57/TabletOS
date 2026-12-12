@@ -63,7 +63,34 @@ class Multimedia(unittest.TestCase):
         self.assertIn("details['widevine']=media_widevine()",(ROOT/paths[2]).read_text())
         for path in ('.github/workflows/build-ota.yml','.github/workflows/build-forky-ota.yml'):
             self.assertIn('python3 tests/test-media-diagnostics.py',(ROOT/path).read_text())
-        self.assertIn("PERFORMANCE = '0.6.25'",(ROOT/'tools/build-aurora-ota.py').read_text())
-        self.assertIn("VERSION='0.7.13'",(ROOT/'tools/forky-ota/build-ota.py').read_text())
+        stable=self.release_version((ROOT/'tools/build-aurora-ota.py').read_text(),'PERFORMANCE',(0,6,25))
+        self.release_version((ROOT/'tools/forky-ota/build-ota.py').read_text(),'VERSION',(0,7,13))
+        flow=(ROOT/'.github/workflows/build-ota.yml').read_text()
+        self.assertIn(f'publish performance {stable} ota-performance-v{stable}',flow)
+        flow=(ROOT/'.github/workflows/build-forky-ota.yml').read_text()
+        self.assertIn('runpy.run_path("tools/forky-ota/build-ota.py")["VERSION"]',flow)
+        self.assertIn('tag="ota-forky-v$version"',flow)
+        self.assertIn('gh release create "$tag"',flow)
+
+    def release_version(self,source,key,minimum):
+        import re
+        values=[node.value for node in ast.parse(source).body if isinstance(node,ast.Assign)
+                and any(isinstance(t,ast.Name) and t.id==key for t in node.targets)]
+        self.assertEqual(len(values),1,'Missing or ambiguous OTA version: '+key)
+        self.assertIsInstance(values[0],ast.Constant)
+        value=values[0].value
+        self.assertIsInstance(value,str)
+        self.assertRegex(value,r'^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$')
+        self.assertGreaterEqual(tuple(map(int,value.split('.'))),minimum)
+        return value
+
+    def test_release_version_floor(self):
+        for key,minimum,versions in (('PERFORMANCE',(0,6,25),('0.6.25','0.6.26','0.6.100','0.7.0')),
+                                      ('VERSION',(0,7,13),('0.7.13','0.7.14','0.7.100','0.8.0'))):
+            for version in versions:
+                self.assertEqual(self.release_version(f'{key} = {version!r}',key,minimum),version)
+            for version in ('0.0.1','0.6.9','0.6.24','invalid','0.7.13-dev'):
+                with self.assertRaises(AssertionError):self.release_version(f'{key} = {version!r}',key,minimum)
+            with self.assertRaises(AssertionError):self.release_version('OTHER = "9.9.9"',key,minimum)
 
 if __name__=='__main__':unittest.main(verbosity=2)

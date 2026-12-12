@@ -39,7 +39,7 @@ MODERN_APPS = (
 )
 MODERN_BY_ID = {a[0]: a for a in MODERN_APPS}
 MODERN_DOCK = ('apps', 'files', 'internet', 'youtube', 'netflix', 'spotify', 'docs', 'terminal', 'settings', 'performance')
-MODERN_CATEGORIES = ('Wszystkie', 'Multimedia', 'Google', 'Microsoft', 'System')
+MODERN_CATEGORIES = ('Wszystkie', 'Multimedia', 'Google', 'Microsoft', 'System', 'Internet', 'Biuro', 'Grafika', 'Edukacja', 'Gry', 'Narzedzia', 'Inne', 'Ostatnio dodane')
 MODERN_THEMES = {
     'aurora': ('Aurora 2', '#081537', '#153c83', '#533a8b', '#e36c9d', '#ffffff', '#e3eaff', 'rgba(20,33,69,0.69)', 'rgba(255,255,255,0.18)', '#39b8ff'),
     'midnight': ('Midnight', '#080f22', '#182f52', '#253056', '#34355f', '#f4f7ff', '#becde4', 'rgba(12,21,40,0.88)', 'rgba(255,255,255,0.10)', '#66d5ed'),
@@ -202,13 +202,158 @@ def modern_theme_css(name):
 '''
 
 
+# BEGIN TABLETOS_LIVE_CATALOG_V1
+# The curated Aurora shortcuts stay immutable. Installed applications are a
+# separate desktop-ID namespace; Gio handles Exec, Terminal and DBusActivation.
+MODERN_NATIVE = {}
+MODERN_SEARCH_TERMS = {}
+MODERN_RECENT = set()
+MODERN_CATALOG_CATEGORIES = ('Internet', 'Biuro', 'Grafika', 'Edukacja', 'Gry', 'Narzedzia', 'Inne', 'Ostatnio dodane')
+
+
+def modern_native_category(value):
+    tags = set((value or '').split(';'))
+    for names, label in ((('AudioVideo','Audio','Video','Player'), 'Multimedia'),
+                         (('Education','Science'), 'Edukacja'),
+                         (('Game',), 'Gry'), (('Graphics',), 'Grafika'),
+                         (('Office',), 'Biuro'), (('Network',), 'Internet'),
+                         (('Settings','System'), 'System'),
+                         (('Utility','Development'), 'Narzedzia')):
+        if tags.intersection(names):return label
+    return 'Inne'
+
+
+def modern_desktop_id(value):
+    import re
+    return isinstance(value,str) and len(value)<=255 and bool(re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.+@-]*\.desktop',value))
+
+
+def modern_catalog_snapshot(apps, aurora_collection=False):
+    # Only skip explicit aliases for existing curated shortcuts; distinct
+    # applications sharing an executable must not disappear.
+    aliases={'thunar.desktop','org.gnome.console.desktop','org.gnome.settings.desktop',
+             'gnome-control-center.desktop','brave-browser.desktop','com.brave.browser.desktop',
+             'tabletos-performance.desktop','tabletos-health.desktop','tabletos-update.desktop',
+             'tabletos-launcher.desktop'}
+    if aurora_collection:aliases.update(('tabletos-kids.desktop','tabletos-support.desktop'))
+    native={}; rows={}; terms={}; icons={}
+    for app in apps:
+        try:
+            did=app.get_id()
+            if not modern_desktop_id(did) or did.lower() in aliases or not app.should_show():continue
+            key='desktop:'+did
+            if key in rows:continue
+            label=(app.get_display_name() or app.get_name() or did).strip()[:160]
+            if not label:continue
+            category=modern_native_category(getattr(app,'get_categories',lambda:None)())
+            keywords=getattr(app,'get_keywords',lambda:[])() or []
+            generic=getattr(app,'get_generic_name',lambda:None)() or ''
+            desc=app.get_description() or ''
+            terms[key]=' '.join([did,generic,desc,*keywords])[:1000]
+            icon=app.get_icon();icons[key]=icon.to_string() if icon else ''
+            rows[key]=(key,label,category,'desktop',did,'#315a91','#ffffff');native[key]=app
+        except (AttributeError,TypeError,ValueError,RuntimeError):continue
+    return rows,native,terms,icons
+
+
+def modern_catalog_state(raw=None):
+    raw=raw if isinstance(raw,dict) else {}
+    def ids(name,maximum=2048):
+        data=raw.get(name)
+        if not isinstance(data,list):return []
+        out=[];seen=set()
+        for item in data[:maximum*2]:
+            if not isinstance(item,str) or item in seen:continue
+            if item not in MODERN_BY_ID and item!='apps' and not (item.startswith('desktop:') and modern_desktop_id(item[8:])):continue
+            seen.add(item);out.append(item)
+            if len(out)==maximum:break
+        return out
+    return {'initialized':raw.get('initialized') is True,'known':ids('known'),
+            'recent':ids('recent',40),'order':ids('order'),'hidden':ids('hidden'),
+            'dock':ids('dock',16) if isinstance(raw.get('dock'),list) else None}
+
+
+def modern_catalog_reconcile(raw, rows):
+    state=modern_catalog_state(raw)
+    base=[a[0] for a in MODERN_APPS]
+    native=sorted(rows,key=lambda key:(rows[key][1].casefold(),key))
+    ordered=base+native;available=set(ordered)
+    previous=set(state['known']);new=[k for k in native if k not in previous] if state['initialized'] else []
+    state['known']=native;state['initialized']=True
+    state['recent']=(new+[k for k in state['recent'] if k in rows and k not in new])[:40]
+    state['order']=[k for k in state['order'] if k in available]
+    known_order=set(state['order']);state['order'].extend(k for k in ordered if k not in known_order)
+    state['hidden']=[k for k in state['hidden'] if k in available]
+    if state['dock'] is not None:
+        state['dock']=['apps']+[k for k in state['dock'] if k in available and k not in state['hidden']][:15]
+    return state
+
+
+def modern_catalog_dock(state):
+    entries=state['dock'] if state['dock'] is not None else MODERN_DOCK
+    return ['apps']+[k for k in entries if k!='apps' and k in state['order'] and k not in state['hidden']][:15]
+
+
+def modern_catalog_change(state, action, key=None):
+    # Mutates the validated in-memory state, never a package or desktop file.
+    if action=='restore':state['hidden']=[];return True
+    if action=='reset':state['dock']=None;state['hidden']=[];state['order']=[];return True
+    if key=='apps' or key not in state['order']:return False
+    if action in ('pin','unpin','hide'):
+        dock=modern_catalog_dock(state)
+        if action=='pin':
+            if key in state['hidden']:state['hidden'].remove(key)
+            if key not in dock and len(dock)>=16:return False
+            state['dock']=['apps',key]+[k for k in dock if k not in ('apps',key)]
+        elif action=='unpin':state['dock']=[k for k in dock if k!=key]
+        else:
+            if key not in state['hidden']:state['hidden'].append(key)
+            state['dock']=[k for k in dock if k!=key] if key in dock else state['dock']
+        return True
+    if action in ('earlier','later'):
+        order=state['order'];index=order.index(key);target=index+(-1 if action=='earlier' else 1)
+        if not 0<=target<len(order):return False
+        order[index],order[target]=order[target],order[index];return True
+    return False
+
+
+def modern_catalog_file():
+    from pathlib import Path
+    import os
+    return Path(os.environ.get('XDG_CONFIG_HOME') or str(Path.home()/'.config'))/'tabletos'/'launcher-catalog.json'
+
+
+def modern_catalog_load(path):
+    import json
+    try:
+        if path.stat().st_size>512000:return modern_catalog_state()
+        return modern_catalog_state(json.loads(path.read_text()))
+    except (OSError,ValueError,TypeError):return modern_catalog_state()
+
+
+def modern_catalog_save(path,state):
+    import json,os,tempfile
+    from pathlib import Path
+    path.parent.mkdir(parents=True,exist_ok=True)
+    fd,name=tempfile.mkstemp(prefix='.launcher-catalog-',dir=path.parent)
+    try:
+        with os.fdopen(fd,'w',encoding='utf-8') as stream:
+            json.dump(state,stream,ensure_ascii=False,indent=2);stream.write('\n')
+        os.replace(name,path)
+    finally:Path(name).unlink(missing_ok=True)
+
+
+# END TABLETOS_LIVE_CATALOG_V1
+
+
 def modern_match(app, query, category):
     import unicodedata
     def norm(s):
         s = s.casefold().replace('ł', 'l')
         return ''.join(x for x in unicodedata.normalize('NFKD', s) if not unicodedata.combining(x))
-    hay = norm(' '.join(app[:3]) + ' ' + (str(app[4]) if app[3] == 'web' else ''))
-    return (category == 'Wszystkie' or app[2] == category) and all(t in hay for t in norm(query).split())
+    hay = norm(' '.join(app[:3]) + ' ' + (str(app[4]) if app[3] in ('web','desktop') else '') + ' ' + MODERN_SEARCH_TERMS.get(app[0],''))
+    in_category = category == 'Wszystkie' or app[2] == category or (category == 'Ostatnio dodane' and app[0] in MODERN_RECENT)
+    return in_category and all(t in hay for t in norm(query).split())
 
 
 def modern_cpu(previous, text):
@@ -342,6 +487,13 @@ def modern_error(window, text):
 def modern_launch(window, app_id):
     if app_id == 'apps': modern_app_list(window); return
     _, _, _, kind, value, _, _ = MODERN_BY_ID[app_id]
+    if kind == 'desktop':
+        try:
+            app=Gio.DesktopAppInfo.new(value)
+            if app is None or not app.should_show():raise RuntimeError('Aplikacja niedostepna. Odswiez katalog.')
+            if not app.launch([],None):raise RuntimeError('Nie udalo sie uruchomic aplikacji.')
+        except (GLib.Error,OSError,RuntimeError) as err:modern_error(window,str(err))
+        return
     if kind == 'diagnostics':
         if shutil.which('tabletos-health-check'): subprocess.Popen(['tabletos-health-check'])
         else: diagnostics(window)
@@ -1391,10 +1543,29 @@ def create_modern_window():
     grid.set_min_children_per_line(2); grid.set_max_children_per_line(6); grid.set_row_spacing(8); grid.set_column_spacing(8); grid.set_valign(Gtk.Align.START)
     scroll.add(grid)
     cache = {}
+    catalog_smoke='--smoke-test' in sys.argv
+    catalog_state=[modern_catalog_reconcile(modern_catalog_state(),{}) if catalog_smoke else modern_catalog_load(modern_catalog_file())]
     def picture(app_id, size):
         key = (app_id, size)
         if key not in cache:
-            cache[key] = svg_pixbuf(modern_svg(app_id),size,size)
+            if app_id.startswith('desktop:'):
+                pixbuf=None
+                try:
+                    icon=MODERN_NATIVE[app_id].get_icon()
+                    info=Gtk.IconTheme.get_default().lookup_by_gicon(icon,size,Gtk.IconLookupFlags.FORCE_SIZE) if icon else None
+                    if info is not None:pixbuf=info.load_icon()
+                except (GLib.Error,ValueError,RuntimeError,KeyError,AttributeError):pass
+                if pixbuf is None:pixbuf=svg_pixbuf(modern_svg('apps'),size,size)
+                if pixbuf.get_width()!=size or pixbuf.get_height()!=size:
+                    w,h=pixbuf.get_width(),pixbuf.get_height();ratio=min(size/max(1,w),size/max(1,h))
+                    w,h=max(1,round(w*ratio)),max(1,round(h*ratio))
+                    scaled=pixbuf.scale_simple(w,h,GdkPixbuf.InterpType.BILINEAR)
+                    canvas=GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB,True,8,size,size);canvas.fill(0)
+                    # Ensure matching alpha format for copy_area.
+                    if not scaled.get_has_alpha():scaled=scaled.add_alpha(False,0,0,0)
+                    scaled.copy_area(0,0,w,h,canvas,(size-w)//2,(size-h)//2);pixbuf=canvas
+                cache[key]=pixbuf
+            else:cache[key] = svg_pixbuf(modern_svg(app_id),size,size)
         return Gtk.Image.new_from_pixbuf(cache[key])
     def button(app_id, dock=False):
         label = 'Aplikacje' if app_id == 'apps' else MODERN_BY_ID[app_id][1]
@@ -1419,6 +1590,22 @@ def create_modern_window():
             box.pack_start(open_app,False,False,0)
             if app_id!='apps':
                 app=MODERN_BY_ID[app_id];box.pack_start(modern_label('Kategoria: '+app[2],'muted'),False,False,0)
+                def menu_item(title,operation):
+                    item=Gtk.Button(label=title);item.set_size_request(-1,46)
+                    item.connect('clicked',lambda *_:(popup.popdown(),GLib.idle_add(catalog_action,operation,app_id)))
+                    box.pack_start(item,False,False,0)
+                pinned=app_id in modern_catalog_dock(catalog_state[0])
+                menu_item('Odepnij z docka' if pinned else 'Przypnij do docka','unpin' if pinned else 'pin')
+                if not dock:
+                    menu_item('Przesun wczesniej','earlier');menu_item('Przesun pozniej','later')
+                    menu_item('Ukryj z pulpitu','hide')
+                def information(*_):
+                    popup.popdown()
+                    detail=app[1]+'\nKategoria: '+app[2]
+                    native=MODERN_NATIVE.get(app_id)
+                    if native is not None:detail+='\n'+str(native.get_id())+'\n'+(native.get_description() or '')[:500]
+                    modern_error(window,detail)
+                item=Gtk.Button(label='Informacje o aplikacji');item.connect('clicked',information);box.pack_start(item,False,False,0)
             close=Gtk.Button(label='Zamknij');close.connect('clicked',lambda *_:popup.popdown());box.pack_start(close,False,False,0)
             popup.add(box);popup.connect('closed',lambda p:p.destroy());popup.show_all();popup.popup()
         hold=Gtk.GestureLongPress.new(b);hold.set_touch_only(True);hold.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
@@ -1579,12 +1766,114 @@ def create_modern_window():
     system_gestures.connect('toggled',set_global);window.connect('destroy',stop_global)
     if home and '--smoke-test' not in sys.argv and modern_system_gesture_enabled():
         GLib.idle_add(lambda: (system_gestures.set_active(True),False)[1])
+    # The monitor is event driven: no polling, package scans or daemon.
+    catalog_pending=[0];catalog_dead=[False];catalog_monitor=[None,None]
+    catalog_fingerprint=[None]
+    def refresh_catalog(apps=None,force=False):
+        if catalog_dead[0]:return False
+        try:
+            rows,native,terms,icons=modern_catalog_snapshot(Gio.AppInfo.get_all() if apps is None else apps, 'modern_aurora_page' in globals())
+        except (GLib.Error,OSError,RuntimeError,TypeError,ValueError) as err:
+            print('Aurora catalog scan failed:',err,file=sys.stderr);return False
+        fingerprint=(rows,terms,icons)
+        if not force and fingerprint==catalog_fingerprint[0]:return False
+        old=dict(catalog_state[0]);catalog_fingerprint[0]=fingerprint
+        catalog_state[0]=modern_catalog_reconcile(catalog_state[0],rows)
+        for key in list(MODERN_NATIVE):MODERN_BY_ID.pop(key,None)
+        MODERN_NATIVE.clear();MODERN_NATIVE.update(native)
+        MODERN_BY_ID.update(rows);MODERN_SEARCH_TERMS.clear();MODERN_SEARCH_TERMS.update(terms)
+        MODERN_RECENT.clear();MODERN_RECENT.update(catalog_state[0]['recent'])
+        # Rebuild only on catalog or preference change; release old widgets
+        # and pixbufs instead of accumulating cached native icons.
+        for child in list(grid.get_children()):child.destroy()
+        for child in list(dock.get_children()):child.destroy()
+        for key in list(cache):
+            if key[0].startswith('desktop:'):cache.pop(key,None)
+        for key in catalog_state[0]['order']:
+            if key not in catalog_state[0]['hidden']:grid.add(button(key))
+        pinned=modern_catalog_dock(catalog_state[0]);window.modern_catalog_custom_dock=tuple(pinned)!=MODERN_DOCK
+        for key in pinned:dock.pack_start(button(key,True),False,False,0)
+        grid.show_all();dock.show_all();grid.invalidate_filter()
+        # Rotation can retain the same policy; new widgets still need sizing.
+        last_layout[0]=None;adapt();schedule_layout()
+        if not catalog_smoke and old!=catalog_state[0]:
+            try:modern_catalog_save(modern_catalog_file(),catalog_state[0])
+            except OSError as err:print('Aurora catalog preferences:',err,file=sys.stderr)
+        return False
+    def catalog_action(action,key=None):
+        if catalog_dead[0]:return False
+        if not modern_catalog_change(catalog_state[0],action,key):
+            if action=='pin':modern_error(window,'Dock miesci maksymalnie 16 ikon. Odepnij jedna z aplikacji.')
+            return False
+        try:
+            if not catalog_smoke:modern_catalog_save(modern_catalog_file(),catalog_state[0])
+        except OSError as err:modern_error(window,'Nie zapisano ustawien: '+str(err))
+        refresh_catalog([] if catalog_smoke else None,force=True)
+        return False
+    def catalog_changed(*_):
+        if catalog_dead[0]:return
+        if catalog_pending[0]:GLib.source_remove(catalog_pending[0])
+        def apply_catalog():
+            catalog_pending[0]=0;return refresh_catalog()
+        catalog_pending[0]=GLib.timeout_add(450,apply_catalog)
+    def stop_catalog(*_):
+        catalog_dead[0]=True
+        if catalog_pending[0]:GLib.source_remove(catalog_pending[0]);catalog_pending[0]=0
+        mon,handler=catalog_monitor
+        if mon is not None and handler is not None:mon.disconnect(handler)
+    restore_apps=Gtk.Button(label='Przywroc ukryte aplikacje')
+    restore_apps.connect('clicked',lambda *_:(pop.popdown(),GLib.idle_add(catalog_action,'restore')))
+    options.pack_start(restore_apps,False,False,0);restore_apps.show()
+    reset_apps=Gtk.Button(label='Resetuj uklad aplikacji i docka')
+    reset_apps.connect('clicked',lambda *_:(pop.popdown(),GLib.idle_add(catalog_action,'reset')))
+    options.pack_start(reset_apps,False,False,0);reset_apps.show()
+    rescan_apps=Gtk.Button(label='Odswiez aplikacje')
+    rescan_apps.connect('clicked',lambda *_:(pop.popdown(),GLib.idle_add(refresh_catalog,None,True)))
+    options.pack_start(rescan_apps,False,False,0);rescan_apps.show()
+    window.connect('destroy',stop_catalog)
+    # Deterministic native GTK smoke fixture, no real app launches or writes.
+    def catalog_smoke_test():
+        class FixtureApp:
+            def get_id(self):return 'org.tabletos.CatalogSmoke.desktop'
+            def should_show(self):return True
+            def get_display_name(self):return 'Aurora Catalog Fixture'
+            def get_categories(self):return 'Network;Utility;'
+            def get_description(self):return 'Catalog smoke test'
+            def get_icon(self):return Gio.ThemedIcon.new('application-x-executable')
+        app=FixtureApp();key='desktop:'+app.get_id()
+        refresh_catalog([app],True)
+        assert key in MODERN_BY_ID and len(grid.get_children())==len(MODERN_APPS)+1
+        assert modern_match(MODERN_BY_ID[key],'catalog fixture','Internet')
+        assert key in MODERN_RECENT
+        assert cache[(key,66)].get_width()==66
+        search_button.set_active(True);category.set_active(5);search.set_text('catalog fixture');grid.invalidate_filter()
+        assert sum(c.get_child_visible() for c in grid.get_children())==1
+        search.set_text('');category.set_active(0);search_button.set_active(False);grid.invalidate_filter()
+        assert modern_catalog_change(catalog_state[0],'pin',key)
+        refresh_catalog([app],True)
+        assert dock.get_children()[1].modern_id==key and dock.get_children()[1].get_visible()
+        assert modern_catalog_change(catalog_state[0],'hide',key)
+        refresh_catalog([app],True)
+        assert not any(c.get_child().modern_id==key for c in grid.get_children())
+        assert modern_catalog_change(catalog_state[0],'restore')
+        refresh_catalog([app],True)
+        assert any(c.get_child().modern_id==key for c in grid.get_children())
+        refresh_catalog([],True)
+        assert key not in MODERN_BY_ID and not any(k[0]==key for k in cache)
+        print('PASS: native GTK catalog discovery, search, pin, hide, restore, uninstall')
+    window.modern_catalog_smoke=catalog_smoke_test
+
     window.modern_widgets = (grid, dock, chooser, cache, search, category, css_errors, rings)
     window.modern_layout = lambda: modern_layout_metrics(window,grid,scroll,dock_scroll)
     window.show_all()
     # Build hidden search controls but keep them out of the default composition.
     tools.set_no_show_all(False); tools.show_all(); tools.set_no_show_all(True); tools.hide()
     adapt(); schedule_layout()
+    if not catalog_smoke:
+        refresh_catalog()
+        try:
+            mon=Gio.AppInfoMonitor.get();catalog_monitor[:]=[mon,mon.connect('changed',catalog_changed)]
+        except (GLib.Error,AttributeError,RuntimeError) as err:print('Aurora catalog monitor:',err,file=sys.stderr)
     if home:
         full.set_active(True)
         # Phoc can first announce a portrait mode, then reconfigure to 1280x800.
@@ -1668,6 +1957,7 @@ def modern_smoke(window):
         search.set_text(''); grid.invalidate_filter()
         assert sum(c.get_child_visible() for c in grid.get_children()) == 27
         print('PASS: Modern GTK window, 27 apps, 10 dock icons, three live rings, all themes and search')
+        window.modern_catalog_smoke()
         _MODERN_SMOKE_STATUS = 0
     except Exception as err:
         print('FAIL: Modern GTK smoke test:', repr(err), file=sys.stderr)

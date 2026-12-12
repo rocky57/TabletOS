@@ -30,6 +30,10 @@ def modern_forky_portrait_policy(width,height):
 # Applied only on a policy transition. Base SVG images stay in the original
 # cache; scaled copies are cheap, bounded, and do not change the landscape cache.
 ADAPT = '''        portrait=modern_forky_portrait_policy(width,height)
+        if portrait and getattr(window,'modern_catalog_custom_dock',False):
+            ids=tuple(b.modern_id for b in dock.get_children())[:len(portrait['dock_ids'])]
+            portrait['dock_ids']=ids
+            portrait['dock_width']=min(max(1,width-24),len(ids)*portrait['dock_tile']+max(0,len(ids)-1)*4+28)
         context=window.get_style_context()
         if portrait:context.add_class('forky-portrait')
         else:context.remove_class('forky-portrait')

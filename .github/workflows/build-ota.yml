@@ -13,6 +13,7 @@ on:
       - 'tests/test-localsend-ota.py'
       - 'tests/test-ota-actions.py'
       - 'tests/test-media-diagnostics.py'
+      - 'tests/test-live-catalog.py'
       - 'tests/test-thunar-touch.py'
       - 'tests/test-splash-boot.py'
       - 'tests/test-kids-v2-ota.py'
@@ -58,6 +59,7 @@ jobs:
           python3 common/system/test-localsend.py
           python3 tests/test-ota-actions.py
           python3 tests/test-media-diagnostics.py
+          python3 tests/test-live-catalog.py
           python3 tests/test-thunar-touch.py
           python3 tests/test-splash-boot.py
           python3 tests/test-kids-v2-ota.py
@@ -74,7 +76,7 @@ jobs:
         run: |
           xvfb-run -a /usr/bin/python3 common/tablet-shell/tabletos-launcher --smoke-test
           xvfb-run -a /usr/bin/python3 common/tablet-shell/tabletos-update-ui --smoke-test
-      - name: Build Aurora OTA Performance 0.6.25 (LocalSend + landscape edge)
+      - name: Build Aurora OTA Performance 0.6.26 (LocalSend + landscape edge)
         run: |
           # AURORA_OTA_WORKFLOW_V1
           # AURORA_069_WORKFLOW
@@ -139,4 +141,4 @@ jobs:
             gh release upload "$tag" "$folder/TabletOS-Shell_${v}_all.deb" "$folder/SHA256SUMS" "$folder/Install-LocalSend-TabletOS.py" "$folder/tabletos-kids_2.0.0_all.deb" --repo "$GITHUB_REPOSITORY"
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
           }
-          publish performance 0.6.25 ota-performance-v0.6.25
+          publish performance 0.6.26 ota-performance-v0.6.26
