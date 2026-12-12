@@ -202,8 +202,21 @@ def create_window():
     return window
 
 
+# TABLETOS_NATIVE_HOME_V2
+def native_home_allowed(config,performance):
+    # Existing classic devices keep their existing behavior. Miix defaults to Phosh.
+    if (config/'tabletos'/'no-autostart').exists():return False
+    return not performance or (config/'tabletos'/'aurora-autostart').is_file()
+
+
 if __name__ == '__main__':
-    if '--home' in sys.argv and PREF.exists(): sys.exit(0)
+    if '--home' in sys.argv and not native_home_allowed(PREF.parent.parent,Path('/usr/lib/tabletos/performance/mode_manager.py').is_file()):sys.exit(0)
+    if '--aurora-tube' in sys.argv:
+        if 'modern_tube_dialog' in globals():
+            modern_tube_dialog(None)
+        else:
+            subprocess.Popen(['/usr/bin/tabletos-web','youtube'])
+        sys.exit(0)
     window = create_window()
     if '--smoke-test' in sys.argv:
         GLib.timeout_add(200, lambda: (Gtk.main_quit(), False)[1])

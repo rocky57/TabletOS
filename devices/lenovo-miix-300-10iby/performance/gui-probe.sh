@@ -76,19 +76,28 @@ ensure_display_on(){
   [[ $(as_tablet gsettings get org.gnome.desktop.session idle-delay) == 'uint32 0' ]] || return 1
   [[ $(as_tablet gsettings get org.gnome.desktop.screensaver lock-enabled) == false ]] || return 1
   [[ $(as_tablet busctl --user --auto-start=no --timeout=5s call org.gnome.ScreenSaver /org/gnome/ScreenSaver org.gnome.ScreenSaver GetActive) == 'b false' ]] || return 1
-  # The existing desktop autostarts its native launcher. Its process alone is
-  # not visual proof; the host still requires two usable framebuffer captures.
-  pgrep -u "$uid" -f '(^|[[:space:]])/usr/bin/tabletos-launcher([[:space:]]|$)' >/dev/null || { echo "Launcher not running"; return 1; }
-  # New 0.6.6 image also requires a successfully mapped modern GTK window.
-  [[ -f $runtime/tabletos-modern-ready && $(stat -c %u "$runtime/tabletos-modern-ready") == "$uid" ]] || { echo 'Modern launcher not mapped'; return 1; }
-  read -r modern_ver modern_pid modern_theme modern_w modern_h monitor_w monitor_h modern_cols < "$runtime/tabletos-modern-ready" || return 1
-  [[ $modern_ver == 0.6.6 && $modern_pid =~ ^[1-9][0-9]*$ && $modern_theme =~ ^(aurora|midnight|light|lite)$ ]] || return 1
-  pgrep -u "$uid" -f '(^|[[:space:]])/usr/bin/tabletos-launcher([[:space:]]|$)' | grep -qx "$modern_pid" || return 1
-  for n in "$modern_w" "$modern_h" "$monitor_w" "$monitor_h" "$modern_cols"; do [[ $n =~ ^[0-9]{1,5}$ ]] || return 1; done
-  [[ $monitor_w == 1280 && $monitor_h == 800 && $modern_cols == 6 ]] || return 1
-  (( modern_w >= 1216 && modern_h >= 720 )) || return 1
-  printf 'Modern UI %s mapped; theme %s; pid %s; geometry %sx%s on %sx%s; columns %s\n' "$modern_ver" "$modern_theme" "$modern_pid" "$modern_w" "$modern_h" "$monitor_w" "$monitor_h" "$modern_cols"
-  printf 'VM output verified: %s DRM connected/enabled; 1280x800; scale 1; launcher running; QMP frame check required\n' "$output"
+  # Native home: test live Phosh and the absence of the extra home process.
+  # The framebuffer gate in the host still applies. Legacy images retain their checks.
+  if grep -Fq '# TABLETOS_NATIVE_HOME_V2' /usr/bin/tabletos-launcher; then
+    if pgrep -u "$uid" -f '(^|[[:space:]])/usr/bin/tabletos-launcher[[:space:]]+--home([[:space:]]|$)' >/dev/null; then
+      echo 'Unexpected Aurora autostart in native Phosh baseline'; return 1
+    fi
+    printf 'Native Phosh home verified: %s DRM connected/enabled; 1280x800; scale 1; QMP frame check required\n' "$output"
+  else
+    # The existing desktop autostarts its native launcher. Its process alone is
+    # not visual proof; the host still requires two usable framebuffer captures.
+    pgrep -u "$uid" -f '(^|[[:space:]])/usr/bin/tabletos-launcher([[:space:]]|$)' >/dev/null || { echo "Launcher not running"; return 1; }
+    # New 0.6.6 image also requires a successfully mapped modern GTK window.
+    [[ -f $runtime/tabletos-modern-ready && $(stat -c %u "$runtime/tabletos-modern-ready") == "$uid" ]] || { echo 'Modern launcher not mapped'; return 1; }
+    read -r modern_ver modern_pid modern_theme modern_w modern_h monitor_w monitor_h modern_cols < "$runtime/tabletos-modern-ready" || return 1
+    [[ $modern_ver == 0.6.6 && $modern_pid =~ ^[1-9][0-9]*$ && $modern_theme =~ ^(aurora|midnight|light|lite)$ ]] || return 1
+    pgrep -u "$uid" -f '(^|[[:space:]])/usr/bin/tabletos-launcher([[:space:]]|$)' | grep -qx "$modern_pid" || return 1
+    for n in "$modern_w" "$modern_h" "$monitor_w" "$monitor_h" "$modern_cols"; do [[ $n =~ ^[0-9]{1,5}$ ]] || return 1; done
+    [[ $monitor_w == 1280 && $monitor_h == 800 && $modern_cols == 6 ]] || return 1
+    (( modern_w >= 1216 && modern_h >= 720 )) || return 1
+    printf 'Modern UI %s mapped; theme %s; pid %s; geometry %sx%s on %sx%s; columns %s\n' "$modern_ver" "$modern_theme" "$modern_pid" "$modern_w" "$modern_h" "$monitor_w" "$monitor_h" "$modern_cols"
+    printf 'VM output verified: %s DRM connected/enabled; 1280x800; scale 1; launcher running; QMP frame check required\n' "$output"
+  fi
 }
 capture_guest(){
   local pid=$1 display png bytes sum

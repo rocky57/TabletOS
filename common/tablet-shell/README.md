@@ -10,3 +10,13 @@ physical device validation. Web media shortcuts depend on browser support.
 ## OTA 0.5.2
 
 The package now also installs an update center, public GitHub release updater and Debian package update helper. The runtime package version is read from `/usr/share/tabletos/shell-version`. See `docs/TABLETOS-OTA-v0.5.2.md` for bootstrap and safety boundaries.
+
+
+## Clean baseline OTA (Trixie 0.6.27 / Forky 0.7.15)
+
+- Native Phosh is the default Home on Miix Performance. The existing autostart command exits without creating the Aurora window. Aurora remains manually launchable; optional opt-in is the `tabletos/aurora-autostart` file in the user's XDG configuration directory. The old `no-autostart` setting takes precedence. Classic devices keep their previous behavior.
+- AuroraTube is separately available from the native application list. Current support, performance, Kids and update applications remain available; no DEB allowlist paths are added.
+- After installing the cumulative OTA and restarting, open **Aktualizacje TabletOS > Reset profilu TabletOS**. This explicitly archives only six named legacy launcher settings, and selects all-apps mode in Phosh (current or older schema). No broad removal of ~/.config, browsers, Thunar, personal documents, or Wi-Fi settings. Restore from the named backup, with conflict checks. Run as the normal graphical user.
+- OTA repair reinstalls the exact installed version from the existing verified release channel. Existing checksum, path allowlist, package metadata and APT plan guards remain. Missing conffiles may be restored; modified conffiles are not forcibly replaced. No downgrade or history rewrite. `sudo tabletos-update reinstall-shell`; inspect with `tabletos-update recovery-status`. Cache clean is explicit/after installation, not APT autoremove.
+- CLI for user-profile maintenance: `tabletos-update-ui --reset-preview`, `tabletos-update-ui --reset-profile`, `tabletos-update-ui --restore-profile /absolute/path/to/baseline-backup`.
+- This is a cumulative shell reset, not a factory image or Debian distribution reinstall. Boot, partitions, drivers, passwords, package selections, and kernel/EFI remain untouched. Future releases remain on the existing monotonic channel. A full factory cleanup requires separate disk backup and image reinstall.

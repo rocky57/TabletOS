@@ -1,8 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=TabletOS Launcher
+Name=Aurora (optional)
+Name[pl]=Aurora (opcjonalna)
 Comment=Touch-friendly application launcher
 Exec=tabletos-launcher
 Icon=applications-other
 Terminal=false
 Categories=Utility;
+X-Purism-FormFactor=Workstation;Mobile;

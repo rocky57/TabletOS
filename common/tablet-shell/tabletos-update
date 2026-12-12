@@ -436,8 +436,44 @@ def splash_install():
 
 
 
-def apply_update():
-    installed = local_version(); item = latest(installed)
+# BEGIN TABLETOS_OTA_RECOVERY_V2
+# Reinstall the exact installed release, never downgrade or select another channel.
+def recovery_release(installed):
+    if not performance_image():raise RuntimeError('Recovery requires a compatible Miix Performance image.')
+    v=version(installed)
+    floor=(0,7,15) if PERFORMANCE_TAG=='ota-forky-v' else (0,6,27)
+    if v[:2]!=floor[:2] or v<floor or v[2]==0:raise RuntimeError('Install the clean baseline OTA first.')
+    tag=PERFORMANCE_TAG+installed
+    data=json.loads(fetch(API+'/tags/'+tag,1024*1024))
+    if not isinstance(data,dict) or data.get('tag_name')!=tag:raise ValueError('Unexpected recovery release')
+    previous='.'.join(map(str,(v[0],v[1],v[2]-1)))
+    item=choose_release([data],previous,performance=True)
+    if not item or item['version']!=installed or item['tag']!=tag or not item['performance']:
+        raise RuntimeError('Exact recovery release unavailable or invalid.')
+    return item
+
+
+def recovery_plan(plan,installed):
+    actual=verify_plan(plan,{PKG:installed,PKG+':all':installed})
+    if len(actual)!=1 or actual[0][1]!=installed or actual[0][2]!=installed:
+        raise RuntimeError('Recovery requires exactly one same-version shell reinstall.')
+    return actual
+
+
+def recovery_status():
+    import shutil
+    print('Shell marker: '+local_version(),flush=True)
+    print(command(['/usr/bin/dpkg-query','-W','-f=${Package} ${Version} ${db:Status-Status}\\n',PKG],True),flush=True)
+    print('DPKG audit:',flush=True)
+    print(command(['/usr/bin/dpkg','--audit'],True) or 'OK',flush=True)
+    print('DPKG shell verification (modified files, if any):',flush=True)
+    print(command(['/usr/bin/dpkg','--verify',PKG],True) or 'No reported differences',flush=True)
+    print('Root free MiB: '+str(shutil.disk_usage('/').free//(1024*1024)),flush=True)
+# END TABLETOS_OTA_RECOVERY_V2
+
+
+def apply_update(reinstall=False):
+    installed = local_version(); item = recovery_release(installed) if reinstall else latest(installed)
     if not item:
         print('Brak nowszego wydania OTA.'); return
     v = item['version']; asset = item['deb']; sums = item['sums']
@@ -460,17 +496,21 @@ def apply_update():
             raise RuntimeError('Pakiet Performance wymaga obrazu Miix 0.6.6 i OTA 0.6.7.')
         validate_deb(package, v, performance=is_perf)
         package.chmod(0o644); Path(tmp).chmod(0o755)
-        args = ['--no-install-recommends', 'install', str(package)]
+        args = (['--reinstall','-o','Dpkg::Options::=--force-confmiss'] if reinstall else []) + ['--no-install-recommends', 'install', str(package)]
         plan = apt_simulate(args)
-        verify_plan(plan, {PKG: v, PKG + ':all': v}, allow_new=True)
+        if reinstall:recovery_plan(plan,installed)
+        else:verify_plan(plan, {PKG: v, PKG + ':all': v}, allow_new=True)
         print(plan)
-        confirm(f'Zainstalowac TabletOS Shell {v}? Zweryfikowano SHA256; pakiet projektu nie ma odrebnego podpisu kryptograficznego. Zaufaj wydaniu rocky57/TabletOS.')
+        confirm(('Przeinstalowac aktualny TabletOS Shell ' if reinstall else 'Zainstalowac TabletOS Shell ')+v+'? Zweryfikowano SHA256; pakiet projektu nie ma odrebnego podpisu kryptograficznego. Zaufaj wydaniu rocky57/TabletOS.')
         # Recheck plan just before APT. Do not ignore holds or remove packages.
-        verify_plan(apt_simulate(args), {PKG: v, PKG + ':all': v}, allow_new=True)
+        if reinstall:recovery_plan(apt_simulate(args),installed)
+        else:verify_plan(apt_simulate(args), {PKG: v, PKG + ':all': v}, allow_new=True)
         command(['/usr/bin/apt-get', '--no-remove', '-y', *args])
         if local_version() != v:
             raise RuntimeError('Nie potwierdzono nowej wersji. Sprawdz dpkg.')
     clean_apt_cache()
+    if reinstall:
+        recovery_status();print('OK. Shell przeinstalowany; numer OTA nie zmienil sie. Uruchom tablet ponownie.');return
     if not is_perf and version(v) == BRIDGE_VERSION and performance_image():
         print('OK. Zamknij i ponownie otworz Aktualizacje. Sprawdz ponownie, aby zainstalowac pakiet Performance 0.6.8.')
     elif is_perf:
@@ -1239,7 +1279,7 @@ def thunar_touch_rollback():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['check', 'apply', 'debian', 'boot-status', 'audio', 'tube-deps', 'wifi-repair', 'wifi-status', 'gesture-deps', 'brave-install', 'wifi-driver', 'sd-expand', 'sd-expand-auto', 'splash-install', 'vscode-install', 'cache-clean', 'kids-install', 'time-settings', 'thunar-touch-install', 'thunar-touch-rollback'])
+    parser.add_argument('action', choices=['check', 'apply', 'debian', 'boot-status', 'audio', 'tube-deps', 'wifi-repair', 'wifi-status', 'gesture-deps', 'brave-install', 'wifi-driver', 'sd-expand', 'sd-expand-auto', 'splash-install', 'vscode-install', 'cache-clean', 'kids-install', 'time-settings', 'thunar-touch-install', 'thunar-touch-rollback', 'reinstall-shell', 'recovery-status'])
     args = parser.parse_args()
     check_os()
     if args.action == 'check':
@@ -1247,6 +1287,8 @@ def main():
         print(json.dumps({'installed': installed, 'available': item['version'] if item else None,
                           'size': item['deb']['size'] if item else 0}, ensure_ascii=False))
         return
+    if args.action == 'recovery-status':
+        recovery_status();return
     if args.action == 'boot-status':
         print('Kernel aktywny: ' + os.uname().release)
         print('Kernel w /boot: ' + ', '.join(p.name for p in sorted(Path('/boot').glob('vmlinuz-*'))))
@@ -1256,7 +1298,8 @@ def main():
         raise RuntimeError('Wymagane sudo. Ustaw haslo administratora TabletOS na konsoli tty2 (Ctrl+Alt+F2).')
     with open('/run/lock/tabletos-update.lock', 'a', encoding='utf-8') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if args.action == 'kids-install': kids_install()
+        if args.action == 'reinstall-shell': apply_update(reinstall=True)
+        elif args.action == 'kids-install': kids_install()
         elif args.action == 'wifi-driver': wifi_driver_apply()
         elif args.action == 'sd-expand': sd_expand()
         elif args.action == 'sd-expand-auto': sd_expand(auto=True)

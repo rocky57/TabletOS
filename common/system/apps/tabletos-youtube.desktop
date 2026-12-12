@@ -1,7 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=YouTube
-Exec=tabletos-web youtube
+Name=AuroraTube
+Exec=tabletos-launcher --aurora-tube
 Icon=video-x-generic
 Terminal=false
 Categories=AudioVideo;
+X-Purism-FormFactor=Workstation;Mobile;
