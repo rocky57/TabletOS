@@ -1,0 +1,35 @@
+name: Publish tested Aurora Native ZIP
+on:
+  workflow_run:
+    workflows: ['Build TabletOS Aurora Native 0.8.0-dev1 (lab only)']
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful official Aurora Native Lab run ID
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: tabletos-aurora-native-zip-publication
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Publish original package and corresponding-source ZIPs from successful lab
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AURORA_RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+        run: python3 tools/aurora-shell/live-menu/publish.py
