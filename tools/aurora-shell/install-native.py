@@ -8,16 +8,41 @@ import re
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 BASE='0.59.0-1'
 VERSION=BASE+'+tabletosaurora080.2'
 MARK='Aurora Shell 0.8.0-dev2 native app grid ready'
+LOCAL_APT_OPTIONS=['--no-remove','--no-install-recommends','-o','Dir::Etc::sourcelist=/dev/null','-o','Dir::Etc::sourceparts=-','-o','Dir::Cache::pkgcache=','-o','Dir::Cache::srcpkgcache=','-o','Dpkg::Use-Pty=0']
 
 
-def command(args):
-    p=subprocess.run(args,check=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,env={**os.environ,'LC_ALL':'C'})
+def command(args,stream=False):
+    env={**os.environ,'LC_ALL':'C','DEBIAN_FRONTEND':'noninteractive'}
+    if stream:
+        print('Executing:',repr(args),flush=True)
+        subprocess.run(args,check=True,env=env)
+        return ''
+    p=subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace',env=env)
+    if p.returncode:
+        print(p.stdout,file=sys.stderr,flush=True)
+        p.check_returncode()
     return p.stdout
+
+
+def diagnostics(root,run):
+    # Read-only diagnostics; never configure or repair a failed rootfs in place.
+    print('=== Failed Aurora rootfs transaction ===',file=sys.stderr,flush=True)
+    for args in (('dpkg','--audit'),('dpkg-query','-W','-f=${Package}\t${Version}\t${db:Status-Status}\n','phosh','phosh-common','phosh-mobile-tweaks'),('df','-h','/','/var/tmp'),('apt-get','check')):
+        try:print(run(*args),file=sys.stderr,flush=True)
+        except (OSError,subprocess.SubprocessError) as err:print('Diagnostic failed:',err,file=sys.stderr,flush=True)
+    for rel in ('var/log/apt/term.log','var/log/apt/history.log','var/log/dpkg.log'):
+        try:
+            with (root/rel).open('rb') as f:
+                f.seek(max(0,f.seek(0,2)-65536));data=f.read().decode('utf-8','replace')
+            print('=== '+rel+' (last 100 lines) ===',file=sys.stderr,flush=True)
+            print('\n'.join(data.splitlines()[-100:]),file=sys.stderr,flush=True)
+        except OSError as err:print('Diagnostic log unavailable:',rel,err,file=sys.stderr,flush=True)
 
 
 def choose(installed,available):
@@ -49,6 +74,10 @@ def verify_plan(plan,expected):
             name=m[1].removesuffix(':amd64')
             if name not in expected or m[2]!=VERSION:raise ValueError('Unexpected APT change: '+line)
             names.append(name)
+        elif line.startswith('Conf '):
+            m=re.match(r'Conf ([^ ]+) \(([^ ]+)',line)
+            if not m or m[1].removesuffix(':amd64') not in expected or m[2]!=VERSION:
+                raise ValueError('Unexpected APT configuration: '+line)
     if sorted(names)!=sorted(expected):raise ValueError('APT plan did not upgrade exactly the expected family')
 
 
@@ -69,7 +98,7 @@ def install(root,packages):
     if os.geteuid()!=0 or root==Path('/') or not os.environ.get('GITHUB_RUN_ID','').isdigit():raise ValueError('Fresh GitHub Actions rootfs only')
     if (root/'usr/share/tabletos/image-version').read_text().strip()!='0.7.1' or (root/'usr/share/tabletos/distribution-suite').read_text().strip()!='forky':raise ValueError('Expected Forky image ABI 0.7.1')
     if (root/'usr/share/tabletos/shell-version').read_text().strip()!='0.7.21':raise ValueError('Unexpected companion shell version')
-    def run(*a):return command(['chroot',str(root),*a])
+    def run(*a,stream=False):return command(['chroot',str(root),*a],stream=stream)
     # Exact artifact inventory and checksums. No package is selected by filename alone.
     listed={}
     for line in (packages/'SHA256SUMS').read_text().splitlines():
@@ -86,6 +115,7 @@ def install(root,packages):
         if v!=VERSION or (s and s.split()[0]!='phosh') or (not s and n!='phosh') or a not in ('amd64','all') or (n,a) in available:raise ValueError('Unexpected package metadata '+name)
         available[n,a]=p
     fmt='${Package}\t${db:Status-Status}\t${source:Package}\t${source:Version}\t${Architecture}\n'
+    if run('dpkg','--audit').strip():raise ValueError('Incomplete dpkg transaction before Aurora install')
     expected,selected=choose(run('dpkg-query','-W','-f='+fmt),available)
     temp=Path(tempfile.mkdtemp(prefix='aurora-native-',dir=root/'var/tmp'))
     try:
@@ -93,14 +123,19 @@ def install(root,packages):
         args=[]
         for p in selected:
             dst=temp/p.name;shutil.copyfile(p,dst);dst.chmod(0o644);args.append('/'+str(dst.relative_to(root)))
-        apt=['apt-get','--no-download','--no-remove','--no-install-recommends']
+        # --no-download breaks local-DEB acquisition on APT 3.x. Disable
+        # repository sources and binary caches only for this exact transaction.
+        apt=['apt-get',*LOCAL_APT_OPTIONS]
         plan=run(*apt,'-s','install',*args);print(plan);verify_plan(plan,expected)
         # Package maintainer scripts already supplied by Debian. No modifications
         # to PAM, lockscreen, or vendor unit; inhibit service starts in the image.
         policy=root/'usr/sbin/policy-rc.d'
         if policy.exists() or policy.is_symlink():raise ValueError('Existing policy-rc.d: review CI rootfs policy')
         policy.write_text('#!/bin/sh\nexit 101\n');policy.chmod(0o755)
-        try:print(run(*apt,'-y','install',*args))
+        try:run(*apt,'-y','install',*args,stream=True)
+        except (OSError,subprocess.SubprocessError):
+            diagnostics(root,run)
+            raise
         finally:policy.unlink()
         for n in expected:
             if run('dpkg-query','-W','-f=${Version}',n).strip()!=VERSION:raise ValueError('Rebuilt version mismatch '+n)

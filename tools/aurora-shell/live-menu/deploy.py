@@ -8,6 +8,7 @@ ENTRY='usr/local/share/applications/org.tabletos.AuroraNativeUpgrade.desktop'
 AUTOSTART='etc/xdg/autostart/tabletos-home.desktop'
 STOCK_AUTOSTART=b'[Desktop Entry]\nType=Application\nName=TabletOS Home\nExec=tabletos-launcher --home\nTerminal=false\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n'
 PREVIOUS={'usr/local/lib/tabletos/aurora-native-menu/menu.py': '021a09e760c9eeeb2db1d0c2ddf86a2d860bf3d374eb1b782b86a2733711dc92', 'usr/local/lib/tabletos/aurora-native-menu/worker.py': 'cc40764ef66c32a50daa460ac84ec124152cb07f20ed1be5e4e0d3941ba5e766', 'usr/local/lib/tabletos/aurora-native-menu/install.py': '68f288b257b3db46e9dcd4a16d02fd4b1e6926463184522ebf0fa7824d4900f4', 'usr/local/lib/tabletos/aurora-native-menu/download.py': '134c5fb55b1902f15bd584df5ac04a792486ce74fa9725d8e96e237e19c48c9f', 'etc/xdg/autostart/tabletos-home.desktop': '4ab0d82d50ca9fe8c007e7681be8243a93b832514b04e10fbbcaa8a30b652131'}
+LOCAL_APT_PREVIOUS={PREFIX+'/install.py':'eb3b84e03d4a64240eb8631adb05ba04f2a1821b3cce6ab6021deb646fcc1153'}
 DESKTOP=b'''[Desktop Entry]
 Type=Application
 Name=Aurora 0.8 - instalacja bez Wipe
@@ -81,7 +82,7 @@ def _deploy(root):
         if p.exists():
             if not p.is_file():raise RuntimeError('Conflicting non-file: '+str(p))
             raw=p.read_bytes()
-            if raw!=data and hashlib.sha256(raw).hexdigest()!=PREVIOUS.get(rel):raise RuntimeError('Conflicting file; not overwritten: '+str(p))
+            if raw!=data and hashlib.sha256(raw).hexdigest() not in (PREVIOUS.get(rel),LOCAL_APT_PREVIOUS.get(rel)):raise RuntimeError('Conflicting file; not overwritten: '+str(p))
         if rel==AUTOSTART and not p.is_file():raise RuntimeError('Missing original TabletOS autostart')
     for rel,(data,mode) in spec.items():
         p=safe(root,rel)

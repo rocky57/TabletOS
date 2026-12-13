@@ -17,6 +17,8 @@ apt-get install -y --no-install-recommends ca-certificates build-essential faker
 # APT treats .gpg and .pgp Signed-By strings as different even if they refer
 # to the same keyring. Never introduce a second stanza with a guessed key.
 python3 /input/test-apt-sources.py --require-apt 2>&1 | tee /out/logs/apt-source-regression.log
+# Real local DEB upgrade and rollback in an isolated temporary dpkg database.
+python3 /input/test-local-apt.py --require-real-apt 2>&1 | tee /out/logs/local-apt-regression.log
 python3 /input/apt-sources.py --etc /etc/apt | tee /out/logs/apt-source-preflight.log
 apt-get -o APT::Update::Error-Mode=any update
 apt-cache policy phosh | tee /out/logs/phosh-policy.txt

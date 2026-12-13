@@ -15,7 +15,10 @@ REPO='rocky57/TabletOS'
 WORKFLOW='.github/workflows/build-aurora-native-lab.yml'
 WORKFLOW_NAME='Build TabletOS Aurora Native 0.8.0-dev2 (lab only)'
 STATE=Path('/var/lib/tabletos/aurora-native-live')
-APT=['/usr/bin/apt-get','--no-download','--no-remove','--no-install-recommends']
+# Only local DEBs and installed dependency versions are available to this transaction.
+# Keep APT local acquisition enabled; --no-download breaks local path resolution.
+LOCAL_APT_OPTIONS=['--no-remove','--no-install-recommends','-o','Dir::Etc::sourcelist=/dev/null','-o','Dir::Etc::sourceparts=-','-o','Dir::Cache::pkgcache=','-o','Dir::Cache::srcpkgcache=','-o','Dpkg::Use-Pty=0']
+APT=['/usr/bin/apt-get',*LOCAL_APT_OPTIONS]
 FMT='${Package}\t${db:Status-Status}\t${source:Package}\t${source:Version}\t${Architecture}\t${Version}\n'
 DEB_NAME=re.compile(r'[A-Za-z0-9][A-Za-z0-9_.+~-]*\.deb')
 PKG_NAME=re.compile(r'[a-z0-9][a-z0-9+.-]*')
@@ -27,7 +30,11 @@ def require(ok,message):
     if not ok: raise RuntimeError(message)
 
 
-def run(args, cwd=None, timeout=600):
+def run(args, cwd=None, timeout=600,stream=False):
+    if stream:
+        print('Executing:',repr([str(x) for x in args]),flush=True)
+        subprocess.run([str(x) for x in args],cwd=cwd,env={**ENV,'DEBIAN_FRONTEND':'noninteractive'},timeout=timeout,check=True)
+        return ''
     p=subprocess.run([str(x) for x in args],cwd=cwd,env=ENV,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace',timeout=timeout)
     if p.returncode: raise RuntimeError('Command failed: '+str(args[0])+'\n'+p.stdout[-8000:])
     return p.stdout
@@ -215,7 +222,7 @@ def transaction(args,targets):
     # Explicitly stop only the existing graphical session; this is a text console.
     run(['/usr/bin/systemctl','stop','phosh.service'],timeout=90)
     try:
-        output=run(args,timeout=1200);print(output,flush=True)
+        run(args,timeout=1200,stream=True)
         current=installed();require(set(current)==set(targets) and all(current[n]['version']==v['version'] and current[n]['status']=='installed' for n,v in targets.items()),'Post-install package verification failed')
         require(not run(['/usr/bin/dpkg','--audit']).strip(),'dpkg reports unfinished operations')
         run(['/usr/bin/apt-get','check'])
