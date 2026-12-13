@@ -13,13 +13,11 @@ mkdir -p /out/{packages,source,logs} /build
 # Debian's current authenticated Forky indexes. No sid binaries or untrusted repo.
 apt-get -o APT::Update::Error-Mode=any update
 apt-get install -y --no-install-recommends ca-certificates build-essential fakeroot devscripts dpkg-dev python3 quilt debian-keyring
-cat > /etc/apt/sources.list.d/tabletos-aurora-src.sources <<'APT'
-Types: deb-src
-URIs: https://deb.debian.org/debian
-Suites: forky
-Components: main
-Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
-APT
+# Use the exact trust configuration already selected by the Debian image.
+# APT treats .gpg and .pgp Signed-By strings as different even if they refer
+# to the same keyring. Never introduce a second stanza with a guessed key.
+python3 /input/test-apt-sources.py --require-apt 2>&1 | tee /out/logs/apt-source-regression.log
+python3 /input/apt-sources.py --etc /etc/apt | tee /out/logs/apt-source-preflight.log
 apt-get -o APT::Update::Error-Mode=any update
 apt-cache policy phosh | tee /out/logs/phosh-policy.txt
 apt-cache showsrc --only-source phosh | awk '/^Version:/{print}' | tee /out/logs/source-candidates.txt
