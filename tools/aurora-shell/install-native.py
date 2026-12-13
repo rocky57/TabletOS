@@ -5,13 +5,14 @@ import ast
 import hashlib
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 BASE='0.59.0-1'
-VERSION=BASE+'+tabletosaurora080.1'
-MARK='Aurora Shell 0.8.0-dev1 native app grid ready'
+VERSION=BASE+'+tabletosaurora080.2'
+MARK='Aurora Shell 0.8.0-dev2 native app grid ready'
 
 
 def command(args):
@@ -52,11 +53,12 @@ def verify_plan(plan,expected):
 
 
 def dock_defaults(root):
-    apps=root/'usr/share/applications'
+    # XDG precedence: the 0.7.21 native Google catalog is installed in /usr/local/share.
+    appdirs=(root/'usr/local/share/applications',root/'usr/share/applications')
     groups=(('brave-browser.desktop',),('thunar.desktop','org.xfce.Thunar.desktop'),('tabletos-google-gmail.desktop',),('tabletos-google-drive.desktop',),('tabletos-youtube.desktop',),('tabletos-update.desktop',))
     ids=[]
     for group in groups:
-        found=next((x for x in group if (apps/x).is_file()),None)
+        found=next((x for x in group if any((apps/x).is_file() for apps in appdirs)),None)
         if found is None:raise ValueError('Missing dock desktop entry: '+str(group))
         ids.append(found)
     return ids
@@ -115,7 +117,9 @@ def install(root,packages):
         value=run('env','GSETTINGS_BACKEND=memory','XDG_CURRENT_DESKTOP=Phosh','gsettings','get','mobi.phosh.shell','favorites').strip()
         if ast.literal_eval(value)!=ids:raise ValueError('Native dock defaults not verified')
         # Preserve existing build metadata/installer ABI; explicit lab marker only.
-        (root/'usr/share/tabletos/aurora-native-version').write_text('0.8.0-dev1\n')
+        (root/'usr/share/tabletos/aurora-native-version').write_text('0.8.0-dev2\n')
+        menu=runpy.run_path(str(Path(__file__).resolve().parent/'live-menu/deploy.py'))
+        menu['deploy'](root)
         (root/'usr/share/tabletos-packages.tsv').write_text(run('dpkg-query','-W','-f=${Package}\t${Version}\n'))
         print('PASS: native Aurora installed, exact Phosh family, no other package changes')
     finally:shutil.rmtree(temp)

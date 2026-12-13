@@ -111,7 +111,7 @@ def transition(mode):
                     return 1
                 raise
         if mode!='check' and started:start_graphics()
-        publish(mode,'success','check-passed' if mode=='check' else 'session-restart-requested' if started else 'already-restored')
+        publish(mode,'success','check-passed' if mode=='check' else 'session-restart-requested' if started else 'already-current' if mode=='install' else 'already-restored')
         return 0
     except Exception as error:
         print('STOP:',error,file=sys.stderr,flush=True)

@@ -1,16 +1,19 @@
 #!/usr/bin/python3
-"""TabletOS 0.7.21 -> Aurora Native dev1. Explicit local package transaction.
+"""TabletOS 0.7.21 -> Aurora Native dev2. Explicit local package transaction.
 Requires a successful official lab artifact and an offline stock DEB backup.
 No firmware, bootloader, kernel, user settings or disk partition writes.
 """
 import argparse, contextlib, fcntl, hashlib, io, json, os, re, shutil, stat, subprocess, sys, tempfile, urllib.request, zipfile
 from pathlib import Path
 BASE='0.59.0-1'
-VERSION=BASE+'+tabletosaurora080.1'
+VERSION=BASE+'+tabletosaurora080.2'
+PREVIOUS_VERSION=BASE+'+tabletosaurora080.1'
+NATIVE_VERSIONS=(PREVIOUS_VERSION,VERSION)
 COMPANION='0.7.21'
-MARK=b'Aurora Shell 0.8.0-dev1 native app grid ready'
+MARK=b'Aurora Shell 0.8.0-dev2 native app grid ready'
 REPO='rocky57/TabletOS'
 WORKFLOW='.github/workflows/build-aurora-native-lab.yml'
+WORKFLOW_NAME='Build TabletOS Aurora Native 0.8.0-dev2 (lab only)'
 STATE=Path('/var/lib/tabletos/aurora-native-live')
 APT=['/usr/bin/apt-get','--no-download','--no-remove','--no-install-recommends']
 FMT='${Package}\t${db:Status-Status}\t${source:Package}\t${source:Version}\t${Architecture}\t${Version}\n'
@@ -48,7 +51,7 @@ def api(path):
 
 def verify_run(run_id,doc,artifacts,digest):
     require(doc.get('id')==run_id and doc.get('status')=='completed' and doc.get('conclusion')=='success','Wait for the WHOLE Aurora Native Lab workflow to finish successfully.')
-    require(str(doc.get('path','')).split('@',1)[0]==WORKFLOW,'Unexpected workflow')
+    require(str(doc.get('path','')).split('@',1)[0]==WORKFLOW and doc.get('name')==WORKFLOW_NAME,'Unexpected workflow or release generation')
     require(doc.get('head_branch')=='main' and (doc.get('head_repository') or {}).get('full_name','').lower()==REPO.lower(),'Build must be from the official main branch')
     require((doc.get('repository') or {}).get('full_name','').lower()==REPO.lower(),'Unexpected repository')
     name='aurora-native-packages-'+str(run_id)
@@ -172,8 +175,31 @@ def write_json(path,obj):
     os.replace(temp,path)
 
 
+def stock_family(family):
+    return {'phosh','phosh-common'}.issubset(family) and all(v['status']=='installed' and v['source_version']==BASE and (v['version']==BASE or re.fullmatch(re.escape(BASE)+r'\+b[0-9]+',v['version'])) for v in family.values())
+
+
+def verified_transition(current,backup=None):
+    # Install only from matching stock or a coherent known Aurora generation.
+    if stock_family(current):
+        require(backup is None or backup['stock']==current,'Existing stock backup differs from current stock')
+        return 'stock'
+    require(backup is not None,'Existing Aurora requires the original verified offline Phosh backup')
+    require(set(current)==set(backup['stock']),'Installed family differs from backup')
+    versions={v['version'] for v in current.values()}
+    require(len(versions)==1 and versions.issubset(NATIVE_VERSIONS) and all(v['status']=='installed' and v['source_version']==v['version'] and v['architecture']==backup['stock'][n]['architecture'] for n,v in current.items()),'Unsupported or partially installed native family; use rollback')
+    return 'native'
+
+
+def can_rollback(current,backup):
+    return set(current)==set(backup['stock']) and all(v['architecture']==backup['stock'][n]['architecture'] and ((v['version']==backup['stock'][n]['version'] and v['source_version']==BASE) or (v['version'] in NATIVE_VERSIONS and v['source_version']==v['version'])) for n,v in current.items())
+
+
 def validate_backup():
-    data=json.loads((STATE/'backup.json').read_text()); stock=package_set(STATE/'stock',data['stock'])
+    data=json.loads((STATE/'backup.json').read_text())
+    require(data.get('schema')==1 and stock_family(data['stock']) and set(data['native'])==set(data['stock']),'Invalid offline backup metadata')
+    require(all(v['version'] in NATIVE_VERSIONS and v['source_version']==v['version'] and v['architecture']==data['stock'][n]['architecture'] for n,v in data['native'].items()),'Invalid native backup identity')
+    stock=package_set(STATE/'stock',data['stock'])
     require({p.name:sha(p) for p in stock.values()}==data['stock_sha256'],'Backup checksum mismatch')
     return data,stock
 
@@ -204,7 +230,8 @@ def install(archive,check=False):
     require(not run(['/usr/bin/dpkg','--audit']).strip(),'Finish existing dpkg transaction first')
     run(['/usr/bin/apt-get','check'])
     old=installed()
-    require(all(v['status']=='installed' and v['source_version']==BASE and (v['version']==BASE or re.fullmatch(re.escape(BASE)+r'\+b[0-9]+',v['version'])) for v in old.values()),'Installed Phosh family is not the matching stock 0.59.0-1 source. Stop; no forced upgrade.')
+    existing=validate_backup() if (STATE/'backup.json').exists() else None
+    verified_transition(old,existing[0] if existing else None)
     m=re.fullmatch(r'aurora-native-packages-([0-9]+)(?: \([0-9]+\))?\.zip',archive.name)
     require(m,'Keep the artifact name aurora-native-packages-RUNID.zip')
     run_id=int(m[1]);require(archive.is_file() and not archive.is_symlink() and 0<archive.stat().st_size<=MAX_ARCHIVE,'Invalid original ZIP')
@@ -224,17 +251,22 @@ def install(archive,check=False):
         proof=verify_run(run_id,api('/actions/runs/'+str(run_id)),api('/actions/runs/'+str(run_id)+'/artifacts?per_page=100&name=aurora-native-packages-'+str(run_id)),sha(source))
         print('PASS: successful official lab run and GitHub ZIP digest',proof,flush=True)
         pkgs=tmp/'packages';pkgs.mkdir();unpack(source,pkgs)
-        new={n:{**v,'version':VERSION,'source_version':VERSION} for n,v in old.items()}
+        new={n:{**v,'version':VERSION,'source_version':VERSION,'status':'installed'} for n,v in old.items()}
         selected=package_set(pkgs,new,exact=False)
         native=tmp/'native';native.mkdir();run(['/usr/bin/dpkg-deb','-x',selected['phosh'],native]);binary=native/'usr/libexec/phosh'
         require(binary.is_file() and not binary.is_symlink() and MARK in binary.read_bytes(),'Compiled Aurora marker missing')
         simulation(selected,new,old)
         if check:print('PASS: dry run. No system package changed.');return
+        if old==new:
+            require(MARK in Path('/usr/libexec/phosh').read_bytes(),'Installed Aurora marker missing')
+            print('PASS: Aurora dev2 already installed; nothing changed.');return
         # Download the exact installed signed-archive packages, never a newer substitute.
-        if (STATE/'backup.json').exists():
-            data,stock=validate_backup()
-            require(data['stock']==old and data['native']==new,'Existing backup does not match the current stock family. Stop and review.')
-            confirm('Use the verified existing stock backup. Only the Phosh package family will change; the current session will close.')
+        if existing:
+            data,stock=existing
+            verified_transition(old,data)
+            confirm('Use the original verified stock backup; the current session will close. Do not overwrite original Phosh DEBs.')
+            data={**data,'native':new,'build':proof}
+            write_json(STATE/'backup.json',data)
         else:
             backup=tmp/'stock';backup.mkdir()
             for n,v in sorted(old.items()):
@@ -250,12 +282,12 @@ def install(archive,check=False):
         print('PASS: exact stock DEBs stored offline in '+str(STATE/'stock'),flush=True)
         args=simulation(selected,new,installed());transaction(args,new)
         require(MARK in Path('/usr/libexec/phosh').read_bytes(),'Installed Aurora marker missing')
-        print('PASS: Aurora Native dev1 installed. Restart with sudo reboot. Backup retained. Rollback: same script --rollback.',flush=True)
+        print('PASS: Aurora Native dev2 installed. Restart with sudo reboot. Backup retained. Rollback: same script --rollback.',flush=True)
 
 
 def rollback():
     target();console();data,stock=validate_backup();current=installed()
-    require(set(current)==set(data['stock']) and all(v['version'] in (data['stock'][n]['version'],VERSION) for n,v in current.items()),'Installed package family changed outside this upgrade. Manual review required.')
+    require(can_rollback(current,data),'Installed package family changed outside this upgrade. Manual review required.')
     if all(current[n]['version']==v['version'] and current[n]['status']=='installed' for n,v in data['stock'].items()):
         print('Stock Phosh already installed. Backup kept.');return
     args=simulation(stock,data['stock'],current,rollback=True)
@@ -269,6 +301,20 @@ def self_test():
     class Tests(unittest.TestCase):
         def test_family(self):
             r=installed('phosh\tinstalled\tphosh\t'+BASE+'\tamd64\t'+BASE+'\nphosh-common\tinstalled\tphosh\t'+BASE+'\tall\t'+BASE+'\nother\tinstalled\tother\t1\tall\t1\n');self.assertEqual(set(r),{'phosh','phosh-common'})
+        def test_upgrade_generations_preserves_stock(self):
+            original={'phosh':{'version':BASE,'source_version':BASE,'architecture':'amd64','status':'installed'},'phosh-common':{'version':BASE,'source_version':BASE,'architecture':'all','status':'installed'}}
+            previous={n:{**v,'version':PREVIOUS_VERSION,'source_version':PREVIOUS_VERSION} for n,v in original.items()}
+            current={n:{**v,'version':VERSION,'source_version':VERSION} for n,v in original.items()}
+            backup={'stock':original,'native':previous}
+            self.assertEqual(verified_transition(original),'stock')
+            self.assertEqual(verified_transition(previous,backup),'native')
+            self.assertEqual(verified_transition(current,backup),'native')
+            with self.assertRaises(RuntimeError):verified_transition(previous)
+            mixed={**previous,'phosh':current['phosh']}
+            with self.assertRaises(RuntimeError):verified_transition(mixed,backup)
+            self.assertTrue(can_rollback(mixed,backup));self.assertTrue(can_rollback(original,backup))
+            self.assertFalse(can_rollback({**mixed,'phosh':{**mixed['phosh'],'version':'other'}},backup))
+            self.assertTrue(stock_family(backup['stock']))
         def test_manifest(self):self.assertEqual(read_manifest('a'*64+'  phosh.deb\n'),{'phosh.deb':'a'*64})
         def test_manifest_reject(self):
             for s in ('a'*64+'  ../x.deb','a'*64+'  x.deb\n'+'a'*64+'  x.deb','bad'):
@@ -289,7 +335,7 @@ def self_test():
             for bad in ('Remv libc6','Inst libc6 (1)','Conf libc6 (1)','Inst phosh (1)',''):
                 with self.assertRaises(RuntimeError):verify_plan(bad,new,current)
         def test_provenance(self):
-            doc={'id':42,'status':'completed','conclusion':'success','path':WORKFLOW,'head_branch':'main','head_repository':{'full_name':REPO},'repository':{'full_name':REPO}}
+            doc={'id':42,'name':WORKFLOW_NAME,'status':'completed','conclusion':'success','path':WORKFLOW,'head_branch':'main','head_repository':{'full_name':REPO},'repository':{'full_name':REPO}}
             art={'artifacts':[{'name':'aurora-native-packages-42','expired':False,'digest':'sha256:'+'a'*64,'id':11}]}
             self.assertEqual(verify_run(42,doc,art,'a'*64)['artifact_id'],11)
             for changed in ({'conclusion':'failure'},{'status':'in_progress'},{'head_branch':'test'},{'path':'other'}):
@@ -299,7 +345,7 @@ def self_test():
 
 
 def main():
-    ap=argparse.ArgumentParser(description='TabletOS Aurora native dev1, no-wipe installer');g=ap.add_mutually_exclusive_group(required=True)
+    ap=argparse.ArgumentParser(description='TabletOS Aurora native dev2, no-wipe installer');g=ap.add_mutually_exclusive_group(required=True)
     g.add_argument('--install',type=Path);g.add_argument('--check',type=Path);g.add_argument('--rollback',action='store_true');g.add_argument('--status',action='store_true');g.add_argument('--self-test',action='store_true');a=ap.parse_args()
     if a.self_test:return self_test()
     target();safe_state()

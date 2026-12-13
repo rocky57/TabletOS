@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-import hashlib,io,os,runpy,subprocess,sys,tempfile,unittest
+import hashlib,io,os,runpy,stat,subprocess,sys,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
 import download as D
@@ -11,10 +11,10 @@ COMMIT='a'*40
 RAW=b'original GitHub ZIP bytes'
 DIGEST=hashlib.sha256(RAW).hexdigest()
 RID=42
-TAG='aurora-native-dev1-42-1'
+TAG='aurora-native-dev2-42-1'
 NAME='aurora-native-packages-42.zip'
 URL='https://github.com/'+D.REPO+'/releases/download/'+TAG+'/'+NAME
-RUN={'id':42,'status':'completed','conclusion':'success','path':D.WORKFLOW,'head_branch':'main','event':'push','head_repository':{'full_name':D.REPO},'repository':{'full_name':D.REPO},'head_sha':COMMIT,'run_attempt':1}
+RUN={'id':42,'name':D.WORKFLOW_NAME,'status':'completed','conclusion':'success','path':D.WORKFLOW,'head_branch':'main','event':'push','head_repository':{'full_name':D.REPO},'repository':{'full_name':D.REPO},'head_sha':COMMIT,'run_attempt':1}
 ASSET={'name':NAME,'browser_download_url':URL,'state':'uploaded','digest':'sha256:'+DIGEST,'size':len(RAW)}
 REL={'tag_name':TAG,'draft':False,'prerelease':True,'target_commitish':COMMIT,'assets':[ASSET]}
 ART={'artifacts':[{'name':NAME[:-4],'expired':False,'digest':'sha256:'+DIGEST,'id':12}]}
@@ -42,9 +42,9 @@ class Opener:
 class Tests(unittest.TestCase):
     def test_select_latest_official(self):
         a=D.select(api_fixture());self.assertEqual(a['url'],URL);self.assertEqual(a['run_id'],42);self.assertEqual(a['digest'],DIGEST)
-        rows=D.releases([REL,{**REL,'tag_name':'aurora-native-dev1-40-3'},{**REL,'tag_name':'aurora-native-dev1-45-1','draft':True},{**REL,'tag_name':'ota-forky-v0.7.99'}]);self.assertEqual([x[0] for x in rows],[42,40])
+        rows=D.releases([REL,{**REL,'tag_name':'aurora-native-dev2-40-3'},{**REL,'tag_name':'aurora-native-dev2-45-1','draft':True},{**REL,'tag_name':'ota-forky-v0.7.99'}]);self.assertEqual([x[0] for x in rows],[42,40])
     def test_reject_untrusted_or_failed_run(self):
-        for change in ({'conclusion':'failure'},{'status':'in_progress'},{'head_branch':'other'},{'event':'pull_request'},{'head_repository':{'full_name':'other/repo'}},{'run_attempt':2}):
+        for change in ({'name':'Build TabletOS Aurora Native 0.8.0-dev1 (lab only)'},{'conclusion':'failure'},{'status':'in_progress'},{'head_branch':'other'},{'event':'pull_request'},{'head_repository':{'full_name':'other/repo'}},{'run_attempt':2}):
             with self.assertRaises(RuntimeError):D.select(api_fixture(run={**RUN,**change}))
         with self.assertRaises(RuntimeError):D.select(api_fixture(ref='b'*40))
     def test_reject_expired_or_mismatched_artifact(self):
@@ -75,20 +75,56 @@ class Tests(unittest.TestCase):
         with self.assertRaises(RuntimeError):W.command('sh')
     def test_deploy_idempotent_and_native_entry(self):
         with tempfile.TemporaryDirectory() as td:
-            root=Path(td);self.fixture(root);I.deploy(root);I.deploy(root)
+            root=Path(td);self.fixture(root)
+            old=os.umask(0o002)
+            try:
+                I.deploy(root)
+                before={rel:(root/rel).stat().st_ino for rel in I.files()}
+                I.deploy(root)
+                self.assertEqual(before,{rel:(root/rel).stat().st_ino for rel in I.files()})
+                current=os.umask(0o002);self.assertEqual(current,0o002)
+            finally:os.umask(old)
             self.assertIn(b'X-Purism-FormFactor=Workstation;Mobile;', (root/I.ENTRY).read_bytes());self.assertTrue(os.access(root/I.PREFIX/'menu.py',os.X_OK));self.assertIn(b'Pobierz i zainstaluj', (root/I.ENTRY).read_bytes())
+            for path in (root/'usr/local',root/I.PREFIX,root/'usr/local/share/applications'):
+                self.assertFalse(stat.S_IMODE(path.stat().st_mode)&0o022)
+    def test_deploy_reject_group_writable_ancestor(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td);self.fixture(root)
+            (root/'usr').chmod(0o775)
+            with self.assertRaisesRegex(RuntimeError,'Unsafe ownership or permissions'):I.deploy(root)
+            self.assertFalse((root/I.ENTRY).exists())
+            self.assertEqual(stat.S_IMODE((root/'usr').stat().st_mode),0o775)
     def test_deploy_conflict_and_wrong_image(self):
         with tempfile.TemporaryDirectory() as td:
-            root=Path(td);self.fixture(root);p=root/I.ENTRY;p.parent.mkdir(parents=True);p.write_text('custom')
-            with self.assertRaises(RuntimeError):I.deploy(root)
+            root=Path(td);self.fixture(root);p=root/I.ENTRY
+            old=os.umask(0o022)
+            try:p.parent.mkdir(parents=True);p.write_text('custom')
+            finally:os.umask(old)
+            with self.assertRaisesRegex(RuntimeError,'Conflicting file'):I.deploy(root)
             self.assertEqual(p.read_text(),'custom');self.assertFalse((root/I.PREFIX).exists())
         with tempfile.TemporaryDirectory() as td:
             root=Path(td);self.fixture(root);(root/'usr/share/tabletos/shell-version').write_text('0.6.27')
             with self.assertRaises(RuntimeError):I.deploy(root)
     @staticmethod
     def fixture(root):
-        base=root/'usr/share/tabletos';base.mkdir(parents=True)
-        for n,v in [('image-version','0.7.1'),('shell-version','0.7.21'),('distribution-suite','forky')]: (base/n).write_text(v+'\n')
+        # Emulate an actual securely owned system rootfs regardless of CI umask.
+        old=os.umask(0o022)
+        try:
+            base=root/'usr/share/tabletos';base.mkdir(parents=True)
+            for n,v in [('image-version','0.7.1'),('shell-version','0.7.21'),('distribution-suite','forky')]: (base/n).write_text(v+'\n')
+            f=root/I.AUTOSTART;f.parent.mkdir(parents=True,exist_ok=True);f.write_bytes(I.STOCK_AUTOSTART)
+        finally:os.umask(old)
+    def test_legacy_autostart_version_guard(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td);self.fixture(root);I.deploy(root)
+            entry=(root/I.AUTOSTART).read_text();self.assertIn('Exec=/usr/local/lib/tabletos/aurora-native-menu/legacy-home.sh',entry)
+            helper=(root/I.PREFIX/'legacy-home.sh').read_text()
+            self.assertIn('installed 0.59.0-1+tabletosaurora080.2',helper)
+            self.assertIn('exec /usr/bin/tabletos-launcher --home',helper)
+            subprocess.run(['sh','-n'],input=helper,text=True,check=True)
+    def test_dev1_release_rejected(self):
+        older={**REL,'tag_name':'aurora-native-dev1-99-1'}
+        self.assertEqual(D.releases([older]),[])
     def test_worker_pipeline_uses_original_validation(self):
         text=(HERE/'worker.py').read_text();self.assertIn("api['install'](archive,check=mode=='check')",text);self.assertLess(text.index('archive=download'),text.index("api['install'](archive"));self.assertIn("api['rollback']()",text);self.assertIn('systemd-run',text)
         src=(HERE/'publish.py').read_text();self.assertIn('aurora-native-corresponding-source-',src);self.assertIn('run_identity(gh_api',src);self.assertIn("'--draft','--prerelease','--latest=false'",src)

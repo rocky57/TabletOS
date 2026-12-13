@@ -3,6 +3,7 @@ import os,re,runpy,subprocess,sys,tempfile,unittest
 from pathlib import Path
 HERE=Path(__file__).resolve().parent
 P=runpy.run_path(str(HERE/'native-patch.py'));L=runpy.run_path(str(HERE/'lab.py'));I=runpy.run_path(str(HERE/'install-native.py'))
+E=runpy.run_path(str(HERE/'test-experience.py'))
 REPO='--repository' in sys.argv
 if REPO:sys.argv.remove('--repository')
 GRID='''<interface><template class="PhoshAppGrid" parent="GtkBox"><child><object class="HdyDeck" id="deck"><child><object class="GtkBox"><property name="orientation">vertical</property><child><object class="GtkBox"><child><object class="GtkSearchEntry" id="search"><signal name="search-changed" handler="on_search_changed" object="PhoshAppGrid" swapped="no"/></object></child></object></child><child><object class="GtkScrolledWindow" id="scrolled_window"><child><object class="GtkBox"><child><object class="GtkRevealer" id="favs_revealer"><child><object class="GtkBox"><child><object class="GtkFlowBox" id="favs"/></child><child><object class="GtkSeparator"/></child></object></child></object></child><child><object class="GtkFlowBox" id="apps"/></child><child><object class="GtkToggleButton" id="btn_adaptive"/></child></object></child></object></child></object><packing><property name="name">main_grid</property></packing></child><child><object class="GtkBox"><child><object class="GtkFlowBox" id="folder_apps"/></child></object></child></object></child></template></interface>'''
@@ -72,11 +73,13 @@ class Aurora(unittest.TestCase):
             r=Path(td);(r/'meson.build').write_text("project('phosh','c',version: '0.59.0')")
             for f,t in zip(P['FILES'],[GRID,BASE_BUTTON,C,'/* original */\n']):
                 p=r/f;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(t)
+            for f,t in E['fixture']().items():
+                p=r/f;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(t)
             (r/'src/lockscreen.c').write_text('unchanged lock code')
             before=(r/P['FILES'][0]).read_bytes();(r/P['FILES'][2]).write_text('changed upstream')
             with self.assertRaises(ValueError):P['patch'](r)
             self.assertEqual((r/P['FILES'][0]).read_bytes(),before)
-            (r/P['FILES'][2]).write_text(C);self.assertEqual(set(P['patch'](r)),set(P['FILES']))
+            (r/P['FILES'][2]).write_text(C);self.assertEqual(set(P['patch'](r)),set(P['FILES'])|set(E['E']['TRANSFORMS']))
             self.assertEqual((r/'src/lockscreen.c').read_text(),'unchanged lock code')
     def test_exact_family(self):
         raw='phosh\tinstalled\tphosh\t0.59.0-1\tamd64\nphosh-common\tinstalled\tphosh\t0.59.0-1\tall\nphoc\tinstalled\tphoc\t0.59.0-1\tamd64\n'
@@ -88,7 +91,8 @@ class Aurora(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             r=Path(td);a=r/'usr/share/applications';a.mkdir(parents=True)
             ids=['brave-browser.desktop','org.xfce.Thunar.desktop','tabletos-google-gmail.desktop','tabletos-google-drive.desktop','tabletos-youtube.desktop','tabletos-update.desktop']
-            for i in ids:(a/i).touch()
+            local=r/'usr/local/share/applications';local.mkdir(parents=True)
+            for i in ids:((local if i.startswith('tabletos-') else a)/i).touch()
             self.assertEqual(I['dock_defaults'](r),ids)
             (a/ids[0]).unlink()
             with self.assertRaises(ValueError):I['dock_defaults'](r)
@@ -99,12 +103,13 @@ class Aurora(unittest.TestCase):
             with self.assertRaises(ValueError):I['verify_plan'](bad,e)
     def test_workflow_no_publish(self):
         s=L['derive'](WORK);self.assertNotIn('gh release',s);self.assertNotIn('publish-preview:',s);self.assertIn('needs: [kernel, aurora-native]',s)
-        self.assertIn('TabletOS-Aurora-Native-Lab-v0.8.0-dev1',s);self.assertIn('sudo --preserve-env=GITHUB_RUN_ID unshare',s)
+        self.assertIn('TabletOS-Aurora-Native-Lab-v0.8.0-dev2',s);self.assertIn('sudo --preserve-env=GITHUB_RUN_ID unshare',s)
         self.assertLess(s.index('Install native Aurora into fresh rootfs'),s.index('Add performance kernel'))
         self.assertIn('test-refind-boot.sh',s)
     def test_probe(self):
         raw="        echo TABLETOS_ICON_GATE_OK\n        printf '\\nTABLETOS_GUI_OK\\n'\n"
         s=L['probe'](raw);self.assertLess(s.index('TABLETOS_ICON_GATE_OK'),s.index('TABLETOS_AURORA_NATIVE_GATE_OK'));self.assertLess(s.index('TABLETOS_AURORA_NATIVE_GATE_OK'),s.index("printf '\\nTABLETOS_GUI_OK\\n'"))
+        self.assertIn('TABLETOS_AURORA_LOCK_GATE_OK',s);self.assertIn('require-unlock',s);self.assertIn('LockedHint',s);self.assertNotIn('unlock-session',s)
         with self.assertRaises(ValueError):L['probe'](raw.replace('TABLETOS_ICON_GATE_OK','missing'))
         subprocess.run(['bash','-n'],input=s,text=True,check=True)
     def test_bash_syntax(self):

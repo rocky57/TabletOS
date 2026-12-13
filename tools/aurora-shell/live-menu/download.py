@@ -4,7 +4,8 @@ import hashlib,json,os,re,ssl,stat,time,urllib.request,urllib.parse
 from pathlib import Path
 REPO='rocky57/TabletOS'
 WORKFLOW='.github/workflows/build-aurora-native-lab.yml'
-TAG=re.compile(r'aurora-native-dev1-([1-9][0-9]*)-([1-9][0-9]*)')
+WORKFLOW_NAME='Build TabletOS Aurora Native 0.8.0-dev2 (lab only)'
+TAG=re.compile(r'aurora-native-dev2-([1-9][0-9]*)-([1-9][0-9]*)')
 SHA=re.compile(r'[a-f0-9]{64}')
 MAX_ARCHIVE=1024**3
 
@@ -15,7 +16,7 @@ def require(ok,message):
 
 def run_identity(doc,run_id):
     require(doc.get('id')==run_id and doc.get('status')=='completed' and doc.get('conclusion')=='success','Aurora lab has not completed successfully')
-    require(str(doc.get('path','')).split('@',1)[0]==WORKFLOW,'Unexpected workflow')
+    require(str(doc.get('path','')).split('@',1)[0]==WORKFLOW and doc.get('name')==WORKFLOW_NAME,'Unexpected workflow or release generation')
     require(doc.get('head_branch')=='main' and doc.get('event') in ('push','workflow_dispatch'),'Not an official main-branch build')
     require(all((doc.get(k) or {}).get('full_name','').lower()==REPO.lower() for k in ('repository','head_repository')),'Unexpected repository')
     require(re.fullmatch(r'[a-f0-9]{40}',str(doc.get('head_sha',''))) and type(doc.get('run_attempt')) is int and doc['run_attempt']>0,'Missing build identity')
@@ -40,7 +41,7 @@ def releases(rows):
 
 
 def release_asset(rel,run_id,attempt):
-    tag=f'aurora-native-dev1-{run_id}-{attempt}'
+    tag=f'aurora-native-dev2-{run_id}-{attempt}'
     require(rel.get('tag_name')==tag and rel.get('draft') is False and rel.get('prerelease') is True,'Unexpected release')
     name=f'aurora-native-packages-{run_id}.zip'
     rows=[a for a in rel.get('assets',[]) if a.get('name')==name]
@@ -60,7 +61,7 @@ def select(api):
         rows.extend(part)
         if len(part)<50:break
     candidates=releases(rows)
-    require(candidates,'No verified Aurora Native dev1 release. Complete the Aurora lab and its ZIP publication workflow first.')
+    require(candidates,'No verified Aurora Native dev2 release. Complete the Aurora lab and its ZIP publication workflow first.')
     # Never silently downgrade to a stale or unverified candidate.
     rid,attempt,rel=candidates[0]
     sha,got_attempt=run_identity(api('/actions/runs/'+str(rid)),rid)

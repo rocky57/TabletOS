@@ -1,21 +1,23 @@
 #!/usr/bin/env python3
-"""TabletOS Aurora 0.8.0-dev1: targeted native Phosh 0.59.0 source changes.
+"""TabletOS Aurora 0.8.0-dev2: targeted native Phosh 0.59.0 source changes.
 SPDX-License-Identifier: GPL-3.0-or-later
-No authentication, lockscreen, power, D-Bus or compositor logic changes.
+Native layout and gestures; no authentication, lockscreen policy, power or compositor logic changes.
 """
 import argparse
 import difflib
 import hashlib
 import json
+import runpy
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
 BASE='0.59.0'
-RELEASE='0.8.0-dev1'
-MARK='Aurora Shell 0.8.0-dev1 native app grid ready'
+RELEASE='0.8.0-dev2'
+EXPERIENCE=runpy.run_path(str(Path(__file__).with_name('native-experience.py')))
+MARK='Aurora Shell 0.8.0-dev2 native app grid ready'
 FILES=('src/ui/app-grid.ui','src/ui/app-grid-base-button.ui','src/app-grid.c','src/stylesheet/adwaita-dark.css')
 CSS='''
-/* TabletOS Aurora native overview 0.8.0-dev1; high contrast unchanged. */
+/* TabletOS Aurora native overview 0.8.0-dev2; high contrast unchanged. */
 phosh-app-grid.aurora-native-grid {
   background-image: linear-gradient(135deg, #16263e, #25415a);
   color: #f5f8ff;
@@ -167,12 +169,13 @@ def patch(root):
     meson=(root/'meson.build').read_text()
     if "version: '0.59.0'" not in meson:raise ValueError('Only upstream 0.59.0 is supported by this patch')
     changes={}
-    for file,fn in zip(FILES,(grid,base_button,native_c,lambda x: x+CSS if 'TabletOS Aurora native overview' not in x else (_ for _ in ()).throw(ValueError('CSS already patched')))):
+    for file,fn in zip(FILES,(grid,base_button,native_c,lambda x: x+CSS+EXPERIENCE['CSS'] if 'TabletOS Aurora native overview' not in x else (_ for _ in ()).throw(ValueError('CSS already patched')))):
         p=root/file
         if p.is_symlink():raise ValueError('Unexpected symlink '+file)
         old=p.read_text();new=fn(old)
         if old==new:raise ValueError('No source change '+file)
         changes[file]=(old,new)
+    changes.update(EXPERIENCE['changes'](root))
     # All transformations validated before touching the source tree.
     for file,(old,new) in changes.items():(root/file).write_text(new)
     return {f:{'before':hashlib.sha256(a.encode()).hexdigest(),'after':hashlib.sha256(b.encode()).hexdigest()} for f,(a,b) in changes.items()}

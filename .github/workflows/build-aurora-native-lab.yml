@@ -1,5 +1,5 @@
-name: Build TabletOS Aurora Native 0.8.0-dev1 (lab only)
-run-name: "Aurora Native 0.8.0-dev1 / build #${{ github.run_number }} / ${{ github.sha }}"
+name: Build TabletOS Aurora Native 0.8.0-dev2 (lab only)
+run-name: "Aurora Native 0.8.0-dev2 / build #${{ github.run_number }} / ${{ github.sha }}"
 on:
   push:
     paths:
@@ -29,7 +29,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Validate native source transformations and laboratory contract
-        run: python3 tools/aurora-shell/test-aurora.py --repository
+        run: |
+          python3 tools/aurora-shell/test-aurora.py --repository
+          python3 tools/aurora-shell/test-experience.py --require-cc
+          python3 tools/aurora-shell/live-menu/test-menu.py
+          python3 tools/aurora-shell/live-menu/install.py --self-test
       - name: Rebuild signed Debian Phosh source with native Aurora changes
         run: |
           mkdir -p "$RUNNER_TEMP/aurora-native"
@@ -46,19 +50,19 @@ jobs:
             ${{ runner.temp }}/aurora-native/logs/
             ${{ runner.temp }}/aurora-native-console.log
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 30
       - uses: actions/upload-artifact@v4
         with:
           name: aurora-native-packages-${{ github.run_id }}
           path: ${{ runner.temp }}/aurora-native/packages/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
       - uses: actions/upload-artifact@v4
         with:
           name: aurora-native-corresponding-source-${{ github.run_id }}
           path: ${{ runner.temp }}/aurora-native/source/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
   kernel:
     needs: aurora-native
     runs-on: ubuntu-24.04
@@ -245,7 +249,7 @@ jobs:
           name: aurora-native-install-log-${{ github.run_id }}
           path: ${{ runner.temp }}/aurora-native-install.log
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 30
       - name: Add performance kernel alongside Debian kernel and build image
         run: |
           sudo bash devices/lenovo-miix-300-10iby/performance/install-rootfs.sh "$RUNNER_TEMP/rootfs-miix" "$RUNNER_TEMP/kernel-payload"
@@ -311,7 +315,7 @@ jobs:
           retention-days: 1
       - uses: actions/upload-artifact@v4
         with:
-          name: TabletOS-Aurora-Native-Lab-v0.8.0-dev1-run${{ github.run_id }}
+          name: TabletOS-Aurora-Native-Lab-v0.8.0-dev2-run${{ github.run_id }}
           path: ${{ runner.temp }}/miix-perf-release/
           if-no-files-found: error
           compression-level: 0

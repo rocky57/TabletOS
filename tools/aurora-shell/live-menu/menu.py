@@ -28,7 +28,7 @@ def status_text():
         d=json.loads(RESULT.read_text());a=d.get('action');s=d.get('status');detail=d.get('detail')
         label={'install':'Instalacja','check':'Weryfikacja','rollback':'Powrot do Phosh'}.get(a,'Aurora')
         value={'running':'w toku','success':'zakonczono poprawnie','failed-restored':'nieudana; przywrocono Phosh','failed':'nieudana'}.get(s,'nieznany stan')
-        extra={'queued':'Oczekiwanie na usluge systemowa.','checking-release':'Sprawdzam oficjalny build i jego sumy kontrolne.','verification-and-backup':'Sprawdzam pakiety, zgodnosc i przygotowuje kopie Phosh.','package-transaction':'Zmiana powloki. Nie wylaczaj tabletu.','console-recovery-required':'Potrzebna konsola tekstowa i odzyskanie pakietow.','verification-failed':'Sprawdz log. Pakiety nie zostaly zmienione.','session-restart-requested':'Zlecono ponowne uruchomienie pulpitu.','queue-failed':'Nie udalo sie uruchomic uslugi.'}.get(detail,'')
+        extra={'queued':'Oczekiwanie na usluge systemowa.','checking-release':'Sprawdzam oficjalny build i jego sumy kontrolne.','verification-and-backup':'Sprawdzam pakiety, zgodnosc i przygotowuje kopie Phosh.','package-transaction':'Zmiana powloki. Nie wylaczaj tabletu.','console-recovery-required':'Potrzebna konsola tekstowa i odzyskanie pakietow.','verification-failed':'Sprawdz log. Pakiety nie zostaly zmienione.','session-restart-requested':'Zlecono ponowne uruchomienie pulpitu.','queue-failed':'Nie udalo sie uruchomic uslugi.','already-current':'Aurora dev2 jest juz zainstalowana.','already-restored':'Oryginalny Phosh jest juz zainstalowany.'}.get(detail,'')
         fraction=0.0
         if detail=='downloading' and type(d.get('downloaded')) is int and type(d.get('total')) is int and 0<=d['downloaded']<=d['total'] and d['total']>0:
             fraction=d['downloaded']/d['total'];extra=f"Pobieranie: {d['downloaded']/1048576:.1f} / {d['total']/1048576:.1f} MiB ({fraction*100:.0f}%)"
@@ -50,7 +50,7 @@ def main():
     w=Gtk.Window(title='Aurora 0.8 - aktualizacja bez Wipe');w.set_default_size(520,510);w.connect('destroy',Gtk.main_quit)
     scroll=Gtk.ScrolledWindow();w.add(scroll)
     box=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=12,margin=18);scroll.add(box)
-    heading=Gtk.Label(label='Aurora Native 0.8.0-dev1',xalign=0);box.pack_start(heading,False,False,0)
+    heading=Gtk.Label(label='Aurora Native 0.8.0-dev2',xalign=0);box.pack_start(heading,False,False,0)
     version=Gtk.Label(label='Obecna powloka: '+current_version(),xalign=0,wrap=True);box.pack_start(version,False,False,0)
     intro=Gtk.Label(label='Pobiera automatycznie sprawdzony ZIP z GitHub Releases. Zachowuje aplikacje, dane, kernel i EFI. Instalacja zamknie sesje graficzna. Zapisz otwarte dokumenty. Powrot do Phosh z lokalnej kopii bez internetu.',xalign=0,wrap=True);box.pack_start(intro,False,False,0)
     status=Gtk.Label(label='',xalign=0,wrap=True,selectable=True);box.pack_start(status,False,False,0)

@@ -8,7 +8,7 @@ export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
 export DEBFULLNAME='TabletOS CI' DEBEMAIL='tabletos@localhost'
 export DEB_BUILD_OPTIONS='nocheck parallel=2' DEB_BUILD_PROFILES=nocheck
 base=0.59.0-1
-version=${base}+tabletosaurora080.1
+version=${base}+tabletosaurora080.2
 mkdir -p /out/{packages,source,logs} /build
 # Debian's current authenticated Forky indexes. No sid binaries or untrusted repo.
 apt-get -o APT::Update::Error-Mode=any update
@@ -39,7 +39,7 @@ apt-get -y --no-install-recommends --no-remove build-dep ./
 runuser -u builder -- python3 /input/native-patch.py /build/tree | tee /out/logs/native-changes.json
 # Record the changes in the Debian quilt patch stack, include corresponding source.
 runuser -u builder -- env EDITOR=true VISUAL=true QUILT_PATCHES=debian/patches dpkg-source --commit . tabletos-aurora-native.patch
-runuser -u builder -- env DEBFULLNAME="$DEBFULLNAME" DEBEMAIL="$DEBEMAIL" dch --force-distribution --distribution UNRELEASED --newversion "$version" 'TabletOS Aurora 0.8.0-dev1 native grid and dock; upstream lock/auth preserved.'
+runuser -u builder -- env DEBFULLNAME="$DEBFULLNAME" DEBEMAIL="$DEBEMAIL" dch --force-distribution --distribution UNRELEASED --newversion "$version" 'TabletOS Aurora 0.8.0-dev2 native grid/dock, home gestures, task selection, control center and lockscreen visuals; upstream authentication preserved.'
 # Preserve source package; do not strip source, licenses or native Debian packaging.
 runuser -u builder -- env DEB_BUILD_OPTIONS="$DEB_BUILD_OPTIONS" DEB_BUILD_PROFILES="$DEB_BUILD_PROFILES" dpkg-buildpackage -F -us -uc 2>&1 | tee /out/logs/build-native.log
 cd /build
@@ -53,7 +53,9 @@ done
 # Validate the actual rebuilt executable contains the compiled C marker.
 mkdir /tmp/aurora-binary; dpkg-deb -x "/out/packages/phosh_${version}_amd64.deb" /tmp/aurora-binary
 [[ -x /tmp/aurora-binary/usr/libexec/phosh ]]
-grep -aF 'Aurora Shell 0.8.0-dev1 native app grid ready' /tmp/aurora-binary/usr/libexec/phosh >/dev/null
+for marker in 'Aurora Shell 0.8.0-dev2 native app grid ready' 'Aurora native home gestures ready' 'Aurora native window selector ready' 'Aurora native control center ready'; do
+  grep -aF "$marker" /tmp/aurora-binary/usr/libexec/phosh >/dev/null || { echo "Missing compiled marker: $marker"; exit 1; }
+done
 # A source package is usable only with all referenced original/debian tarballs.
 cp "phosh_${version}.dsc" /out/source/
 for f in phosh_*.orig.tar.* "phosh_${version}".debian.tar.* "phosh_${version}"*.buildinfo "phosh_${version}"*.changes; do [[ -f $f ]] && cp "$f" /out/source/; done
