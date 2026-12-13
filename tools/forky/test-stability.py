@@ -69,7 +69,7 @@ class Stability(unittest.TestCase):
         for p in (HERE/'runtime').glob('*.sh'):subprocess.run(['bash','-n',str(p)],check=True)
     def test_repo_composition(self):
         if not REPO:self.skipTest('Full checkout required')
-        root=HERE.parents[1];s=runpy.run_path(str(HERE/'slim-profile.py'));self.assertEqual(s['SHELL_VERSION'],'0.7.20')
+        root=HERE.parents[1];s=runpy.run_path(str(HERE/'slim-profile.py'));self.assertGreaterEqual(tuple(map(int,s['SHELL_VERSION'].split('.'))),(0,7,20));self.assertEqual(s['SHELL_VERSION'],runpy.run_path(str(root/'tools/forky-ota/build-ota.py'))['VERSION'])
         d=(HERE/'runtime/slim-diagnostics.py').read_text();self.assertIn("out['icons']=icon_probe(rounds=1)",d)
         probe=s['icon_gate']("#!/bin/bash\n        printf '\\nTABLETOS_GUI_OK\\n'\n")
         self.assertLess(probe.index('TABLETOS_ICON_GATE_OK'),probe.index("printf '\\nTABLETOS_GUI_OK\\n'"));self.assertIn('runuser -u tablet',probe)

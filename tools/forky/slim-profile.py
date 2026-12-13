@@ -5,7 +5,7 @@ import ast
 import os
 import sys
 
-SHELL_VERSION='0.7.20'
+SHELL_VERSION='0.7.21'
 KIDS_VERSION='2.0.1'
 PERF=Path('devices/lenovo-miix-300-10iby/performance')
 HERE=Path(__file__).resolve().parent
@@ -133,13 +133,18 @@ def ui(s):
     marker="    ls_test.connect('clicked',ls_clicked)\n"
     b=s.index(marker,a)+len(marker)
     if b<=a:raise ValueError('Unexpected LocalSend UI block')
-    return s[:a]+KDE_UI+s[b:]
+    s=s[:a]+KDE_UI+"    app_catalog_button=Gtk.Button(label='Przywroc aplikacje Google i ikony Phosh')\n    app_catalog_button.set_size_request(-1,56);body.pack_start(app_catalog_button,False,False,0)\n    def app_catalog_clicked(*_):\n        app_catalog_button.set_sensitive(False)\n        status.set_text('Instalowanie skrotow i sprawdzanie ikon...')\n        def worker():\n            try:\n                result=catalog_apply_user()\n                path=catalog_report_file()\n                message='Katalog gotowy. Skroty: %d; konflikty: %d. Raport: %s' % (len(result['installed'])+len(result['unchanged']),len(result['conflicts']),path)\n                if result['filter'].get('status')!='pass':message+='; filtr Phosh nie zostal potwierdzony'\n            except Exception as err:message='Katalog: '+str(err)\n            def done():\n                status.set_text(message);app_catalog_button.set_sensitive(True);return False\n            GLib.idle_add(done)\n        threading.Thread(target=worker,daemon=True).start()\n    app_catalog_button.connect('clicked',app_catalog_clicked)\n"+s[b:]
+    catalog=(HERE/'runtime/app-catalog.py').read_text().split('# TABLETOS_APP_CATALOG_LIBRARY_END',1)[0]
+    s=once(s,'def window():',catalog+'\n\ndef window():')
+    s=once(s,"if __name__=='__main__':\n","if __name__=='__main__':\n"+"    if sys.argv[1:]==['--repair-app-catalog']:\n        try:\n            print(json.dumps(catalog_apply_user(),indent=2));print('Report:',catalog_report_file())\n        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as err:\n            print('TabletOS catalog: '+str(err),file=sys.stderr);sys.exit(1)\n        sys.exit(0)\n    if sys.argv[1:]==['--app-catalog-report']:\n        try:catalog_device(False);print('Report:',catalog_report_file())\n        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as err:\n            print('TabletOS catalog: '+str(err),file=sys.stderr);sys.exit(1)\n        sys.exit(0)\n")
+    return s
 
 
 def support(s):
     # Embed the module in the existing OTA payload; do not extend the allowlist.
     icon=(HERE/'runtime/icon-probe.py').read_text().split('# TABLETOS_ICON_PROBE_LIBRARY_END',1)[0]
-    code=icon+'\n'+(HERE/'runtime/slim-diagnostics.py').read_text()
+    catalog=(HERE/'runtime/app-catalog.py').read_text().split('# TABLETOS_APP_CATALOG_LIBRARY_END',1)[0]
+    code=icon+'\n'+catalog+'\n'+(HERE/'runtime/slim-diagnostics.py').read_text()
     s=once(s,'def snapshot():',code+'\n\ndef snapshot():')
     s=once(s,"        try:localsend_report=ls_collect(active=False)\n        except Exception as err:localsend_report={'schema':1,'status':'probe_failed','error':type(err).__name__}","        try:kde_report=slim_kde()\n        except Exception as err:kde_report={'status':'probe_failed','error':type(err).__name__}\n        try:stability=slim_stability()\n        except Exception as err:stability={'status':'probe_failed','error':type(err).__name__}")
     s=once(s,"            z.writestr('localsend.json',json.dumps(localsend_report,indent=2,ensure_ascii=False)+'\\n')","            z.writestr('kdeconnect.json',json.dumps(kde_report,indent=2,ensure_ascii=False)+'\\n')\n            z.writestr('stability.json',json.dumps(stability,indent=2,ensure_ascii=False)+'\\n')")

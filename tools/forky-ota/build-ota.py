@@ -11,7 +11,7 @@ import tempfile
 
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
-VERSION='0.7.20'
+VERSION='0.7.21'
 PERF='devices/lenovo-miix-300-10iby/performance'
 
 def load(name,path):

@@ -113,6 +113,7 @@ def slim_stability():
         rc,p=slim_run(['systemctl',*(['--user'] if user else []),'show',name,'-p','ActiveState','-p','SubState','-p','Result','-p','NRestarts','-p','ExecMainStatus']);out['units'][name]={'rc':rc,**{k:v for k,v in (x.split('=',1) for x in p.splitlines() if '=' in x) if k in ('ActiveState','SubState','Result','NRestarts','ExecMainStatus') and re.fullmatch(r'[A-Za-z0-9_-]{0,40}',v)}}
     rc,p=slim_run(['wpctl','get-volume','@DEFAULT_AUDIO_SINK@']);m=re.fullmatch(r'Volume:\s*([0-9.]+)(\s+\[MUTED\])?',p.strip());out['default_audio_sink']={'rc':rc,'volume':float(m[1]) if m else None,'muted':bool(m[2]) if m else None}
     out['icons']=icon_probe(rounds=1)
+    out['app_catalog']=catalog_report()
     out['browser_identity']=slim_browser_identity()
     out['packages']={}
     for name in ('brave-browser','kdeconnect','qt6-wayland','bubblewrap','glycin-loaders','libgdk-pixbuf-2.0-0','rtkit','wireless-regdb','tabletos-shell','tabletos-kids','phosh','phoc','phosh-osk-stevia','pipewire','wireplumber','libgl1-mesa-dri','i965-va-driver','mpv','yt-dlp','quickjs','chromium','firefox-esr','localsend'):
